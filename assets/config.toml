@@ -1,0 +1,110 @@
+# feather — config
+# Location: this file. Regenerate a fresh copy any time with `feather init`.
+# Every key here is optional; delete anything you do not care about.
+
+# The prefix key for every feather command. Press it twice to send it to the
+# running program instead. Examples: "ctrl+b", "ctrl+space", "alt+f", "f12".
+leader = "ctrl+b"
+
+# Cells of empty space between tiles. 0 = flush, 1 = airy (default), max 4.
+gap = 1
+
+# "rounded" | "plain" | "thick" | "none"
+border = "rounded"
+
+# Lines of scrollback kept per pane.
+scrollback = 5000
+
+# Layout to open when you run bare `feather`. Omit to open a single shell.
+# default_preset = "trio"
+
+# Program used by the "shell" agent. Defaults to $SHELL, or pwsh on Windows.
+# shell = "pwsh -NoLogo"
+
+
+[theme]
+surface    = "#14171f"
+surface_hi = "#212633"
+text       = "#d7dce5"
+dim        = "#4d5566"
+accent     = "#7dd3fc"
+ok         = "#86efac"
+warn       = "#fcd34d"
+error      = "#f87171"
+# Panes take the next accent in this list as they are created.
+accents = ["#7dd3fc", "#c4b5fd", "#86efac", "#fcd34d", "#f9a8d4", "#5eead4", "#fda4af", "#93c5fd"]
+
+
+# --- agents -----------------------------------------------------------------
+# Anything runnable can be an agent. `key` gives it a one-press shortcut
+# under the leader; `cmd` takes a string or an argv array.
+
+[[agent]]
+name = "claude"
+cmd = "claude"
+icon = "✳"
+accent = "#f9a8d4"
+key = "c"
+
+[[agent]]
+name = "codex"
+cmd = "codex"
+icon = "◇"
+accent = "#7dd3fc"
+key = "o"
+
+[[agent]]
+name = "opencode"
+cmd = "opencode"
+icon = "◆"
+accent = "#c4b5fd"
+key = "u"
+
+[[agent]]
+name = "gemini"
+cmd = "gemini"
+icon = "✦"
+accent = "#93c5fd"
+key = "g"
+
+[[agent]]
+name = "aider"
+cmd = "aider"
+icon = "◈"
+accent = "#86efac"
+key = "a"
+
+[[agent]]
+name = "shell"
+cmd = []          # empty = use the configured shell
+icon = "❯"
+accent = "#5eead4"
+key = "s"
+
+# An agent with a fixed working directory and extra environment:
+# [[agent]]
+# name = "api"
+# cmd = ["claude", "--resume"]
+# cwd = "~/src/api"
+# icon = "✳"
+# env = { CLAUDE_CODE_MAX_OUTPUT_TOKENS = "8192" }
+
+
+# --- presets ----------------------------------------------------------------
+# Named layouts. Launch with `feather run <name>`, or from the palette.
+# layout = "columns" | "rows" | "grid" | "main-stack"
+
+[[preset]]
+name = "trio"
+layout = "columns"
+panes = ["claude", "codex", "opencode"]
+
+[[preset]]
+name = "duel"
+layout = "columns"
+panes = ["claude", "codex"]
+
+[[preset]]
+name = "cockpit"
+layout = "main-stack"
+panes = ["claude", "shell", "shell"]
