@@ -153,6 +153,7 @@ export function createGitPanel({ send }) {
       panel, total: query(".git-total"), empty: query(".git-empty"), repo: query(".git-repo"),
       name: query(".git-repo-name"), branch: query(".git-branch"), branchName: query(".git-branch span"),
       meta: query(".git-repo-meta"), clean: query(".git-clean"), limit: query(".git-limit"), input: query(".git-commit-input"),
+      form: query(".git-commit-form"),
       commit: query(".git-commit-submit"), feedback: query(".git-feedback"),
       staged: { element: query(".git-staged"), rows: new Map() },
       working: { element: query(".git-working"), rows: new Map() },
@@ -247,6 +248,7 @@ export function createGitPanel({ send }) {
     renderGroup(view.staged, stagedFiles(), true);
     renderGroup(view.working, workingFiles(), false);
     view.clean.hidden = dirty() || !!repo?.err;
+    view.form.hidden = !stagedCount();
     view.limit.hidden = !((repo?.total || 0) > files().length);
     text(view.limit, view.limit.hidden ? "" : `Showing ${files().length} of ${repo.total} changed files. Review the remaining files in a terminal. All-file actions include every change.`);
     renderControls();

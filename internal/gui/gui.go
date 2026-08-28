@@ -193,6 +193,9 @@ func (b *bridge) onMessage(_ application.Window, message string, _ *application.
 		if msg.T == "git" {
 			b.emit("feather:git", gitReply(msg, "application queue is full"))
 		}
+		if msg.T == "browserAction" {
+			b.emit("feather:browser", browserReply(msg, nil, "application queue is full"))
+		}
 		// The queue is thousands deep; if it is full the session goroutine is
 		// wedged and dropping one more event changes nothing.
 	}
@@ -256,24 +259,35 @@ func (b *bridge) apply(msg inbound) {
 	case "git":
 		b.queueGit(msg)
 	case "browserAction":
+		if msg.Session != b.session().Browser.ID || msg.RequestID == "" {
+			b.emit("feather:browser", browserReply(msg, nil, "browser session changed; try again"))
+			return
+		}
 		if msg.Owner == "" {
 			if p := b.session().Focused(); p != nil {
 				msg.Owner = p.Owner()
 			}
 		}
-		if msg.Request.Action == "open" {
+		if msg.Request.Action == "open" || msg.Request.Action == "new" {
 			b.session().BrowserOwner = msg.Owner
 		}
 		select {
-		case b.browserQueue <- browserJob{Owner: msg.Owner, Request: msg.Request, Manager: b.session().Browser}:
+		case b.browserQueue <- browserJob{Message: msg, Manager: b.session().Browser, Deadline: time.Now().Add(4 * time.Second)}:
 		default:
-			b.emit("feather:browser", map[string]any{"owner": msg.Owner, "action": msg.Request.Action, "error": "browser queue is full"})
+			b.emit("feather:browser", browserReply(msg, nil, "browser queue is full"))
 		}
 	case "browserSelect":
+		if msg.Session != b.session().Browser.ID {
+			return
+		}
 		b.session().BrowserOwner = msg.Owner
 		b.session().Dirty = true
 	case "sideWidth":
-		b.session().Cfg.Sidebar.Width = msg.X
+		if b.session().SideTab == core.SideBrowser {
+			b.session().BrowserWidth = max(16, msg.X)
+		} else {
+			b.session().Cfg.Sidebar.Width = msg.X
+		}
 		b.session().Relayout()
 	case "directory":
 		var err error
@@ -810,17 +824,21 @@ func shade(c color.RGBA, factor float64) color.RGBA {
 func hex(c color.Color) string { return config.Hex(c) }
 
 type browserJob struct {
-	Owner   string
-	Request browse.Request
-	Manager *browse.Manager
+	Message  inbound
+	Manager  *browse.Manager
+	Deadline time.Time
+}
+
+func browserReply(msg inbound, value any, message string) map[string]any {
+	return map[string]any{"session": msg.Session, "requestId": msg.RequestID, "owner": msg.Owner, "tab": msg.Request.Tab, "action": msg.Request.Action, "value": value, "error": message}
 }
 
 func (b *bridge) browserLoop() {
 	for job := range b.browserQueue {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		value, err := job.Manager.Do(ctx, job.Owner, job.Request)
+		ctx, cancel := context.WithDeadline(context.Background(), job.Deadline)
+		value, err := job.Manager.Do(ctx, job.Message.Owner, job.Message.Request)
 		cancel()
-		b.emit("feather:browser", map[string]any{"owner": job.Owner, "action": job.Request.Action, "value": value, "error": fmtError(err)})
+		b.emit("feather:browser", browserReply(job.Message, value, fmtError(err)))
 		b.notifier.Wakeup()
 	}
 }

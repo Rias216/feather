@@ -27,6 +27,7 @@ const rail = document.getElementById("rail");
 const sidebar = document.getElementById("sidebar");
 const appbar = document.getElementById("appbar");
 const appContext = document.getElementById("app-context");
+const sidebarToggle = document.getElementById("sidebar-toggle");
 const tileMenu = document.getElementById("tile-menu");
 
 // The panel is built once and then updated a region at a time. Rebuilding it
@@ -44,7 +45,9 @@ const sideHead = sidebar.querySelector("#side-head");
 const sideTabs = sidebar.querySelector("#side-tabs");
 const tabRail = sidebar.querySelector("#side-tabrail");
 const sideView = sidebar.querySelector("#side-view");
+const sideViews = sidebar.querySelector("#side-views");
 const sideFoot = sidebar.querySelector("#side-foot");
+sidebarToggle.innerHTML = chromeIcon("panel") + `<span>Sidebar</span>`;
 
 // Writes html into node only when it actually differs, so the reader's scroll
 // position and any :hover survive a frame that changed nothing they can see.
@@ -81,6 +84,10 @@ const early = new Map();
 const motionPreference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 motionPreference?.addEventListener?.("change", (event) => {
   for (const pane of panes.values()) pane.term.options.cursorBlink = !event.matches;
+  if (event.matches) {
+    finishSidebarMotion();
+    finishSidebarFace();
+  }
 });
 /** Which sidebar rows the reader has opened. Purely local: Go does not care. */
 const expanded = new Set();
@@ -91,6 +98,11 @@ let menuPaneID = null;
 let terminalLineHeight = 1.25;
 let measuredFont = "";
 let fontMeasureVersion = 0;
+let sidebarShown = null;
+let sidebarAnimation = null;
+let sidebarFaceAnimation = null;
+let sidebarFace = "";
+const sidebarReturns = new Map();
 
 const send = (msg) => System.invoke(JSON.stringify(msg));
 const gitPanel = createGitPanel({ send, icon: chromeIcon });
@@ -296,6 +308,7 @@ function decode(b64) {
 
 function apply(s) {
   if (!s) return;
+  const sidebarNavigation = s.sidebar?.open && sidebarFace !== s.sidebar.tab && document.activeElement?.closest?.("button[data-tab],.web-back");
   state = s;
   cell = { w: s.cellW || cell.w, h: s.cellH || cell.h };
 
@@ -306,7 +319,7 @@ function apply(s) {
   drawDividers(s);
   drawRail(s);
   drawAppContext(s);
-  drawSidebar(s);
+  drawSidebar(s, !!sidebarNavigation);
   if (menuPaneID !== null && (s.palette || s.prompt || s.welcome || s.help?.length || !(s.panes || []).some((p) => p.id === menuPaneID))) closeTileMenu();
 
   const active = s.rail?.active ?? 0;
@@ -375,13 +388,69 @@ function layoutStage(s) {
   setStyle(composer, "width", px(composerWidth));
   setStyle(composer, "left", px(tileLeft + Math.round((tileWidth - composerWidth) / 2)));
 
-  setHidden(sidebar, !side.open);
+  showSidebar(!!side.open);
   if (side.open) {
     setStyle(sidebar, "left", px(pad + side.x * cell.w));
     setStyle(sidebar, "top", top + "px");
     setStyle(sidebar, "width", px(side.w * cell.w));
     setStyle(sidebar, "height", px(rows * cell.h));
   }
+}
+
+// Sidebar motion
+function finishSidebarMotion() {
+  const animation = sidebarAnimation;
+  sidebarAnimation = null;
+  animation?.cancel();
+  sidebar.classList.remove("opening", "closing");
+  setHidden(sidebar, !sidebarShown);
+}
+
+function showSidebar(open) {
+  if (sidebarShown === open) return;
+  const previous = sidebarShown;
+  const returnFocus = !open && document.activeElement?.closest?.("#sidebar");
+  sidebarShown = open;
+  finishSidebarMotion();
+  if (!open) finishSidebarFace();
+  sidebar.setAttribute("aria-hidden", String(!open));
+  sidebarToggle.setAttribute("aria-expanded", String(open));
+  sidebarToggle.setAttribute("aria-label", open ? "Hide sidebar" : "Show sidebar");
+  if (returnFocus) sidebarToggle.focus();
+  if ((!open && previous === null) || motionPreference?.matches || !sidebar.animate) return;
+  setHidden(sidebar, false);
+  sidebar.classList.add(open ? "opening" : "closing");
+  const frames = [{ opacity: 0, transform: "translateX(24px)" }, { opacity: 1, transform: "none" }];
+  const animation = sidebar.animate(open ? frames : frames.slice().reverse(), {
+    duration: open ? 200 : 140, easing: "cubic-bezier(.2,.8,.2,1)", fill: "both",
+  });
+  sidebarAnimation = animation;
+  animation.onfinish = () => {
+    if (sidebarAnimation === animation) finishSidebarMotion();
+  };
+}
+
+function finishSidebarFace() {
+  const animation = sidebarFaceAnimation;
+  sidebarFaceAnimation = null;
+  animation?.cancel();
+  sideViews.classList.remove("switching");
+}
+
+function showSidebarFace(face) {
+  if (sidebarFace === face) return;
+  const previous = sidebarFace;
+  sidebarFace = face;
+  finishSidebarFace();
+  if (!previous || !sidebarShown || motionPreference?.matches || !sideViews.animate) return;
+  sideViews.classList.add("switching");
+  const animation = sideViews.animate([
+    { opacity: .25, transform: "translateY(6px)" }, { opacity: 1, transform: "none" },
+  ], { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)", fill: "both" });
+  sidebarFaceAnimation = animation;
+  animation.onfinish = () => {
+    if (sidebarFaceAnimation === animation) finishSidebarFace();
+  };
 }
 
 const px = (v) => v + "px";
@@ -680,6 +749,15 @@ function chromeIcon(name) {
     folder: '<path d="M2 5V3.5h4l1.5 2H14v7H2Z"/>',
     panel: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M10 2.5v11"/>',
     chevron: '<path d="m5 6 3 3 3-3"/>',
+    back: '<path d="m9.5 3-5 5 5 5"/>',
+    forward: '<path d="m6.5 3 5 5-5 5"/>',
+    arrow: '<path d="M3 8h10m-5-5 5 5-5 5"/>',
+    globe: '<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c-3 3-3 9 0 12 3-3 3-9 0-12"/>',
+    select: '<path d="M3 2.5 13 8l-4.5 1-2 4.5Z"/>',
+    pencil: '<path d="m10 2 4 4-8 8H2v-4ZM8 4l4 4M2 10l4 4"/>',
+    comment: '<path d="M3 2.5h10a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H7l-4 3v-3H2v-8a1 1 0 0 1 1-1Z"/>',
+    rectangle: '<rect x="2.5" y="3.5" width="11" height="9" rx="1" stroke-dasharray="3 2"/>',
+    check: '<path d="m3 8 3 3 7-7"/>',
   };
   return `<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.more}</svg>`;
 }
@@ -978,9 +1056,11 @@ cards.addEventListener("mousedown", (e) => {
 
 rail.innerHTML = `<header id="rail-head"><span>Sessions</span>` +
   `<button class="side-icon" data-session-do="new" aria-label="New session" title="New session">${chromeIcon("plus")}</button></header>` +
-  `<div id="rail-list"></div><footer id="rail-foot"></footer>`;
+  `<div id="rail-list"></div><footer id="rail-foot"></footer>` +
+  `<div id="rail-floor" aria-label="This session in numbers"></div>`;
 const railList = rail.querySelector("#rail-list");
 const railFoot = rail.querySelector("#rail-foot");
+const railFloor = rail.querySelector("#rail-floor");
 
 function drawRail(s) {
   const strip = s.rail || { open: false };
@@ -1005,12 +1085,17 @@ function drawRail(s) {
         `<span class="rail-name">${esc(item.name)}` +
         (item.bell ? `<i class="rail-bell" title="rang the bell">▲</i>` : "") +
         `</span>` +
-        (item.branch ? `<span class="rail-context">${chromeIcon("branch")}${esc(item.branch)}</span>` : "") +
-        `</span>` +
-        `<span class="rail-meta">` +
+        // The branch and the shape of the session share one line. Stacked, they
+        // spent a third of the row's height saying two things that fit side by
+        // side.
+        `<span class="rail-context">` +
+        (item.branch
+          ? `${chromeIcon("branch")}<span class="rail-branch">${esc(item.branch)}</span>`
+          : "") +
         `<span class="rail-bars">${bars}</span>` +
-        `<span class="rail-count">${item.tiles}</span>` +
         `</span>` +
+        `</span>` +
+        `<span class="rail-count">${item.tiles}</span>` +
         `<span class="rail-x" data-session-close="${i}" role="button" ` +
         `title="close this session and everything running in it">×</span>` +
         `</button>`
@@ -1024,6 +1109,30 @@ function drawRail(s) {
     railFoot,
     `<button class="rail-new" data-session-do="new" title="open another session · ${esc(s.status.leader)} S">` +
       `${chromeIcon("plus")}<span>New session</span><em>${esc(s.status.leader)} S</em></button>`,
+  );
+
+  // The session you are in, in numbers, standing on the floor of the column.
+  // Everything here is countable from the tiles when they are all on screen —
+  // which, in the window this rail exists for, they are not.
+  const here = (strip.items || []).find((item) => item.active);
+  paint(
+    railFloor,
+    here
+      ? floorRow("tiles", here.tiles) +
+        (here.busy ? floorRow("working", here.busy, "live") : "") +
+        (here.waiting ? floorRow("waiting", here.waiting, "wants") : "") +
+        (here.exited ? floorRow("exited", here.exited, "gone") : "") +
+        floorRow("up", here.uptime)
+      : "",
+  );
+}
+
+// One line of the readout: what it counts on the left, the count on the right,
+// and a colour only when the number is worth looking at.
+function floorRow(name, value, tone) {
+  return (
+    `<div class="floor-row${tone ? ` ${tone}` : ""}">` +
+    `<span>${name}</span><b>${esc(String(value))}</b></div>`
   );
 }
 
@@ -1143,11 +1252,13 @@ function scheduleTabMarker() {
 }
 new ResizeObserver(scheduleTabMarker).observe(sideTabs);
 
-let swapTimer = 0;
 let tileView = null;
 
 // Workspace context
 function drawAppContext(s) {
+  const label = s.sidebar?.open ? "Hide sidebar" : "Show sidebar";
+  const hint = `${label} · ${s.status.leader} w`;
+  if (sidebarToggle.title !== hint) sidebarToggle.title = hint;
   if (!appContext) return;
   const space = s.sidebar?.space || {};
   const tree = s.sidebar?.repo;
@@ -1160,11 +1271,14 @@ function drawAppContext(s) {
     `<button class="app-path" data-directory="workspace" title="Change working directory">${esc(space.path || "")}</button>`);
 }
 
-function drawSidebar(s) {
+function drawSidebar(s, returnFocus = false) {
   const side = s.sidebar;
   gitPanel.setContext(side);
   syncBrowserSidebar(s);
   if (!side?.open) return;
+  if (side.tab !== "browser") sidebarReturns.set(side.browserSession || "", side.tab);
+  const returnTab = sidebarReturns.get(side.browserSession || "") || "tiles";
+  if (browserBack.dataset.sideTab !== returnTab) browserBack.dataset.sideTab = returnTab;
 
   const space = side.space;
   paint(
@@ -1176,7 +1290,7 @@ function drawSidebar(s) {
       `${esc(space.path)}</button>` +
       `</span>` +
       `<button class="side-icon" data-cmd="palette" aria-label="Command palette" title="command palette · ${esc(s.status.leader)} p">${chromeIcon("search")}</button>` +
-      `<button class="side-icon" data-cmd="sidebar" aria-label="Hide panel" title="hide the panel · ${esc(s.status.leader)} w">${chromeIcon("panel")}</button>`,
+      `<button class="side-icon" data-cmd="sidebar" aria-label="Hide sidebar" title="Hide sidebar · ${esc(s.status.leader)} w">${chromeIcon("collapse")}</button>`,
   );
 
   if (
@@ -1199,9 +1313,14 @@ function drawSidebar(s) {
       `<button class="side-icon" data-cmd="help" aria-label="Keymap" title="the whole keymap · ${esc(s.status.leader)} ?">?</button>`,
   );
 
-  // The browser keeps its own mounted view; the others are redrawn from state.
+  // Mounted views
+  sidebar.classList.toggle("browsing", side.tab === "browser");
   setHidden(sideView, side.tab === "browser");
-  if (side.tab === "browser") return;
+  showSidebarFace(side.tab);
+  if (side.tab === "browser") {
+    if (returnFocus) browserBack.focus();
+    return;
+  }
 
   if (side.tab === "activity" || side.tab === "keys") {
     const face = side.tab === "activity" ? activityHTML(side) : keysHTML(side, s.status.leader);
@@ -1214,15 +1333,9 @@ function drawSidebar(s) {
   } else drawTiles(side, s);
   if (sideView.dataset.tab !== side.tab) {
     sideView.dataset.tab = side.tab;
-    sideView.classList.remove("swap");
-    sideView.classList.add("swap");
     sideView.scrollTop = 0;
-    // And off again once it has played. The panel is repainted about once a
-    // second — the elapsed times in it tick — so a rule that stayed on would
-    // send every row back through its entrance every second.
-    clearTimeout(swapTimer);
-    swapTimer = setTimeout(() => sideView.classList.remove("swap"), 700);
   }
+  if (returnFocus) sideTabs.querySelector(".on")?.focus();
 }
 
 function tab(active, name, label, count) {
@@ -1240,11 +1353,11 @@ function drawTiles(side, s) {
   if (!tileView) {
     paint(
       sideView,
-      `<div class="side-headline" style="display:contents"></div>` +
+      `<div class="side-headline"></div>` +
         `<div class="side-label tile-label"></div>` +
         `<div class="tile-list"></div>` +
-        `<div class="side-changes" style="display:contents"></div>` +
-        `<div class="side-openers" style="display:contents"></div>`,
+        `<div class="side-changes"></div>` +
+        `<div class="side-openers"></div>`,
     );
     tileView = {
       headline: sideView.querySelector(".side-headline"),
@@ -1502,6 +1615,14 @@ sidebar.addEventListener("pointerdown", (e) => {
 });
 
 sidebar.addEventListener("click", (e) => {
+  if (e.detail === 0 && !e.target.closest("[data-git-ui]")) {
+    const command = e.target.closest("[data-cmd]");
+    const tab = e.target.closest("button[data-tab]");
+    if (command || tab) {
+      send(command ? { t: "cmd", do: command.dataset.cmd } : { t: "side", tab: tab.dataset.tab });
+      return;
+    }
+  }
   const opener = e.target.closest("[data-opener]");
   if (!opener || drag?.active) return;
   if (opener.classList.contains("missing")) return;
@@ -1566,7 +1687,6 @@ function drawStatus(s) {
     if (status.zoom) right += `<span class="pill zoom">zoom</span>`;
     if (status.marked > 0) right += `<span class="pill marked">◉${status.marked}</span>`;
     if (status.layout) right += `<span class="pill" data-cmd="layout" title="cycle the layout">${esc(status.layout)}</span>`;
-    if (!s.sidebar?.open) right += `<span class="pill" data-cmd="sidebar" title="show the panel">«</span>`;
     right += `<span class="pill" data-cmd="help">${esc(status.leader)} ?</span>`;
   }
   paint(statusBar, left + right);
@@ -1770,13 +1890,20 @@ function typingInChrome() {
   // silently swallowed every key the moment a pane produced output.
   if (!at || at.classList?.contains("xterm-helper-textarea")) return false;
   if (at.closest?.("#browser-host") && !(state?.sidebar?.open && state.sidebar.tab === "browser")) return false;
-  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger,[data-git-ui],#app-context,[data-window],[data-row]");
+  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger,[data-git-ui],#app-context,#sidebar-toggle,#side-head button,button[data-tab],[data-window],[data-row]");
 }
 
 document.addEventListener(
   "keydown",
   (e) => {
     if (e.target?.closest?.("[data-git-ui]")) return;
+    const navigation = e.target?.closest?.("#sidebar-toggle,.web-back,button[data-tab],#side-head [data-cmd]");
+    if (navigation && (e.key === "Enter" || e.key === " ") && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) navigation.click();
+      return;
+    }
     const row = e.target?.closest?.("[data-row]");
     if (row && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
@@ -2003,90 +2130,180 @@ hello().catch((err) => report("startup failed: " + (err?.stack || err)));
 
 const browserHost = sidebar.querySelector("#browser-host");
 browserHost.innerHTML =
+  `<div class="web-strip">` +
+  `<button class="web-back" data-side-tab="tiles" aria-label="Back to sidebar" title="Back to sidebar — your pages stay open">${chromeIcon("back")}<span><span class="web-back-prefix">Back to </span>Sidebar</span></button>` +
   `<div class="web-tabs" id="agent-tabs"></div>` +
+  `<button class="web-more" id="browser-more" aria-label="Page actions" title="Page actions" aria-expanded="false">${chromeIcon("more")}</button>` +
+  `</div>` +
   `<form class="web-bar" id="browser-address">` +
-  `<button class="web-btn" type="button" data-browser="back" title="Back" aria-label="Back">‹</button>` +
-  `<button class="web-btn" type="button" data-browser="forward" title="Forward" aria-label="Forward">›</button>` +
-  `<button class="web-btn reload" type="button" data-browser="reload" title="Reload" aria-label="Reload">↻</button>` +
-  `<label class="web-address"><i class="lock">◍</i>` +
-  `<input class="web-input" aria-label="Address" placeholder="Search or enter an address" spellcheck="false"></label>` +
-  `<button class="web-btn" type="submit" aria-label="Go to address" title="Go to address">→</button>` +
+  `<div class="web-navigation"><button class="web-btn" type="button" data-browser="back" title="Back" aria-label="Back">${chromeIcon("back")}</button>` +
+  `<button class="web-btn" type="button" data-browser="forward" title="Forward" aria-label="Forward">${chromeIcon("forward")}</button>` +
+  `<button class="web-btn reload" type="button" data-browser="reload" title="Reload" aria-label="Reload">${chromeIcon("restart")}</button></div>` +
+  `<div class="web-location">${chromeIcon("globe")}` +
+  `<input class="web-input" aria-label="Address" placeholder="Search or enter an address" spellcheck="false">` +
+  `<button class="web-btn web-go" type="submit" title="Go" aria-label="Go">${chromeIcon("arrow")}</button></div>` +
+  `<div class="web-annotation-tools" role="group" aria-label="Annotation tools">` +
+  `<button class="web-btn web-annotate" id="browser-add-note" type="button" title="Select an element to annotate" aria-label="Select element" aria-pressed="false">${chromeIcon("select")}<span>Annotate</span></button>` +
+  `<button class="web-btn" id="browser-draw-note" type="button" title="Draw a rectangle to annotate" aria-label="Draw rectangle" aria-pressed="false">${chromeIcon("pencil")}</button>` +
+  `<button class="web-btn web-notes-toggle" id="browser-notes-toggle" type="button" title="Annotations" aria-label="Show notes" aria-expanded="false">${chromeIcon("comment")}<span id="browser-note-count" hidden>0</span></button></div>` +
   `</form>` +
   `<div class="web-view" id="browser-viewport" tabindex="0" aria-label="Agent browser page">` +
   `<img id="browser-image" draggable="false" alt="" hidden>` +
-  `<div class="web-blank" id="browser-blank"></div></div>` +
-  `<div class="web-foot">` +
-  `<p id="browser-note"></p>` +
-  `<div class="web-actions">` +
+  `<div id="browser-pins"></div><div id="browser-selection" hidden><span id="browser-selection-label"></span></div>` +
+  `<div class="web-note-hint" id="browser-note-hint" hidden><span id="browser-note-instruction"></span><kbd>Esc</kbd></div>` +
+  `<div class="web-blank" id="browser-blank"></div>` +
+  `<form id="browser-note-editor" hidden aria-label="Annotation editor">` +
+  `<div class="web-note-heading"><span id="browser-note-target"></span><button class="web-btn" type="button" id="browser-note-cancel" aria-label="Cancel annotation" title="Cancel">${chromeIcon("close")}</button></div>` +
+  `<textarea aria-label="Note text" maxlength="4000" placeholder="What should change here?" required></textarea>` +
+  `<p id="browser-note-error" role="alert" hidden></p>` +
+  `<div class="web-note-footer"><span id="browser-note-recipient"></span><button class="web-note-delete" type="button" id="browser-note-delete" hidden>Delete</button><button class="web-note-save" type="submit" id="browser-note-save" title="Save note (Ctrl+Enter)">Save note ${chromeIcon("arrow")}</button></div></form>` +
+  `<aside id="browser-notes-panel" hidden aria-label="Annotations"><div class="web-note-heading"><b>Annotations</b><button class="web-btn" id="browser-notes-close" type="button" aria-label="Close annotations">${chromeIcon("close")}</button></div><div id="browser-notes-list"></div></aside>` +
+  `</div><div class="web-feedback" id="browser-feedback" role="status" hidden></div>` +
+  `<div class="web-actions" id="browser-actions" hidden>` +
+  `<button class="ghost" data-browser="annotate" title="Number elements for agent control">Show agent marks</button>` +
+  `<button class="ghost" data-browser="unannotate" title="take the numbers off">Clear marks</button>` +
   `<button class="ghost" id="browser-help" title="what an agent can do with this page">Guide</button>` +
   `<button class="ghost" data-browser="dialog" data-accept="true" title="accept a javascript dialog">Accept dialog</button>` +
   `<button class="ghost" data-browser="dialog" data-accept="false" title="dismiss a javascript dialog">Dismiss</button>` +
-  `</div></div>` +
+  `</div>` +
+  `<p id="browser-note" hidden></p>` +
   `<pre id="browser-guide" hidden></pre>`;
 
+const browserBack = browserHost.querySelector(".web-back");
 const browserViewport = browserHost.querySelector("#browser-viewport");
 const browserImage = browserHost.querySelector("#browser-image");
 const browserBlank = browserHost.querySelector("#browser-blank");
 const browserAddress = browserHost.querySelector(".web-input");
 const browserNote = browserHost.querySelector("#browser-note");
 const browserTabsEl = browserHost.querySelector("#agent-tabs");
+const browserActions = browserHost.querySelector("#browser-actions");
+const browserPins = browserHost.querySelector("#browser-pins");
+const browserNotesList = browserHost.querySelector("#browser-notes-list");
+const browserNotesPanel = browserHost.querySelector("#browser-notes-panel");
+const browserNoteEditor = browserHost.querySelector("#browser-note-editor");
+const browserNoteText = browserNoteEditor.querySelector("textarea");
+const browserNoteHint = browserHost.querySelector("#browser-note-hint");
+const browserSelection = browserHost.querySelector("#browser-selection");
+let annotationMode = "";
+let editingNote = null;
+let noteRequest = "";
+let selectionTarget = null;
+let selectionDrag = null;
+let pickRequest = "";
+let pickTimer = 0;
+let pickWatchdog = 0;
+let pendingPick = null;
+let pickCommit = false;
+let feedbackTimer = 0;
 
-let activeBrowser = "";
-let frameOwner = "";
+// An agent can hold several pages at once, so everything here is keyed by the
+// instance rather than by the agent that owns it.
+let activeTab = "";
+let frameTab = "";
+let frameRequest = "";
+let frameWatchdog = 0;
+let browserSession = "";
+let browserSequence = 0;
+let browserOwner = "";
 let frameTimer = 0;
 let lastFrame = 0;
 const browserFrames = new Map();
 const browserSizes = new Map();
-const browserSend = (request, owner = activeBrowser) => {
-  if (owner) send({ t: "browserAction", owner, request });
+const ownerSelections = new Map();
+
+const allTabs = () => state?.sidebar?.browserTabs || [];
+const tabById = (id) => allTabs().find((t) => t.id === id);
+const focusedOwner = () => {
+  const p = state?.panes?.find((p) => p.focused);
+  return p ? p.id + ":" + p.generation : "";
+};
+// The owner is the credential; the instance is the address. A request with no
+// instance goes to whichever one that agent has made current, which is how the
+// agent keeps control of its own place in the panel.
+const browserSend = (request, tab = activeTab) => {
+  const owner = tabById(tab)?.owner || focusedOwner();
+  if (!owner) return;
+  const requestId = "browser-" + ++browserSequence;
+  send({ t: "browserAction", session: browserSession, requestId, owner, request: tab ? { ...request, tab } : request });
+  return requestId;
 };
 
 function syncBrowserSidebar(s) {
   const side = s.sidebar || {};
+  if (browserSession !== side.browserSession) {
+    browserSession = side.browserSession || "";
+    activeTab = browserOwner = "";
+    browserFrames.clear();
+    browserSizes.clear();
+    ownerSelections.clear();
+    resetBrowserFrame();
+    cancelBrowserNote();
+  }
   const wasHidden = browserHost.hidden;
   setHidden(browserHost, !(side.open && side.tab === "browser"));
 
   const tabs = side.browserTabs || [];
-  const owners = new Set(tabs.map((t) => t.owner));
-  for (const owner of browserFrames.keys()) {
-    if (!owners.has(owner)) browserFrames.delete(owner);
-  }
-  for (const owner of browserSizes.keys()) {
-    if (!owners.has(owner)) browserSizes.delete(owner);
-  }
-  const previous = activeBrowser;
-  activeBrowser = side.browserOwner || activeBrowser;
-  if (!tabs.some((t) => t.owner === activeBrowser)) activeBrowser = tabs[0]?.owner || "";
+  const live = new Set(tabs.map((t) => t.id));
+  for (const id of browserFrames.keys()) if (!live.has(id)) browserFrames.delete(id);
+  for (const id of browserSizes.keys()) if (!live.has(id)) browserSizes.delete(id);
 
-  if (previous !== activeBrowser) {
-    const saved = browserFrames.get(activeBrowser);
+  // A page the agent has just opened is the one worth looking at, so the view
+  // follows it. Everything else leaves the choice where the reader put it.
+  const previous = activeTab;
+  const hint = side.browserOwner || focusedOwner();
+  const selected = tabs.find((t) => t.owner === hint && t.active)?.id || "";
+  if (hint !== browserOwner || selected !== (ownerSelections.get(hint) || "") || !live.has(activeTab)) {
+    activeTab =
+      selected ||
+      tabs.find((t) => t.owner === hint)?.id ||
+      tabs.find((t) => t.active)?.id ||
+      tabs[0]?.id ||
+      "";
+  }
+  browserOwner = hint;
+  ownerSelections.clear();
+  for (const t of tabs) if (t.active) ownerSelections.set(t.owner, t.id);
+  if (frameTab && !live.has(frameTab)) resetBrowserFrame();
+
+  if (previous !== activeTab) {
+    cancelBrowserNote();
+    const saved = browserFrames.get(activeTab);
     if (saved) showBrowserFrame(saved);
   }
-  if ((previous !== activeBrowser || wasHidden) && !browserHost.hidden && activeBrowser) {
-    browserSizes.delete(activeBrowser);
+  if ((previous !== activeTab || wasHidden) && !browserHost.hidden && activeTab) {
+    browserSizes.delete(activeTab);
     scheduleBrowserResize(0);
   }
 
+  // One chip per instance. The agent's name alone is enough until it opens a
+  // second page; then the chips have to say which is which.
+  const perOwner = {};
+  for (const t of tabs) perOwner[t.owner] = (perOwner[t.owner] || 0) + 1;
   paint(
     browserTabsEl,
     tabs
       .map(
         (t) =>
-          `<span class="web-tab${t.owner === activeBrowser ? " on" : ""}">` +
-          `<button data-owner="${esc(t.owner)}" title="${esc(t.url || "new tab")}">` +
-          `<i>◍</i>${esc(t.label)}</button>` +
-          `<button class="web-tab-x" data-close-owner="${esc(t.owner)}" ` +
-          `aria-label="Close this page" title="close this page">×</button></span>`,
+          `<span class="web-tab${t.id === activeTab ? " on" : ""}">` +
+          `<button data-tab-id="${esc(t.id)}" data-owner="${esc(t.owner)}" ` +
+          `title="${esc(t.label + " · " + (t.url || "New tab"))}" aria-selected="${t.id === activeTab}">` +
+          `${chromeIcon("globe")}<span class="web-tab-title">${esc(t.title || (t.url && t.url !== "about:blank" ? t.url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "New tab"))}</span>` +
+          `<small>${esc(t.label)}${perOwner[t.owner] > 1 ? ` ${t.index}` : ""}</small>` +
+          (t.marks ? `<em class="web-marks" title="${t.marks} numbered elements">${t.marks}</em>` : "") +
+          `</button>` +
+          `<button class="web-tab-x" data-close-tab="${esc(t.id)}" ` +
+          `aria-label="Close this page" title="Close this page">${chromeIcon("close")}</button></span>`,
       )
       .join("") +
-      `<button class="web-tab-new" data-cmd="browser" aria-label="Open a page" title="open a page for the focused agent">＋</button>`,
+      `<button class="web-tab-new" data-browser-new aria-label="Open another page" ` +
+      `title="Open another page for the focused agent">${chromeIcon("plus")}</button>`,
   );
 
-  const current = tabs.find((t) => t.owner === activeBrowser);
+  const current = tabById(activeTab);
   const address = current?.url || "";
   if (document.activeElement !== browserAddress && browserAddress.value !== address) browserAddress.value = address;
 
-  const has = browserFrames.has(activeBrowser);
+  const has = browserFrames.has(activeTab);
   setHidden(browserImage, !has);
   setHidden(browserBlank, has);
   if (!has) {
@@ -2094,29 +2311,39 @@ function syncBrowserSidebar(s) {
       browserBlank,
       tabs.length
         ? `<b>Loading…</b><span>${esc(current?.url || "waiting for the first frame")}</span>`
-        : `<b>No page open</b><span>Every agent can have one isolated page. Open it here and ` +
-            `the agent can navigate, click, type and read it from its own terminal.</span>` +
-            `<button class="btn primary" data-cmd="browser">Open a page for the focused agent</button>`,
+        : `<div class="web-empty-icon">${chromeIcon("globe")}</div><b>A little room to explore</b><span>Open a page, then point to anything<br>you’d like your agent to work on.</span>` +
+            `<button class="web-note-save" data-browser-new>${chromeIcon("plus")} Open browser</button>`,
     );
   }
 
-  const note = current?.error ? current.error : current ? current.title || current.url || "" : "";
+  // The note is for what went wrong. A title and an address are already on
+  // screen, and repeating them under the page only costs it a row.
+  const note = current?.error || "";
   if (browserNote.textContent !== note) browserNote.textContent = note;
-  browserNote.classList.toggle("bad", !!current?.error);
+  setHidden(browserNote, !note);
+  renderBrowserNotes();
   scheduleBrowserFrame();
 }
 
+function resetBrowserFrame() {
+  clearTimeout(frameTimer);
+  clearTimeout(frameWatchdog);
+  frameTimer = frameWatchdog = 0;
+  frameTab = frameRequest = "";
+}
+
 function resizeBrowser() {
-  if (browserHost.hidden || !activeBrowser) return;
+  if (browserHost.hidden || !activeTab) return;
   const box = browserViewport.getBoundingClientRect();
   if (box.width <= 0 || box.height <= 0) return;
   const size = {
     width: Math.max(200, Math.min(2400, Math.round(box.width))),
     height: Math.max(150, Math.min(1800, Math.round(box.height))),
   };
-  const previous = browserSizes.get(activeBrowser);
+  const previous = browserSizes.get(activeTab);
   if (previous?.width === size.width && previous?.height === size.height) return;
-  browserSizes.set(activeBrowser, size);
+  browserSizes.set(activeTab, size);
+  if (editingNote) positionBrowserEditor(editingNote);
   browserSend({ action: "resize", ...size });
 }
 
@@ -2127,8 +2354,8 @@ function showBrowserFrame(src) {
 }
 
 function browserFrameReady() {
-  if (browserHost.hidden || !activeBrowser || document.hidden) return false;
-  return !!state?.sidebar?.browserTabs?.find((t) => t.owner === activeBrowser)?.open;
+  if (browserHost.hidden || !activeTab || document.hidden) return false;
+  return !!tabById(activeTab)?.open;
 }
 
 function scheduleBrowserFrame() {
@@ -2137,32 +2364,54 @@ function scheduleBrowserFrame() {
     frameTimer = 0;
     return;
   }
-  if (frameTimer || frameOwner) return;
+  if (frameTimer || frameTab) return;
   frameTimer = setTimeout(() => {
     frameTimer = 0;
-    if (!browserFrameReady() || frameOwner) return;
+    if (!browserFrameReady() || frameTab) return;
     lastFrame = Date.now();
-    frameOwner = activeBrowser;
-    browserSend({ action: "frame" }, frameOwner);
+    frameTab = activeTab;
+    frameRequest = browserSend({ action: "frame" }, frameTab);
+    frameWatchdog = setTimeout(() => {
+      resetBrowserFrame();
+      scheduleBrowserFrame();
+    }, 6000);
   }, Math.max(0, 350 - (Date.now() - lastFrame)));
 }
 
 Events.On("feather:browser", (event) => {
   const data = payload(event);
-  if (!data) return;
+  if (!data || data.session !== browserSession) return;
   if (data.action === "frame") {
-    if (data.owner === frameOwner) frameOwner = "";
-    if (data.value?.data && state?.sidebar?.browserTabs?.some((t) => t.owner === data.owner)) {
+    if (data.tab !== frameTab || data.requestId !== frameRequest) return;
+    resetBrowserFrame();
+    if (data.value?.data && tabById(data.tab)) {
       const src = "data:image/png;base64," + data.value.data;
-      browserFrames.set(data.owner, src);
-      if (data.owner === activeBrowser) showBrowserFrame(src);
+      browserFrames.set(data.tab, src);
+      if (data.tab === activeTab) showBrowserFrame(src);
     }
     scheduleBrowserFrame();
   }
-  if (data.action === "resize" && data.error) browserSizes.delete(data.owner);
-  if (data.owner === activeBrowser && data.error) {
+  if (data.requestId === noteRequest) {
+    noteRequest = "";
+    browserHost.querySelector("#browser-note-save").disabled = false;
+    if (!data.error) {
+      const returnMode = data.action === "note" ? editingNote?.returnMode : "";
+      if (data.value?.notes && tabById(data.tab)) tabById(data.tab).notes = data.value.notes;
+      cancelBrowserNote();
+      renderBrowserNotes();
+      if (returnMode) setAnnotationMode(returnMode);
+      browserFeedback(data.action === "note-delete" ? "Annotation deleted" : "Annotation saved");
+    } else {
+      const error = browserHost.querySelector("#browser-note-error");
+      error.textContent = data.error;
+      setHidden(error, false);
+    }
+  }
+  if (data.action === "pick") receiveBrowserPick(data);
+  if (data.action === "resize" && data.error) browserSizes.delete(data.tab);
+  if (data.error && data.action !== "pick" && (!data.tab || data.tab === activeTab)) {
     browserNote.textContent = data.error;
-    browserNote.classList.add("bad");
+    setHidden(browserNote, false);
   }
 });
 
@@ -2184,28 +2433,81 @@ browserAddress.addEventListener("mouseup", (e) => e.preventDefault());
 
 browserHost.querySelector("#browser-address").addEventListener("submit", (e) => {
   e.preventDefault();
+  navigateBrowser();
+});
+browserAddress.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  e.stopPropagation();
+  navigateBrowser();
+});
+function navigateBrowser() {
   let url = browserAddress.value.trim();
   if (url && !/^[a-z]+:/i.test(url)) url = "https://" + url;
-  if (!activeBrowser) {
-    const focused = state?.panes?.find((p) => p.focused);
-    if (focused) activeBrowser = focused.id + ":" + focused.generation;
-  }
-  browserNote.textContent = "Loading…";
-  browserNote.classList.remove("bad");
   browserSend({ action: "open", url });
-});
+}
 
 browserHost.addEventListener("click", (e) => {
-  const owner = e.target.closest("[data-owner]");
-  if (owner) {
-    send({ t: "browserSelect", owner: owner.dataset.owner });
+  const face = e.target.closest("[data-side-tab]");
+  if (face) {
+    send({ t: "side", tab: face.dataset.sideTab });
     return;
   }
-  const close = e.target.closest("[data-close-owner]");
+  // Looking at a page is not the same as driving it: the chip moves the view,
+  // and leaves whichever instance the agent made current alone.
+  const chip = e.target.closest("[data-tab-id]");
+  if (chip) {
+    cancelBrowserNote();
+    activeTab = chip.dataset.tabId;
+    browserSizes.delete(activeTab);
+    const saved = browserFrames.get(activeTab);
+    if (saved) showBrowserFrame(saved);
+    scheduleBrowserResize(0);
+    if (state) syncBrowserSidebar(state);
+    return;
+  }
+  const close = e.target.closest("[data-close-tab]");
   if (close) {
-    browserFrames.delete(close.dataset.closeOwner);
-    browserSizes.delete(close.dataset.closeOwner);
-    browserSend({ action: "close" }, close.dataset.closeOwner);
+    const id = close.dataset.closeTab;
+    browserFrames.delete(id);
+    browserSizes.delete(id);
+    browserSend({ action: "close" }, id);
+    return;
+  }
+  if (e.target.closest("[data-browser-new]")) {
+    browserSend({ action: "new", url: "about:blank" }, "");
+    return;
+  }
+  if (e.target.closest("#browser-add-note") || e.target.closest("#browser-empty-annotate")) {
+    setAnnotationMode(annotationMode === "element" ? "" : "element");
+    return;
+  }
+  if (e.target.closest("#browser-draw-note")) {
+    setAnnotationMode(annotationMode === "region" ? "" : "region");
+    return;
+  }
+  if (e.target.closest("#browser-notes-toggle")) {
+    setHidden(browserNotesPanel, !browserNotesPanel.hidden);
+    browserHost.querySelector("#browser-notes-toggle").setAttribute("aria-expanded", String(!browserNotesPanel.hidden));
+    return;
+  }
+  if (e.target.closest("#browser-notes-close")) {
+    setHidden(browserNotesPanel, true);
+    browserHost.querySelector("#browser-notes-toggle").setAttribute("aria-expanded", "false");
+    return;
+  }
+  const pin = e.target.closest("[data-note-id]");
+  if (pin) {
+    const note = tabById(activeTab)?.notes?.find((n) => n.id === pin.dataset.noteId);
+    if (note) {
+      const tab = tabById(activeTab);
+      editBrowserNote({ ...note, tab: activeTab, x: note.x - (tab.scrollX || 0), y: note.y - (tab.scrollY || 0) }, note.text);
+    }
+    return;
+  }
+  if (e.target.closest("#browser-more")) {
+    setHidden(browserActions, !browserActions.hidden);
+    browserHost.querySelector("#browser-more").setAttribute("aria-expanded", String(!browserActions.hidden));
     return;
   }
   const action = e.target.closest("[data-browser]");
@@ -2220,15 +2522,235 @@ browserHost.querySelector("#browser-help").onclick = () => {
 
 function browserPoint(e) {
   const box = browserImage.getBoundingClientRect();
+  const width = browserImage.naturalWidth || tabById(activeTab)?.width || box.width;
+  const height = browserImage.naturalHeight || tabById(activeTab)?.height || box.height;
   return {
-    x: ((e.clientX - box.left) * browserImage.naturalWidth) / box.width,
-    y: ((e.clientY - box.top) * browserImage.naturalHeight) / box.height,
+    x: Math.max(0, Math.min(width, ((e.clientX - box.left) * width) / box.width)),
+    y: Math.max(0, Math.min(height, ((e.clientY - box.top) * height) / box.height)),
   };
+}
+
+function browserPageContext() {
+  const tab = tabById(activeTab);
+  return { url: tab?.url, width: tab?.width, height: tab?.height, scrollX: tab?.scrollX || 0, scrollY: tab?.scrollY || 0 };
+}
+
+function resetBrowserPick() {
+  clearTimeout(pickTimer);
+  clearTimeout(pickWatchdog);
+  pickTimer = pickWatchdog = 0;
+  pickRequest = "";
+  pendingPick = null;
+  pickCommit = false;
+}
+
+function setAnnotationMode(mode) {
+  if (mode && (!activeTab || browserImage.hidden)) return;
+  cancelBrowserNote();
+  annotationMode = mode;
+  browserViewport.classList.toggle("annotating", !!mode);
+  browserViewport.classList.toggle("drawing", mode === "region");
+  browserHost.querySelector("#browser-add-note").setAttribute("aria-pressed", String(mode === "element"));
+  browserHost.querySelector("#browser-draw-note").setAttribute("aria-pressed", String(mode === "region"));
+  browserHost.querySelector("#browser-note-instruction").textContent = mode === "region" ? "Drag to draw a rectangle" : "Select an element, or drag to mark an area";
+  setHidden(browserNoteHint, !mode);
+  setHidden(browserNotesPanel, true);
+  browserHost.querySelector("#browser-notes-toggle").setAttribute("aria-expanded", "false");
+  if (mode) browserViewport.focus();
+}
+
+function cancelBrowserNote() {
+  const drag = selectionDrag;
+  selectionDrag = null;
+  if (drag && browserImage.hasPointerCapture?.(drag.id)) browserImage.releasePointerCapture(drag.id);
+  annotationMode = "";
+  editingNote = null;
+  noteRequest = "";
+  selectionTarget = null;
+  resetBrowserPick();
+  setHidden(browserNoteEditor, true);
+  setHidden(browserNoteHint, true);
+  setHidden(browserSelection, true);
+  browserViewport.classList.remove("annotating", "drawing");
+  browserHost.querySelector("#browser-add-note").setAttribute("aria-pressed", "false");
+  browserHost.querySelector("#browser-draw-note").setAttribute("aria-pressed", "false");
+}
+
+function selectionLabel(note) {
+  if (note.kind === "element") return note.tag + (note.elementText ? " · " + note.elementText.slice(0, 55) : "");
+  if (note.kind === "region") return "Area · " + Math.round(note.boxWidth) + " × " + Math.round(note.boxHeight);
+  return "Page note";
+}
+
+function showBrowserSelection(target) {
+  selectionTarget = target;
+  setHidden(browserSelection, !target);
+  if (!target) return;
+  const box = browserImage.getBoundingClientRect();
+  const tab = tabById(activeTab);
+  const sx = box.width / (tab?.width || 1), sy = box.height / (tab?.height || 1);
+  setStyle(browserSelection, "left", px(Math.max(0, target.x * sx)));
+  setStyle(browserSelection, "top", px(Math.max(0, target.y * sy)));
+  setStyle(browserSelection, "width", px(Math.max(1, Math.min(box.width - Math.max(0, target.x * sx), (target.boxWidth || 1) * sx + Math.min(0, target.x * sx)))));
+  setStyle(browserSelection, "height", px(Math.max(1, Math.min(box.height - Math.max(0, target.y * sy), (target.boxHeight || 1) * sy + Math.min(0, target.y * sy)))));
+  browserSelection.classList.toggle("label-inside", target.y * sy < 28);
+  browserHost.querySelector("#browser-selection-label").textContent = selectionLabel(target);
+}
+
+function requestBrowserPick(point, commit = false) {
+  if (annotationMode !== "element") return;
+  pendingPick = { point, commit };
+  if (pickRequest) return;
+  clearTimeout(pickTimer);
+  pickTimer = setTimeout(sendBrowserPick, commit ? 0 : 75);
+}
+
+function sendBrowserPick() {
+  pickTimer = 0;
+  if (!pendingPick || annotationMode !== "element") return;
+  const { point, commit } = pendingPick;
+  pendingPick = null;
+  pickCommit = commit;
+  pickRequest = browserSend({ action: "pick", ...point, ...browserPageContext() });
+  pickWatchdog = setTimeout(() => {
+    const committed = pickCommit;
+    resetBrowserPick();
+    showBrowserSelection(null);
+    if (committed) browserFeedback("Selection timed out. Try again or draw an area.");
+  }, 3000);
+}
+
+function receiveBrowserPick(data) {
+  if (data.requestId !== pickRequest || data.tab !== activeTab || annotationMode !== "element") return;
+  clearTimeout(pickWatchdog);
+  pickWatchdog = 0;
+  pickRequest = "";
+  if (pendingPick) { sendBrowserPick(); return; }
+  const target = data.value;
+  const page = browserPageContext();
+  const valid = !data.error && target?.selector && target.url === page.url && target.width === page.width && target.height === page.height && Math.abs(target.scrollX - page.scrollX) < 2 && Math.abs(target.scrollY - page.scrollY) < 2;
+  showBrowserSelection(valid ? target : null);
+  if (pickCommit && valid) editBrowserNote({ ...target, tab: activeTab });
+  else if (pickCommit) browserFeedback("Couldn’t select that element. Drag to mark an area.");
+  pickCommit = false;
+}
+
+function editBrowserNote(note, text = "") {
+  const returnMode = annotationMode;
+  cancelBrowserNote();
+  editingNote = { ...note, returnMode };
+  setHidden(browserNotesPanel, true);
+  browserHost.querySelector("#browser-notes-toggle").setAttribute("aria-expanded", "false");
+  browserNoteText.value = text;
+  setHidden(browserNoteEditor, false);
+  setHidden(browserHost.querySelector("#browser-note-delete"), !note.id);
+  setHidden(browserHost.querySelector("#browser-note-error"), true);
+  browserHost.querySelector("#browser-note-save").disabled = false;
+  browserHost.querySelector("#browser-note-target").textContent = selectionLabel(note);
+  browserHost.querySelector("#browser-note-target").title = note.selector || note.url || "";
+  browserHost.querySelector("#browser-note-recipient").textContent = "For " + (tabById(activeTab)?.label || "your agent");
+  if (!note.missing && note.url === tabById(activeTab)?.url && note.width === tabById(activeTab)?.width && note.boxWidth) showBrowserSelection(note);
+  positionBrowserEditor(note);
+  browserNoteText.focus();
+}
+
+function positionBrowserEditor(note) {
+  const box = browserViewport.getBoundingClientRect();
+  const tab = tabById(activeTab);
+  const width = Math.min(330, box.width - 24);
+  const sx = box.width / (tab?.width || 1), sy = box.height / (tab?.height || 1);
+  const right = (note.x + (note.boxWidth || 0)) * sx + 14;
+  let left = right + width < box.width - 12 ? right : Math.max(12, note.x * sx);
+  let top = right + width < box.width - 12 ? note.y * sy : (note.y + (note.boxHeight || 0)) * sy + 14;
+  const height = browserNoteEditor.getBoundingClientRect().height;
+  if (top + height > box.height - 12) top = Math.max(12, note.y * sy - height - 14);
+  setStyle(browserNoteEditor, "width", px(width));
+  setStyle(browserNoteEditor, "left", px(Math.max(12, Math.min(left, box.width - width - 12))));
+  setStyle(browserNoteEditor, "top", px(Math.max(12, Math.min(top, box.height - height - 12))));
+}
+
+function browserFeedback(text) {
+  const feedback = browserHost.querySelector("#browser-feedback");
+  feedback.textContent = text;
+  setHidden(feedback, false);
+  clearTimeout(feedbackTimer);
+  feedbackTimer = setTimeout(() => setHidden(feedback, true), 3000);
+}
+
+function renderBrowserNotes() {
+  const tab = tabById(activeTab);
+  const notes = tab?.notes || [];
+  const count = browserHost.querySelector("#browser-note-count");
+  count.textContent = String(notes.length);
+  setHidden(count, notes.length === 0);
+  browserHost.querySelector("#browser-add-note").disabled = !tab?.open;
+  browserHost.querySelector("#browser-draw-note").disabled = !tab?.open;
+  paint(browserNotesList, notes.length ? notes.map((n) => `<button data-note-id="${esc(n.id)}"><b>${esc(n.id.slice(1))}</b><span>${esc(n.text)}</span><small>${esc(n.url !== tab.url ? "On another page" : n.missing ? "Element no longer visible" : selectionLabel(n))}</small></button>`).join("") : `<div class="web-notes-empty">${chromeIcon("comment")}<b>A thought, right where it belongs.</b><p>Select an element or draw around an area.<br>Your agent can read every annotation.</p><button type="button" class="web-note-save" id="browser-empty-annotate">${chromeIcon("select")} Annotate page</button></div>`);
+  if (tab) setStyle(browserPins, "aspect-ratio", tab.width + " / " + tab.height);
+  const visible = notes.filter((n) => !n.missing && n.url === tab.url && n.width === tab.width && n.height === tab.height && n.x + (n.boxWidth || 0) >= (tab.scrollX || 0) && n.y + (n.boxHeight || 0) >= (tab.scrollY || 0) && n.x - (tab.scrollX || 0) <= tab.width && n.y - (tab.scrollY || 0) <= tab.height);
+  paint(browserPins, visible.map((n) => {
+    const left = (n.x - (tab.scrollX || 0)) / tab.width * 100;
+    const top = (n.y - (tab.scrollY || 0)) / tab.height * 100;
+    const rect = n.boxWidth ? `<span class="web-saved-region" style="left:${left}%;top:${top}%;width:${n.boxWidth / tab.width * 100}%;height:${n.boxHeight / tab.height * 100}%"></span>` : "";
+    return rect + `<button data-note-id="${esc(n.id)}" aria-label="Edit note ${esc(n.id)}" title="${esc(n.text)}" style="left:${Math.max(1.5, left)}%;top:${Math.max(2, top)}%">${esc(n.id.slice(1))}</button>`;
+  }).join(""));
+}
+
+browserHost.querySelector("#browser-note-cancel").addEventListener("click", cancelBrowserNote);
+browserHost.querySelector("#browser-note-delete").addEventListener("click", () => {
+  if (editingNote?.id && !noteRequest) noteRequest = browserSend({ action: "note-delete", note: editingNote.id }, editingNote.tab);
+});
+browserNoteEditor.addEventListener("submit", (e) => {
+  e.preventDefault();
+  saveBrowserNote();
+});
+function saveBrowserNote() {
+  if (!editingNote || noteRequest || !browserNoteText.value.trim()) return;
+  const { tab, id, x, y, kind, boxWidth, boxHeight, selector, url, width, height, scrollX, scrollY } = editingNote;
+  const context = id ? {} : { x: Math.max(0, x), y: Math.max(0, y), kind, boxWidth, boxHeight, selector, url, width, height, scrollX, scrollY };
+  noteRequest = browserSend({ action: id ? "note-update" : "note", note: id, text: browserNoteText.value.trim(), ...context }, tab);
+  browserHost.querySelector("#browser-note-save").disabled = !!noteRequest;
+}
+browserNoteEditor.addEventListener("keydown", (e) => {
+  e.stopPropagation();
+  if (e.key === "Escape") { e.preventDefault(); cancelBrowserNote(); }
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveBrowserNote(); }
+});
+browserNoteEditor.addEventListener("paste", (e) => e.stopPropagation());
+browserNoteEditor.addEventListener("wheel", (e) => e.stopPropagation());
+browserNotesPanel.addEventListener("wheel", (e) => e.stopPropagation());
+browserNotesPanel.addEventListener("keydown", (e) => {
+  e.stopPropagation();
+  if (e.key === "Escape") { setHidden(browserNotesPanel, true); browserHost.querySelector("#browser-notes-toggle").setAttribute("aria-expanded", "false"); }
+});
+
+function browserDrawTarget(point) {
+  const start = selectionDrag.start;
+  return { kind: "region", x: Math.min(start.x, point.x), y: Math.min(start.y, point.y), boxWidth: Math.abs(point.x - start.x), boxHeight: Math.abs(point.y - start.y), ...selectionDrag.page };
 }
 
 for (const [event, kind] of [["pointerdown", "mousePressed"], ["pointerup", "mouseReleased"]]) {
   browserImage.addEventListener(event, (e) => {
     e.preventDefault();
+    if (editingNote) return;
+    if (annotationMode) {
+      if (e.button !== 0) return;
+      if (event === "pointerdown") {
+        resetBrowserPick();
+        selectionDrag = { id: e.pointerId, start: browserPoint(e), page: browserPageContext() };
+        browserImage.setPointerCapture?.(e.pointerId);
+      } else if (selectionDrag) {
+        const target = browserDrawTarget(browserPoint(e));
+        const dragged = target.boxWidth >= 5 && target.boxHeight >= 5;
+        const id = selectionDrag.id;
+        selectionDrag = null;
+        if (browserImage.hasPointerCapture?.(id)) browserImage.releasePointerCapture(id);
+        if (dragged) editBrowserNote({ ...target, tab: activeTab });
+        else if (annotationMode === "element") requestBrowserPick(browserPoint(e), true);
+        else showBrowserSelection(null);
+      }
+      return;
+    }
     browserViewport.focus();
     browserSend({
       action: "pointer",
@@ -2244,12 +2766,21 @@ browserViewport.addEventListener(
   "wheel",
   (e) => {
     e.preventDefault();
+    if (editingNote || selectionDrag) return;
+    resetBrowserPick();
+    showBrowserSelection(null);
     browserSend({ action: "scroll", x: e.deltaX, y: e.deltaY });
   },
   { passive: false },
 );
 
 browserViewport.addEventListener("keydown", (e) => {
+  if (annotationMode || editingNote) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") cancelBrowserNote();
+    return;
+  }
   if (MODIFIER_KEYS.has(e.key)) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return;
   e.preventDefault();
@@ -2267,6 +2798,7 @@ browserViewport.addEventListener("keydown", (e) => {
 
 browserViewport.addEventListener("paste", (e) => {
   e.preventDefault();
+  if (annotationMode || editingNote) return;
   browserSend({ action: "text", text: e.clipboardData?.getData("text") || "" });
 });
 
@@ -2279,6 +2811,16 @@ new ResizeObserver(() => scheduleBrowserResize()).observe(browserViewport);
 
 let browserMoveAt = 0;
 browserImage.addEventListener("pointermove", (e) => {
+  if (editingNote) return;
+  if (selectionDrag) {
+    const target = browserDrawTarget(browserPoint(e));
+    if (target.boxWidth > 4 || target.boxHeight > 4) { resetBrowserPick(); showBrowserSelection(target); }
+    return;
+  }
+  if (annotationMode) {
+    if (annotationMode === "element") requestBrowserPick(browserPoint(e));
+    return;
+  }
   if (Date.now() - browserMoveAt < 70) return;
   browserMoveAt = Date.now();
   browserSend({
@@ -2289,6 +2831,16 @@ browserImage.addEventListener("pointermove", (e) => {
     ...browserPoint(e),
   });
 });
+browserImage.addEventListener("pointerleave", () => {
+  if (!selectionDrag && !editingNote) { resetBrowserPick(); showBrowserSelection(null); }
+});
+for (const kind of ["pointercancel", "lostpointercapture"]) {
+  browserImage.addEventListener(kind, () => {
+    if (!selectionDrag) return;
+    selectionDrag = null;
+    showBrowserSelection(null);
+  });
+}
 
 // The panel's own edge is a resize handle. Go keeps the width in columns, so
 // the pointer's position becomes a column count on the way in.

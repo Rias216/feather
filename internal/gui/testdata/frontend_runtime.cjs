@@ -18,6 +18,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
   const reports = [];
   const motionListeners = [];
   const mediaQueries = [];
+  const animations = [];
   const motionQuery = {
     matches: reducedMotion,
     addEventListener(name, listener) { if (name === "change") motionListeners.push(listener); },
@@ -175,7 +176,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     addEventListener(name, fn) { this.listeners.set(name, [...(this.listeners.get(name) || []), fn]); }
     click() {
       if (this.disabled) return;
-      const event = { target: this, preventDefault() {}, stopPropagation() { this.stopped = true; } };
+      const event = { target: this, detail: 0, preventDefault() {}, stopPropagation() { this.stopped = true; } };
       for (let node = this; node; node = node.parentNode) {
         for (const listener of node.listeners.get("click") || []) listener(event);
         if (event.stopped) break;
@@ -183,6 +184,21 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     }
     focus() { document.activeElement = this; }
     select() {}
+    setPointerCapture(id) { this.capturedPointer = id; }
+    hasPointerCapture(id) { return this.capturedPointer === id; }
+    releasePointerCapture() { this.capturedPointer = null; }
+    animate(keyframes, options) {
+      const animation = {
+        target: this, keyframes, options, playState: "running", onfinish: null,
+        cancel() { this.playState = "idle"; timers.delete(timer); },
+      };
+      const timer = setTimer(() => {
+        animation.playState = "finished";
+        animation.onfinish?.();
+      }, options.duration);
+      animations.push(animation);
+      return animation;
+    }
     scrollIntoView() { counts.layout++; }
     showModal() { this.open = true; }
     close() { this.open = false; }
@@ -351,7 +367,7 @@ globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, 
     throw new Error("timer loop");
   };
   return {
-    ...context.frontend, document, counts, sent, gitCalls, terminals, advance, windowActions, fontLoads, pendingFonts, reports, mediaQueries,
+    ...context.frontend, document, counts, sent, gitCalls, terminals, advance, windowActions, fontLoads, pendingFonts, reports, mediaQueries, animations,
     setReducedMotion(matches) {
       motionQuery.matches = matches;
       for (const listener of motionListeners) listener({ matches });
@@ -404,8 +420,21 @@ function browserState(owner = "1:1") {
   const result = state();
   result.sidebar.tab = "browser";
   result.sidebar.browserOwner = owner;
-  result.sidebar.browserTabs = ["1:1", "2:1"].map((owner) => ({ owner, label: owner, open: true, url: "https://example.com", title: "Example" }));
+  result.sidebar.browserSession = "b1";
+  result.sidebar.browserTabs = ["1:1", "2:1"].map((owner, i) => ({ id: "t" + (i + 1), owner, label: owner, index: 1, active: true, open: true, width: 640, height: 480, notes: [], url: "https://example.com", title: "Example" }));
   return result;
+}
+
+function browserReply(app, data) {
+  const request = app.sent.findLast((m) => m.t === "browserAction" && m.owner === data.owner && m.request.action === data.action);
+  return { session: request?.session || "b1", tab: request?.request.tab, requestId: request?.requestId, ...data };
+}
+
+function browserAction(app) {
+  const { session, requestId, ...message } = app.sent.at(-1);
+  assert.equal(session, "b1");
+  assert.ok(requestId);
+  return message;
 }
 
 const bytes = (text) => Buffer.from(text).toString("base64");
@@ -531,10 +560,131 @@ test("workspace chrome preserves cell geometry and terminal insets", () => {
   snapshot.sidebar.open = false;
   snapshot.rail.open = false;
   app.apply(snapshot);
+  app.advance(200);
   assert.equal(sidebar.hidden, true);
   assert.equal(rail.hidden, true);
   assert.equal(css(stage, "width"), "1280px");
   assert.equal(css(stage, "top"), "62px");
+});
+
+test("sidebar toggle remains reachable and rapid transitions keep the latest state", () => {
+  const app = runtime();
+  const snapshot = browserState();
+  app.apply(snapshot);
+  app.advance(250);
+  const sidebar = byID(app, "sidebar");
+  const toggle = byID(app, "sidebar-toggle");
+  const browser = byID(app, "browser-host");
+  const address = browser.querySelector(".web-input");
+  const addressValue = address.value;
+  address.focus();
+  toggle.click();
+  assert.deepEqual(app.sent.at(-1), { t: "cmd", do: "sidebar" });
+  snapshot.sidebar.open = false;
+  snapshot.status.toast = { level: "info", text: "Saved" };
+  app.apply(snapshot);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(toggle.getAttribute("aria-label"), "Show sidebar");
+  assert.equal(app.document.activeElement, toggle);
+  assert.equal(sidebar.hidden, false);
+  assert.equal(sidebar.classList.contains("closing"), true);
+  assert.equal(browser.hidden, true);
+  const closing = app.animations.at(-1);
+  const before = app.sent.filter((message) => message.t === "key").length;
+  app.dispatch(app.document, "keydown", { key: "Enter", target: toggle, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(app.sent.at(-1), { t: "cmd", do: "sidebar" });
+  const commands = app.sent.length;
+  app.dispatch(app.document, "keydown", { key: "Enter", target: toggle, repeat: true, preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.sent.length, commands);
+  assert.equal(app.sent.filter((message) => message.t === "key").length, before);
+  snapshot.sidebar.open = true;
+  app.apply(snapshot);
+  closing.onfinish();
+  assert.equal(sidebar.hidden, false);
+  assert.equal(sidebar.classList.contains("closing"), false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  app.advance(250);
+  assert.equal(sidebar.classList.contains("opening"), false);
+  assert.equal(byID(app, "browser-host"), browser);
+  assert.equal(address.value, addressValue);
+  const count = app.animations.length;
+  app.apply(structuredClone(snapshot));
+  assert.equal(app.animations.length, count);
+  snapshot.sidebar.open = false;
+  app.apply(snapshot);
+  app.advance(150);
+  assert.equal(sidebar.hidden, true);
+  assert.equal(sidebar.classList.contains("closing"), false);
+  assert.equal(toggle.hidden, false);
+});
+
+test("browser returns to the previous sidebar view with keyboard focus and its page intact", () => {
+  const app = runtime();
+  const snapshot = browserState();
+  snapshot.sidebar.tab = "activity";
+  app.apply(snapshot);
+  app.advance(250);
+  const sidebar = byID(app, "sidebar");
+  const browser = byID(app, "browser-host");
+  const browserTab = byID(app, "side-tabs").children.find((node) => node.dataset.tab === "browser");
+  browserTab.focus();
+  app.dispatch(app.document, "keydown", { key: "Enter", target: browserTab, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(app.sent.at(-1), { t: "side", tab: "browser" });
+  snapshot.sidebar.tab = "browser";
+  app.apply(snapshot);
+  assert.equal(byID(app, "side-views").classList.contains("switching"), true);
+  const back = browser.querySelector(".web-back");
+  assert.equal(back.dataset.sideTab, "activity");
+  assert.equal(back.getAttribute("aria-label"), "Back to sidebar");
+  assert.match(back.textContent, /Sidebar/);
+  back.focus();
+  app.dispatch(app.document, "keydown", { key: " ", target: back, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(app.sent.at(-1), { t: "side", tab: "activity" });
+  snapshot.sidebar.tab = "activity";
+  app.apply(snapshot);
+  assert.equal(app.document.activeElement.dataset.tab, "activity");
+  app.advance(200);
+  assert.equal(byID(app, "side-views").classList.contains("switching"), false);
+  assert.equal(byID(app, "browser-host"), browser);
+  assert.equal(app.sent.some((message) => message.request?.action === "close"), false);
+  snapshot.sidebar.browserSession = "b2";
+  snapshot.sidebar.tab = "browser";
+  app.apply(snapshot);
+  assert.equal(back.dataset.sideTab, "tiles");
+  snapshot.sidebar.browserSession = "b1";
+  app.apply(snapshot);
+  assert.equal(back.dataset.sideTab, "activity");
+});
+
+test("reduced motion skips and immediately finishes sidebar animations", () => {
+  const app = runtime({ reducedMotion: true });
+  const snapshot = state();
+  app.apply(snapshot);
+  snapshot.sidebar.tab = "browser";
+  app.apply(snapshot);
+  snapshot.sidebar.open = false;
+  app.apply(snapshot);
+  assert.equal(app.animations.length, 0);
+  assert.equal(byID(app, "sidebar").hidden, true);
+  app.setReducedMotion(false);
+  snapshot.sidebar.open = true;
+  app.apply(snapshot);
+  snapshot.sidebar.tab = "tiles";
+  app.apply(snapshot);
+  assert.equal(app.animations.length, 2);
+  app.setReducedMotion(true);
+  assert.equal(byID(app, "sidebar").hidden, false);
+  assert.equal(byID(app, "sidebar").classList.contains("opening"), false);
+  assert.equal(byID(app, "side-views").classList.contains("switching"), false);
+  assert.equal(app.animations.every((animation) => animation.playState === "idle"), true);
+  app.setReducedMotion(false);
+  snapshot.sidebar.open = false;
+  app.apply(snapshot);
+  assert.equal(byID(app, "sidebar").hidden, false);
+  app.setReducedMotion(true);
+  assert.equal(byID(app, "sidebar").hidden, true);
+  app.advance(300);
+  assert.equal(byID(app, "sidebar").hidden, true);
 });
 
 test("compact sidebar retains its controls and mounted browser", () => {
@@ -1335,14 +1485,14 @@ test("browser screenshots stay serialized across owner switches", () => {
   app.apply(browserState("2:1"));
   app.advance(500);
   assert.equal(frames(app).length, 1);
-  app.emit("feather:browser", { action: "frame", owner: "2:1", value: { data: "other" } });
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "2:1", value: { data: "other" } }));
   app.advance(500);
   assert.equal(frames(app).length, 1);
-  app.emit("feather:browser", { action: "frame", owner: "1:1", value: { data: "first" } });
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "first" } }));
   app.advance(0);
   assert.equal(frames(app).length, 2);
   assert.equal(frames(app)[1].owner, "2:1");
-  app.emit("feather:browser", { action: "frame", owner: "2:1", error: "browser queue is full" });
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "2:1", error: "browser queue is full" }));
   app.advance(350);
   assert.equal(frames(app).length, 3);
 });
@@ -1357,15 +1507,15 @@ test("browser avoids duplicate images and viewport requests", () => {
   app.apply(structuredClone(snapshot));
   app.resizeBrowser();
   assert.equal(app.sent.filter((msg) => msg.request?.action === "resize").length, resizeCount);
-  const frame = { action: "frame", owner: "1:1", value: { data: "same" } };
+  const frame = browserReply(app, { action: "frame", owner: "1:1", value: { data: "same" } });
   app.emit("feather:browser", frame);
   app.emit("feather:browser", frame);
   assert.equal(app.counts.src, 1);
   snapshot.sidebar.browserTabs = snapshot.sidebar.browserTabs.filter((tab) => tab.owner !== "1:1");
   app.apply(snapshot);
-  assert.equal(app.browserFrames.has("1:1"), false);
+  assert.equal(app.browserFrames.has("t1"), false);
   app.emit("feather:browser", frame);
-  assert.equal(app.browserFrames.has("1:1"), false);
+  assert.equal(app.browserFrames.has("t1"), false);
 });
 
 test("browser polling pauses when hidden and resumes when visible", () => {
@@ -1374,7 +1524,7 @@ test("browser polling pauses when hidden and resumes when visible", () => {
   app.advance(0);
   app.document.hidden = true;
   app.dispatch(app.document, "visibilitychange");
-  app.emit("feather:browser", { action: "frame", owner: "1:1", value: { data: "frame" } });
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "frame" } }));
   app.advance(1000);
   assert.equal(frames(app).length, 1);
   app.document.hidden = false;
@@ -1384,7 +1534,7 @@ test("browser polling pauses when hidden and resumes when visible", () => {
   const hidden = browserState();
   hidden.sidebar.tab = "tiles";
   app.apply(hidden);
-  app.emit("feather:browser", { action: "frame", owner: "1:1", value: { data: "frame" } });
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "frame" } }));
   app.advance(1000);
   assert.equal(frames(app).length, 2);
 });
@@ -1423,13 +1573,13 @@ test("browser input stays with its selected owner", () => {
   image.naturalWidth = 640;
   image.naturalHeight = 480;
   app.dispatch(image, "pointerdown", { clientX: 170, clientY: 140, button: 0, buttons: 1, preventDefault() {} });
-  assert.deepEqual(app.sent.at(-1), {
-    t: "browserAction", owner: "2:1", request: { action: "pointer", kind: "mousePressed", button: "left", buttons: 1, x: 320, y: 240 },
+  assert.deepEqual(browserAction(app), {
+    t: "browserAction", owner: "2:1", request: { tab: "t2", action: "pointer", kind: "mousePressed", button: "left", buttons: 1, x: 320, y: 240 },
   });
   app.dispatch(viewport, "keydown", { key: "x", preventDefault() {}, stopPropagation() {} });
-  assert.deepEqual(app.sent.at(-1), { t: "browserAction", owner: "2:1", request: { action: "text", text: "x" } });
+  assert.deepEqual(browserAction(app), { t: "browserAction", owner: "2:1", request: { tab: "t2", action: "text", text: "x" } });
   app.dispatch(viewport, "paste", { clipboardData: { getData: () => "pasted" }, preventDefault() {} });
-  assert.deepEqual(app.sent.at(-1), { t: "browserAction", owner: "2:1", request: { action: "text", text: "pasted" } });
+  assert.deepEqual(browserAction(app), { t: "browserAction", owner: "2:1", request: { tab: "t2", action: "text", text: "pasted" } });
   const address = byID(app, "browser-host").querySelector(".web-input");
   address.focus();
   address.value = "typing a new address";
@@ -1437,9 +1587,238 @@ test("browser input stays with its selected owner", () => {
   assert.equal(address.value, "typing a new address");
   address.value = "example.org/path";
   const form = byID(app, "browser-address");
-  assert.ok(form.children.some((node) => node.tagName === "BUTTON" && node.getAttribute("type") === "submit"));
+  assert.ok(form.querySelectorAll("button").some((node) => node.getAttribute("type") === "submit"));
   app.dispatch(form, "submit", { preventDefault() {} });
-  assert.deepEqual(app.sent.at(-1), { t: "browserAction", owner: "2:1", request: { action: "open", url: "https://example.org/path" } });
+  assert.deepEqual(browserAction(app), { t: "browserAction", owner: "2:1", request: { tab: "t2", action: "open", url: "https://example.org/path" } });
+  address.value = "example.org/enter";
+  app.dispatch(address, "keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.sent.at(-1).request.url, "https://example.org/enter");
+});
+
+test("browser edge drag sends width only while captured", () => {
+  const app = runtime();
+  app.apply(browserState());
+  const edge = byID(app, "side-resize");
+  let captured = 0;
+  edge.setPointerCapture = (id) => { captured = id; };
+  edge.hasPointerCapture = (id) => captured === id;
+  const before = app.sent.length;
+  app.dispatch(edge, "pointermove", { pointerId: 1, clientX: 700 });
+  assert.equal(app.sent.length, before);
+  app.dispatch(edge, "pointerdown", { pointerId: 1, preventDefault() {} });
+  app.dispatch(edge, "pointermove", { pointerId: 1, clientX: 700 });
+  assert.equal(app.sent.at(-1).t, "sideWidth");
+  assert.ok(app.sent.at(-1).x > 0);
+  captured = 0;
+  app.dispatch(edge, "pointerup", {});
+  assert.equal(edge.classList.contains("dragging"), false);
+  const stopped = app.sent.length;
+  app.dispatch(edge, "pointermove", { pointerId: 1, clientX: 800 });
+  assert.equal(app.sent.length, stopped);
+});
+
+test("browser follows agent selection while preserving manual viewing", () => {
+  const app = runtime();
+  const snapshot = browserState();
+  snapshot.sidebar.browserTabs.push({ ...snapshot.sidebar.browserTabs[0], id: "t3", index: 2, active: false });
+  app.apply(snapshot);
+  const chip = () => byID(app, "agent-tabs").querySelectorAll("[data-tab-id]").find((node) => node.dataset.tabId === "t3");
+  chip().click();
+  app.apply(structuredClone(snapshot));
+  app.dispatch(byID(app, "browser-viewport"), "keydown", { key: "x", preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.sent.at(-1).request.tab, "t3");
+  snapshot.sidebar.browserTabs[0].active = false;
+  snapshot.sidebar.browserTabs[2].active = true;
+  app.apply(snapshot);
+  snapshot.sidebar.browserTabs[0].active = true;
+  snapshot.sidebar.browserTabs[2].active = false;
+  app.apply(snapshot);
+  app.dispatch(byID(app, "browser-viewport"), "keydown", { key: "y", preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.sent.at(-1).request.tab, "t1");
+  app.apply({ ...snapshot, sidebar: { ...snapshot.sidebar, browserOwner: "2:1" } });
+  app.dispatch(byID(app, "browser-viewport"), "keydown", { key: "z", preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.sent.at(-1).request.tab, "t2");
+});
+
+test("browser rejects delayed session frames and recovers dropped replies", () => {
+  const app = runtime();
+  app.apply(browserState());
+  app.advance(0);
+  const old = browserReply(app, { action: "frame", owner: "1:1", value: { data: "old" } });
+  const next = browserState();
+  next.sidebar.browserSession = "b2";
+  app.apply(next);
+  app.advance(350);
+  app.emit("feather:browser", old);
+  assert.equal(app.browserFrames.size, 0);
+  const pending = frames(app).at(-1);
+  app.emit("feather:browser", { ...old, session: "b2" });
+  app.advance(1000);
+  assert.equal(frames(app).at(-1), pending);
+  app.advance(6000);
+  assert.ok(frames(app).length > 2);
+  const reply = browserReply(app, { action: "frame", owner: "1:1", value: { data: "new" } });
+  app.emit("feather:browser", reply);
+  assert.equal(app.browserFrames.get("t1"), "data:image/png;base64,new");
+});
+
+test("browser element notes isolate selection, editor keys and page anchors", () => {
+  const app = runtime();
+  const snapshot = browserState();
+  app.apply(snapshot);
+  app.advance(0);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "page" } }));
+  const image = byID(app, "browser-image");
+  image.naturalWidth = 640;
+  image.naturalHeight = 480;
+  const editor = byID(app, "browser-note-editor");
+  byID(app, "browser-add-note").click();
+  const before = app.sent.length;
+  for (const kind of ["pointerdown", "pointermove", "pointerup"]) app.dispatch(image, kind, { clientX: 120, clientY: 80, button: 0, buttons: 1, preventDefault() {} });
+  assert.equal(app.sent.length, before);
+  assert.equal(editor.hidden, true);
+  app.advance(0);
+  assert.equal(app.sent.at(-1).request.action, "pick");
+  const target = { kind: "element", selector: "#button", tag: "button", elementText: "Continue", x: 100, y: 60, boxWidth: 140, boxHeight: 40, url: "https://example.com", width: 640, height: 480, scrollX: 0, scrollY: 0 };
+  app.emit("feather:browser", browserReply(app, { action: "pick", owner: "1:1", value: target }));
+  assert.equal(editor.hidden, false);
+  const text = editor.querySelector("textarea");
+  assert.equal(app.document.activeElement, text);
+  app.dispatch(app.document, "keydown", { key: "x", preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.sent.length, before + 1);
+  text.value = "Fix spacing";
+  app.dispatch(editor, "submit", { preventDefault() {} });
+  const { tag, elementText, ...context } = target;
+  assert.deepEqual(app.sent.at(-1).request, { action: "note", text: "Fix spacing", ...context, tab: "t1" });
+  app.emit("feather:browser", browserReply(app, { action: "note", owner: "1:1", value: {} }));
+  assert.equal(editor.hidden, true);
+  snapshot.sidebar.browserTabs[0].notes = [{ id: "n1", text: "Fix spacing", x: 120, y: 80, width: 640, height: 480, url: "https://example.com" }];
+  app.apply(snapshot);
+  assert.equal(byID(app, "browser-pins").children.length, 1);
+  byID(app, "browser-pins").firstElementChild.click();
+  assert.equal(text.value, "Fix spacing");
+  text.value = "Less padding";
+  app.dispatch(editor, "submit", { preventDefault() {} });
+  assert.equal(app.sent.at(-1).request.action, "note-update");
+  assert.equal(app.sent.at(-1).request.note, "n1");
+  app.emit("feather:browser", browserReply(app, { action: "note-update", owner: "1:1", value: {} }));
+  byID(app, "browser-pins").firstElementChild.click();
+  byID(app, "browser-note-delete").click();
+  assert.equal(app.sent.at(-1).request.action, "note-delete");
+  app.emit("feather:browser", browserReply(app, { action: "note-delete", owner: "1:1", value: {} }));
+  snapshot.sidebar.browserTabs[0].url = "https://other.example";
+  app.apply(snapshot);
+  assert.equal(byID(app, "browser-pins").children.length, 0);
+  byID(app, "browser-notes-toggle").click();
+  assert.equal(byID(app, "browser-notes-panel").hidden, false);
+  assert.equal(byID(app, "browser-notes-list").children.length, 1);
+  snapshot.sidebar.browserOwner = "2:1";
+  app.apply(snapshot);
+  assert.equal(byID(app, "browser-pins").children.length, 0);
+  assert.equal(byID(app, "browser-note-count").textContent, "0");
+});
+
+test("browser rectangle annotations normalize scaled reverse drags", () => {
+  const app = runtime();
+  const snapshot = browserState();
+  app.apply(snapshot);
+  app.advance(0);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "page" } }));
+  const image = byID(app, "browser-image");
+  image.naturalWidth = 640;
+  image.naturalHeight = 480;
+  image.rect = { left: 20, top: 30, width: 320, height: 240 };
+  byID(app, "browser-draw-note").click();
+  const before = app.sent.length;
+  const event = (clientX, clientY) => ({ clientX, clientY, button: 0, buttons: 1, pointerId: 3, preventDefault() {} });
+  app.dispatch(image, "pointerdown", event(180, 150));
+  app.dispatch(image, "pointermove", event(60, 70));
+  assert.equal(byID(app, "browser-selection").hidden, false);
+  assert.equal(image.hasPointerCapture(3), true);
+  app.dispatch(image, "pointerup", event(60, 70));
+  assert.equal(image.hasPointerCapture(3), false);
+  assert.equal(app.sent.length, before);
+  const editor = byID(app, "browser-note-editor");
+  assert.equal(editor.hidden, false);
+  editor.querySelector("textarea").value = "Bring these together";
+  let stopped = false;
+  app.dispatch(editor, "keydown", { key: "Enter", ctrlKey: true, preventDefault() {}, stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.deepEqual(app.sent.at(-1).request, { action: "note", text: "Bring these together", kind: "region", x: 80, y: 80, boxWidth: 240, boxHeight: 160, url: "https://example.com", width: 640, height: 480, scrollX: 0, scrollY: 0, tab: "t1" });
+  app.emit("feather:browser", browserReply(app, { action: "note", owner: "1:1", error: "Page changed" }));
+  assert.equal(editor.hidden, false);
+  assert.equal(editor.querySelector("textarea").value, "Bring these together");
+  assert.equal(byID(app, "browser-note-save").disabled, false);
+  assert.equal(byID(app, "browser-note-error").textContent, "Page changed");
+  byID(app, "browser-note-cancel").click();
+  assert.equal(editor.hidden, true);
+  assert.equal(byID(app, "browser-selection").hidden, true);
+  byID(app, "browser-draw-note").click();
+  app.dispatch(image, "pointerdown", event(80, 80));
+  app.dispatch(image, "pointermove", event(140, 100));
+  app.dispatch(image, "pointercancel", {});
+  app.dispatch(image, "pointerup", event(140, 100));
+  assert.equal(editor.hidden, true);
+});
+
+test("browser hover selection coalesces and discards stale targets", () => {
+  const app = runtime();
+  const snapshot = browserState();
+  app.apply(snapshot);
+  app.advance(0);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "page" } }));
+  const image = byID(app, "browser-image");
+  image.naturalWidth = 640;
+  image.naturalHeight = 480;
+  const move = (x) => app.dispatch(image, "pointermove", { clientX: x, clientY: 60, buttons: 0 });
+  byID(app, "browser-add-note").click();
+  move(80);
+  app.advance(75);
+  const old = browserReply(app, { action: "pick", owner: "1:1", value: {kind: "element", selector: "#old", tag: "button", x: 70, y: 40, boxWidth: 80, boxHeight: 40, url: "https://example.com", width: 640, height: 480, scrollX: 0, scrollY: 0} });
+  move(120);
+  move(160);
+  app.emit("feather:browser", old);
+  assert.equal(app.sent.at(-1).request.x, 160);
+  assert.equal(byID(app, "browser-selection").hidden, true);
+  const current = browserReply(app, { action: "pick", owner: "1:1", value: {...old.value, selector: "#current", elementText: "Continue"} });
+  app.emit("feather:browser", current);
+  assert.equal(byID(app, "browser-selection").hidden, false);
+  assert.equal(byID(app, "browser-selection-label").textContent, "button · Continue");
+  app.emit("feather:browser", old);
+  assert.equal(byID(app, "browser-selection-label").textContent, "button · Continue");
+  move(200);
+  app.advance(75);
+  const pending = browserReply(app, { action: "pick", owner: "1:1", value: old.value });
+  app.dispatch(image, "pointerleave", {});
+  app.emit("feather:browser", pending);
+  assert.equal(byID(app, "browser-selection").hidden, true);
+  move(200);
+  app.advance(75);
+  const previous = browserReply(app, { action: "pick", owner: "1:1", value: old.value });
+  snapshot.sidebar.browserOwner = "2:1";
+  app.apply(snapshot);
+  app.emit("feather:browser", previous);
+  assert.equal(byID(app, "browser-selection").hidden, true);
+  assert.equal(byID(app, "browser-add-note").getAttribute("aria-pressed"), "false");
+});
+
+test("browser annotation rectangles follow published element anchors", () => {
+  const app = runtime();
+  const snapshot = browserState();
+  snapshot.sidebar.browserTabs[0].notes = [{ id: "n1", kind: "element", selector: "#go", tag: "button", text: "Make it clearer", url: "https://example.com", width: 640, height: 480, x: 80, y: 120, boxWidth: 100, boxHeight: 40 }];
+  app.apply(snapshot);
+  const pins = byID(app, "browser-pins");
+  assert.equal(css(pins, "aspect-ratio"), "640 / 480");
+  assert.equal(pins.querySelectorAll(".web-saved-region").length, 1);
+  assert.match(pins.innerHTML, /left:12.5%/);
+  snapshot.sidebar.browserTabs[0].notes[0].x = 160;
+  app.apply(snapshot);
+  assert.match(pins.innerHTML, /left:25%/);
+  snapshot.sidebar.browserTabs[0].notes[0].missing = true;
+  app.apply(snapshot);
+  assert.equal(pins.children.length, 0);
+  assert.equal(byID(app, "browser-note-count").textContent, "1");
+  assert.match(byID(app, "browser-notes-list").textContent, /Element no longer visible/);
 });
 
 test("leaving the address bar returns keys to the terminal", () => {

@@ -131,6 +131,7 @@ type Session struct {
 
 	Browser          *browse.Manager
 	BrowserOwner     string
+	BrowserWidth     int
 	generation       uint64
 	DirectoryMode    string
 	DirectoryTarget  tiling.ID
@@ -375,9 +376,20 @@ func (s *Session) SidebarWidth() int {
 	}
 	want := clamp(s.Cfg.Sidebar.Width, 20, 160)
 	if s.SideTab == SideBrowser {
-		return min(want, max(16, s.Area.Dx()-24))
+		room := s.Area.Dx() - 24
+		if room < 16 {
+			return 0
+		}
+		want = s.BrowserWidth
+		if want <= 0 {
+			want = s.Area.Dx() * 65 / 100
+		}
+		return min(max(16, want), room)
 	}
 	room := s.Area.Dx() - minTiles
+	if s.ViewLayout != nil {
+		room = max(room, min(s.Area.Dx()/2, s.Area.Dx()-32-s.panelGap()))
+	}
 	if room < 16 {
 		return 0
 	}

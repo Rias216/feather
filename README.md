@@ -136,7 +136,11 @@ session and says which of how many it is. The keys are the same in both.
 
 ## The sidebar
 
-`ctrl+b w`. It has four views, and `W` cycles them.
+Click **Sidebar** in the top bar to show or hide the right panel, or use
+`ctrl+b w`. The button stays visible when the panel is collapsed. It has four
+views, and `W` cycles them. In Browser, **Back to Sidebar** returns to the last
+sidebar view without closing any pages. Opening, closing, and view changes
+animate briefly; the system's reduced-motion setting disables the animations.
 
 **Tiles** answers three questions, in the order you have them.
 
@@ -196,17 +200,19 @@ page went — so the message that just faded out of the status bar is still ther
 window viewport remains mounted while other sidebar views refresh.
 
 Tiles, Activity and Keys give way when the terminal is too narrow. Opening the
-Browser view keeps a compact sidebar available instead of silently hiding it.
-In window mode its edge can be dragged to change the width. In terminal mode
+Browser view defaults to 65% of the session width, keeping at least 24 columns
+for terminals. Its draggable width is separate from the other sidebar views.
+On very narrow screens the browser yields to the terminal. In terminal mode
 the browser view shows metadata and helper commands rather than a web viewport.
 
 ## The browser
 
 Browser pages live in the sidebar, outside the terminal layout. Each running
-agent gets one isolated browser context, opened lazily when needed. Switching
-sidebar tabs does not reload pages. Closing a browser tab releases its context;
+agent can open up to eight instances, each with its own isolated browser
+context, opened lazily when needed. Switching sidebar tabs does not reload
+pages. Closing a browser tab releases its context;
 the same agent can reopen it. Agent exit, restart, or close revokes its browser
-credential and disposes its context.
+credential and disposes all its contexts.
 
 Use `ctrl+b b`, the Browser sidebar tab, or the browser command in the palette.
 The window shows live screenshots of the actual Chromium target and forwards
@@ -222,7 +228,39 @@ feather browser click '#submit'
 feather browser type '#query' 'search text'
 feather browser eval 'document.title'
 feather browser screenshot page.png
+feather browser new https://example.org
+feather browser list
+feather browser select t1
+feather browser --tab t2 inspect
+feather browser close t2
+feather browser annotate
+feather browser click 3
+feather browser notes
+feather browser note 120 80 'Adjust this spacing'
+feather browser note-update n1 'Use less padding'
+feather browser note-delete n1
 ```
+
+Commands without `--tab` use the agent's current instance. Selecting a chip in
+the sidebar only changes what you view; agent `select` and `new` commands change
+its default target. A single screenshot stream follows the displayed instance
+and pauses when hidden. All instances share one Chromium process.
+
+Use **Annotate** to highlight the element under your pointer, then click it to
+add a note. Drag with the pencil to draw a rectangle around any area; dragging
+also works in element mode. The editor opens beside the selection. **Ctrl+Enter**
+saves and **Escape** cancels. Click a numbered pin to edit or delete its note;
+the comment button opens all annotations for that instance.
+
+Notes are available to the agent through `notes` and `inspect`. Element notes
+include a CSS selector, tag, visible text, and bounding rectangle; `pick X Y`
+returns the same target context without clicking the page. Element outlines
+follow scrolling and layout changes, and hide if the selector disappears.
+Rectangle and point notes retain their document coordinates and viewport size,
+so their outlines hide after a viewport resize. All notes remain tied to their
+original URL until deleted or the instance closes. Shadow DOM and embedded
+frames are selected as their outer host; draw a rectangle for a smaller area.
+`annotate` separately draws numbered element marks for `click N` and `type N`.
 
 Run the helper inside the agent terminal. Feather supplies
 `FEATHER_BROWSER_URL`, `FEATHER_BROWSER_TOKEN`, `FEATHER_BROWSER_HELPER` (the
@@ -231,8 +269,7 @@ The helper reads credentials automatically; never put tokens in prompts or
 URLs. If the executable was renamed, invoke the absolute helper path instead
 of `feather`. No agent configuration files are changed. Claude launches receive
 an appended instruction; other/custom launchers get the same environment and
-helper. The sidebar offers **Agent guide**, **Copy guide**, and **Paste guide**.
-Paste guide does not press Enter or submit a prompt.
+helper. The sidebar's page-actions menu includes **Guide**.
 
 `feather browser request JSON` exposes structured scroll, pointer, text, key,
 resize and dialog actions; `feather browser guide` prints examples. Selectors
@@ -241,7 +278,7 @@ are ordinary CSS. Requests return JSON, and screenshots can be saved to a file.
 The browser runs in a temporary profile with private inherited CDP pipes, no
 remote debugging TCP port. The loopback helper checks the owner credential,
 Host and Origin, caps request sizes/concurrency and expires calls. Each token
-controls only its own agent target. Web content is never embedded in the app's
+controls only its own agent's instances. Web content is never embedded in the app's
 origin: no framing proxy, CSP stripping, or disabled browser security.
 Navigation accepts HTTP, HTTPS and `about:blank`. Cookies/profile data are
 removed at session shutdown. A missing browser produces a visible error and

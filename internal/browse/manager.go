@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -20,40 +21,126 @@ import (
 )
 
 const Guide = `Feather sidebar browser
-Each running agent has its own isolated browser tab. No global browser settings are needed.
+Every agent run owns up to eight browser instances, isolated from every other agent and from your own browser.
 Run feather browser --help from your terminal. If feather is not on PATH, use the absolute FEATHER_BROWSER_HELPER executable.
-Examples:
-  feather browser open https://example.com
-  feather browser inspect
-  feather browser click "button"
-  feather browser type "input" "hello"
-  feather browser eval "document.title"
-  feather browser screenshot page.png
+
+Instances
+  feather browser new [URL]      start another instance and make it current
+  feather browser list           every instance you own, and which is current
+  feather browser select t2      point later commands at that instance
+  feather browser close [t2]     close one; the rest keep running
+  feather browser --tab t2 CMD   run a single command against one instance
+A command with no --tab goes to the current instance, and the first command
+opens one if you have none.
+
+Marks — the way to operate a page without guessing selectors
+  feather browser annotate       number every operable element and draw the numbers on the page
+  feather browser click 7        press the seventh of them
+  feather browser type 3 hello   type into the third
+  feather browser unannotate     take the numbers back off
+Marks belong to the page they were taken on. After a navigation, run annotate
+again. Selectors still work everywhere a mark does: click "button.primary".
+
+Annotations
+  feather browser pick 120 80             inspect an element and its bounds
+  feather browser notes                  read this instance's feedback
+  feather browser note 120 80 Fix this    add a note at viewport coordinates
+  feather browser note-update n1 New text
+  feather browser note-delete n1
+The sidebar's Annotate button selects elements. The pencil draws rectangles.
+Both add notes beside their selection. Ctrl+Enter saves; Escape cancels.
+Inspect includes notes with kind, selector, tag, elementText, and rectangle
+dimensions when available. Element notes follow their selector through scrolling
+and layout changes; missing elements hide their outline. Region and point notes
+keep their document coordinates and viewport size. All notes belong to their
+original URL and instance, and remain until deleted or the instance closes.
+Structured requests can create elements or regions:
+  {"action":"note","kind":"element","selector":"#save","text":"Use a clearer label"}
+  {"action":"note","kind":"region","x":40,"y":80,"boxWidth":200,"boxHeight":100,"text":"Reduce spacing"}
+
+Everything else
+  feather browser open URL | inspect | eval EXPRESSION | screenshot FILE
+  feather browser back | forward | reload | key KEY
   feather browser request '{"action":"scroll","y":400}'
-The helper uses inherited FEATHER_BROWSER_URL and FEATHER_BROWSER_TOKEN automatically. Never print or share the token. A token controls only this agent's tab and expires when this run ends.
-Inspect returns visible text and actionable elements. Selectors are standard CSS. Commands return JSON. Use request for structured coordinates, keys, viewport size and dialogs. Navigation supports HTTP, HTTPS, and about:blank. Browser profiles are temporary; closing the session removes them.
+  feather browser request '{"action":"resize","width":1000,"height":720}'
+  feather browser request '{"action":"dialog","accept":true}'
+Inspect returns visible text and actionable elements. Commands return JSON.
+Navigation supports HTTP, HTTPS, and about:blank. Profiles are temporary and
+go away with the session.
+The helper uses inherited FEATHER_BROWSER_URL and FEATHER_BROWSER_TOKEN automatically. Never print or share the token. A token controls only this agent's instances and expires when this run ends.
 `
 
+// maxInstances caps how many pages one agent run can hold open at once. Each is
+// a browser context of its own, so the ceiling is about memory rather than
+// bookkeeping.
+const maxInstances = 8
+
+var nextManager atomic.Int64
+
+type Note struct {
+	ID          string  `json:"id"`
+	Text        string  `json:"text"`
+	URL         string  `json:"url"`
+	X           float64 `json:"x"`
+	Y           float64 `json:"y"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	Kind        string  `json:"kind,omitempty"`
+	BoxWidth    float64 `json:"boxWidth,omitempty"`
+	BoxHeight   float64 `json:"boxHeight,omitempty"`
+	Selector    string  `json:"selector,omitempty"`
+	Tag         string  `json:"tag,omitempty"`
+	ElementText string  `json:"elementText,omitempty"`
+	Missing     bool    `json:"missing,omitempty"`
+}
+
 type Tab struct {
+	// ID addresses this instance for the life of the session. Owner says which
+	// agent run it belongs to; two instances of the same agent differ by Index.
+	ID     string `json:"id"`
 	Owner  string `json:"owner"`
 	Label  string `json:"label"`
+	Index  int    `json:"index"`
 	URL    string `json:"url"`
 	Title  string `json:"title"`
 	Error  string `json:"error,omitempty"`
 	Open   bool   `json:"open"`
+	Active bool   `json:"active"`
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
+	// Marks is how many numbered elements are currently drawn on the page, so
+	// the panel can say whether what it is showing is annotated.
+	Marks   int     `json:"marks"`
+	Notes   []Note  `json:"notes"`
+	ScrollX float64 `json:"scrollX"`
+	ScrollY float64 `json:"scrollY"`
 }
-type owner struct {
-	view             atomic.Pointer[Tab]
-	mu               sync.Mutex
-	token            string
-	tab              Tab
+
+// instance is one page: a browser context, the CDP session attached to it, and
+// what the panel needs to draw a chip for it.
+type instance struct {
+	id               string
 	context, session string
-	ctx              context.Context
-	cancel           context.CancelFunc
+	tab              Tab
+	nextNote         int
 }
+
+// owner is one agent run. It holds every instance that run has opened, and the
+// single token that speaks for all of them.
+type owner struct {
+	view      atomic.Pointer[[]Tab]
+	mu        sync.Mutex
+	token     string
+	id, label string
+	instances map[string]*instance
+	order     []string
+	active    string
+	ctx       context.Context
+	cancel    context.CancelFunc
+}
+
 type Manager struct {
+	ID        string
 	mu        sync.Mutex
 	owners    map[string]*owner
 	tokens    map[string]*owner
@@ -63,11 +150,19 @@ type Manager struct {
 	GuidePath string
 	initErr   error
 	closed    bool
+	nextTab   atomic.Int64
 	slots     chan struct{}
 }
+
 type Request struct {
-	Buttons    int     `json:"buttons,omitempty"`
-	Action     string  `json:"action"`
+	Buttons int    `json:"buttons,omitempty"`
+	Action  string `json:"action"`
+	// Tab addresses one instance. Empty means the current one.
+	Tab string `json:"tab,omitempty"`
+	// Mark presses or types into a numbered element from the last annotate
+	// instead of a selector.
+	Mark       int     `json:"mark,omitempty"`
+	Note       string  `json:"note,omitempty"`
 	URL        string  `json:"url,omitempty"`
 	Selector   string  `json:"selector,omitempty"`
 	Text       string  `json:"text,omitempty"`
@@ -75,8 +170,12 @@ type Request struct {
 	Key        string  `json:"key,omitempty"`
 	X          float64 `json:"x,omitempty"`
 	Y          float64 `json:"y,omitempty"`
+	ScrollX    float64 `json:"scrollX,omitempty"`
+	ScrollY    float64 `json:"scrollY,omitempty"`
 	Width      int     `json:"width,omitempty"`
 	Height     int     `json:"height,omitempty"`
+	BoxWidth   float64 `json:"boxWidth,omitempty"`
+	BoxHeight  float64 `json:"boxHeight,omitempty"`
 	Button     string  `json:"button,omitempty"`
 	Kind       string  `json:"kind,omitempty"`
 	Modifiers  int     `json:"modifiers,omitempty"`
@@ -84,7 +183,7 @@ type Request struct {
 }
 
 func NewManager() *Manager {
-	m := &Manager{owners: map[string]*owner{}, tokens: map[string]*owner{}, slots: make(chan struct{}, 64)}
+	m := &Manager{ID: "b" + itoa(int(nextManager.Add(1))), owners: map[string]*owner{}, tokens: map[string]*owner{}, slots: make(chan struct{}, 64)}
 	ln, e := net.Listen("tcp", "127.0.0.1:0")
 	if e != nil {
 		m.initErr = e
@@ -99,6 +198,7 @@ func NewManager() *Manager {
 	}
 	return m
 }
+
 func (m *Manager) Register(id, label string) map[string]string {
 	m.Revoke(id)
 	b := make([]byte, 32)
@@ -106,9 +206,8 @@ func (m *Manager) Register(id, label string) map[string]string {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	o := &owner{token: hex.EncodeToString(b), tab: Tab{Owner: id, Label: label, Width: 1000, Height: 720}, ctx: ctx, cancel: cancel}
-	view := o.tab
-	o.view.Store(&view)
+	o := &owner{token: hex.EncodeToString(b), id: id, label: label, instances: map[string]*instance{}, ctx: ctx, cancel: cancel}
+	o.publish()
 	m.mu.Lock()
 	m.owners[id] = o
 	m.tokens[o.token] = o
@@ -116,6 +215,22 @@ func (m *Manager) Register(id, label string) map[string]string {
 	exe, _ := os.Executable()
 	return map[string]string{"FEATHER_BROWSER_URL": m.URL, "FEATHER_BROWSER_TOKEN": o.token, "FEATHER_BROWSER_HELPER": exe, "FEATHER_BROWSER_GUIDE": m.GuidePath, "PATH": filepath.Dir(exe) + string(os.PathListSeparator) + os.Getenv("PATH")}
 }
+
+// publish snapshots every instance for the panel to read without taking a lock.
+func (o *owner) publish() {
+	tabs := make([]Tab, 0, len(o.order))
+	for i, id := range o.order {
+		in := o.instances[id]
+		if in == nil {
+			continue
+		}
+		in.tab.Index = i + 1
+		in.tab.Active = id == o.active
+		tabs = append(tabs, in.tab)
+	}
+	o.view.Store(&tabs)
+}
+
 func (m *Manager) Revoke(id string) {
 	m.mu.Lock()
 	o := m.owners[id]
@@ -130,14 +245,22 @@ func (m *Manager) Revoke(id string) {
 		go func() {
 			o.mu.Lock()
 			defer o.mu.Unlock()
-			if c != nil && o.context != "" {
+			for _, in := range o.instances {
+				if c == nil || in.context == "" {
+					continue
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				c.call(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": o.context})
+				c.call(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": in.context})
+				cancel()
 			}
+			o.instances = map[string]*instance{}
+			o.order = nil
+			o.active = ""
+			o.publish()
 		}()
 	}
 }
+
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
@@ -158,6 +281,7 @@ func (m *Manager) Close() {
 		os.RemoveAll(filepath.Dir(m.GuidePath))
 	}
 }
+
 func (m *Manager) Tabs() []Tab {
 	m.mu.Lock()
 	list := make([]*owner, 0, len(m.owners))
@@ -167,13 +291,25 @@ func (m *Manager) Tabs() []Tab {
 	m.mu.Unlock()
 	tabs := []Tab{}
 	for _, o := range list {
-		if v := o.view.Load(); v != nil && (v.Open || v.Error != "") {
-			tabs = append(tabs, *v)
+		v := o.view.Load()
+		if v == nil {
+			continue
+		}
+		for _, t := range *v {
+			if t.Open || t.Error != "" {
+				tabs = append(tabs, t)
+			}
 		}
 	}
-	sort.Slice(tabs, func(i, j int) bool { return tabs[i].Owner < tabs[j].Owner })
+	sort.Slice(tabs, func(i, j int) bool {
+		if tabs[i].Owner != tabs[j].Owner {
+			return tabs[i].Owner < tabs[j].Owner
+		}
+		return tabs[i].Index < tabs[j].Index
+	})
 	return tabs
 }
+
 func (m *Manager) getChrome() (*chrome, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -192,6 +328,7 @@ func (m *Manager) getChrome() (*chrome, error) {
 	}
 	return m.chrome, nil
 }
+
 func (m *Manager) Do(ctx context.Context, id string, r Request) (any, error) {
 	m.mu.Lock()
 	o := m.owners[id]
@@ -201,6 +338,7 @@ func (m *Manager) Do(ctx context.Context, id string, r Request) (any, error) {
 	}
 	return m.perform(ctx, o, r)
 }
+
 func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	select {
@@ -243,6 +381,50 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewEncoder(w).Encode(result)
 }
+
+// resolve picks the instance a request is aimed at, creating the first one on
+// demand so an agent never has to open a tab before using one.
+func (m *Manager) resolve(o *owner, r Request) (*instance, error) {
+	if r.Tab != "" {
+		in := o.instances[r.Tab]
+		if in == nil {
+			return nil, fmt.Errorf("no instance %q; run feather browser list", r.Tab)
+		}
+		return in, nil
+	}
+	if r.Action == "new" || (o.active == "" && r.Action != "list") {
+		if len(o.order) >= maxInstances {
+			return nil, fmt.Errorf("this agent already has %d browser instances open; close one first", maxInstances)
+		}
+		id := "t" + itoa(int(m.nextTab.Add(1)))
+		in := &instance{id: id, tab: Tab{ID: id, Owner: o.id, Label: o.label, Width: 1000, Height: 720}}
+		o.instances[id] = in
+		o.order = append(o.order, id)
+		o.active = id
+		return in, nil
+	}
+	if in := o.instances[o.active]; in != nil {
+		return in, nil
+	}
+	return nil, fmt.Errorf("no browser instance open")
+}
+
+func (m *Manager) drop(o *owner, in *instance) {
+	delete(o.instances, in.id)
+	for i, id := range o.order {
+		if id == in.id {
+			o.order = append(o.order[:i], o.order[i+1:]...)
+			break
+		}
+	}
+	if o.active == in.id {
+		o.active = ""
+		if len(o.order) > 0 {
+			o.active = o.order[len(o.order)-1]
+		}
+	}
+}
+
 func (m *Manager) perform(parent context.Context, o *owner, r Request) (result any, err error) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
@@ -256,41 +438,89 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		}
 	}
 	defer o.mu.Unlock()
-	defer func() { v := o.tab; o.view.Store(&v) }()
+	defer o.publish()
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
+
+	// Listing is bookkeeping: it must answer even when nothing is open, and it
+	// must not be the thing that opens one.
+	if r.Action == "list" {
+		tabs := make([]Tab, 0, len(o.order))
+		for i, id := range o.order {
+			in := o.instances[id]
+			in.tab.Index = i + 1
+			in.tab.Active = id == o.active
+			tabs = append(tabs, in.tab)
+		}
+		return map[string]any{"tabs": tabs, "active": o.active, "count": len(tabs)}, nil
+	}
+
+	in, e := m.resolve(o, r)
+	if e != nil {
+		return nil, e
+	}
+	if r.Action == "select" {
+		o.active = in.id
+		return map[string]any{"active": in.id, "url": in.tab.URL, "title": in.tab.Title}, nil
+	}
+	if r.Action == "notes" {
+		return map[string]any{"tab": in.id, "notes": in.tab.Notes}, nil
+	}
+	if r.Action == "note-update" || r.Action == "note-delete" {
+		for i, note := range in.tab.Notes {
+			if note.ID != r.Note {
+				continue
+			}
+			notes := append([]Note{}, in.tab.Notes...)
+			if r.Action == "note-delete" {
+				notes = append(notes[:i], notes[i+1:]...)
+			} else {
+				if strings.TrimSpace(r.Text) == "" || len(r.Text) > 4000 {
+					return nil, fmt.Errorf("note text must contain 1 to 4000 bytes")
+				}
+				notes[i].Text = strings.TrimSpace(r.Text)
+			}
+			in.tab.Notes = notes
+			return map[string]any{"tab": in.id, "notes": notes}, nil
+		}
+		return nil, fmt.Errorf("no note %q in this instance", r.Note)
+	}
+
 	defer func() {
 		if err != nil {
-			o.tab.Error = err.Error()
+			in.tab.Error = err.Error()
 		} else {
-			o.tab.Error = ""
+			in.tab.Error = ""
 		}
 	}()
-	if r.Action == "frame" && o.session == "" {
+
+	if r.Action == "frame" && in.session == "" {
 		return map[string]bool{"closed": true}, nil
 	}
 	c, e := m.getChrome()
 	if e != nil {
 		return nil, e
 	}
-	call := func(method string, p any) (json.RawMessage, error) { return c.call(ctx, o.session, method, p) }
+	call := func(method string, p any) (json.RawMessage, error) { return c.call(ctx, in.session, method, p) }
+
 	if r.Action == "close" {
-		if o.context != "" {
-			_, err = c.call(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": o.context})
+		if in.context != "" {
+			_, err = c.call(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": in.context})
 		}
-		o.context = ""
-		o.session = ""
-		o.tab.Open = false
-		return map[string]bool{"closed": true}, err
+		in.context, in.session = "", ""
+		in.tab.Open = false
+		m.drop(o, in)
+		return map[string]any{"closed": in.id, "remaining": len(o.order), "active": o.active}, err
 	}
-	if o.session == "" {
+
+	if in.session == "" {
 		defer func() {
-			if o.session == "" && o.context != "" {
+			if in.session == "" && in.context != "" {
 				cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				c.call(cleanup, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": o.context})
-				o.context = ""
+				c.call(cleanup, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": in.context})
+				in.context = ""
 			}
 		}()
 		createCtx, createCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -303,8 +533,8 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 			BrowserContextID string `json:"browserContextId"`
 		}
 		json.Unmarshal(b, &v)
-		o.context = v.BrowserContextID
-		b, e = c.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "browserContextId": o.context})
+		in.context = v.BrowserContextID
+		b, e = c.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "browserContextId": in.context})
 		if e != nil {
 			return nil, e
 		}
@@ -320,11 +550,12 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 			SessionID string `json:"sessionId"`
 		}
 		json.Unmarshal(b, &s)
-		o.session = s.SessionID
-		o.tab.Open = true
+		in.session = s.SessionID
+		in.tab.Open = true
 		call("Page.enable", map[string]any{})
-		call("Emulation.setDeviceMetricsOverride", map[string]any{"width": o.tab.Width, "height": o.tab.Height, "deviceScaleFactor": 1, "mobile": false})
+		call("Emulation.setDeviceMetricsOverride", map[string]any{"width": in.tab.Width, "height": in.tab.Height, "deviceScaleFactor": 1, "mobile": false})
 	}
+
 	eval := func(expr string) (any, error) {
 		b, e := call("Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true, "awaitPromise": true, "userGesture": true})
 		if e != nil {
@@ -343,7 +574,77 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		}
 		return v.Result.Value, nil
 	}
+
 	switch r.Action {
+	case "pick":
+		if !validPoint(r.X, r.Y, in.tab.Width, in.tab.Height) {
+			return nil, fmt.Errorf("selection must be inside the viewport")
+		}
+		result, err = eval(pickScript(r.X, r.Y, ""))
+		if target, ok := result.(map[string]any); ok && r.URL != "" {
+			if target["url"] != r.URL || target["width"] != float64(r.Width) || target["height"] != float64(r.Height) || math.Abs(target["scrollX"].(float64)-r.ScrollX) > 1 || math.Abs(target["scrollY"].(float64)-r.ScrollY) > 1 {
+				return nil, fmt.Errorf("page changed; select again")
+			}
+		}
+	case "note":
+		if strings.TrimSpace(r.Text) == "" || len(r.Text) > 4000 || len(in.tab.Notes) >= 100 {
+			return nil, fmt.Errorf("notes require 1 to 4000 bytes of text; limit 100 per instance")
+		}
+		if !validPoint(r.X, r.Y, in.tab.Width, in.tab.Height) {
+			return nil, fmt.Errorf("note coordinates must be inside the viewport")
+		}
+		if r.Kind != "" && r.Kind != "point" && r.Kind != "element" && r.Kind != "region" {
+			return nil, fmt.Errorf("unknown annotation kind")
+		}
+		if r.Kind == "region" && (!validPoint(r.BoxWidth, r.BoxHeight, in.tab.Width, in.tab.Height) || r.BoxWidth < 2 || r.BoxHeight < 2 || r.X+r.BoxWidth > float64(in.tab.Width)+1 || r.Y+r.BoxHeight > float64(in.tab.Height)+1) {
+			return nil, fmt.Errorf("annotation rectangle must fit the viewport")
+		}
+		v, e := eval(`({url:location.href,x:scrollX,y:scrollY})`)
+		if e != nil {
+			return nil, e
+		}
+		page, ok := v.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("page context unavailable")
+		}
+		address, _ := page["url"].(string)
+		if r.URL != "" && (r.URL != address || (r.Kind != "element" && (r.Width != in.tab.Width || r.Height != in.tab.Height))) {
+			return nil, fmt.Errorf("page changed; place the note again")
+		}
+		sx, _ := page["x"].(float64)
+		sy, _ := page["y"].(float64)
+		if r.URL != "" && r.Kind != "element" && (math.Abs(r.ScrollX-sx) > 1 || math.Abs(r.ScrollY-sy) > 1) {
+			return nil, fmt.Errorf("page scrolled; place the note again")
+		}
+		in.nextNote++
+		note := Note{ID: "n" + itoa(in.nextNote), Text: strings.TrimSpace(r.Text), URL: address, X: r.X + sx, Y: r.Y + sy, Width: in.tab.Width, Height: in.tab.Height}
+		note.Kind, note.BoxWidth, note.BoxHeight = r.Kind, r.BoxWidth, r.BoxHeight
+		if r.Kind == "element" {
+			if r.Selector == "" || len(r.Selector) > 2000 {
+				return nil, fmt.Errorf("select an element first")
+			}
+			target, e := eval(pickScript(r.X, r.Y, r.Selector))
+			if e != nil {
+				return nil, e
+			}
+			b, _ := json.Marshal(target)
+			var selected Note
+			if json.Unmarshal(b, &selected) != nil || selected.Selector == "" {
+				return nil, fmt.Errorf("element disappeared; select it again")
+			}
+			note.Selector, note.Tag, note.ElementText = selected.Selector, selected.Tag, selected.ElementText
+			note.X, note.Y = selected.X+sx, selected.Y+sy
+			note.BoxWidth, note.BoxHeight = selected.BoxWidth, selected.BoxHeight
+		}
+		in.tab.Notes = append(append([]Note{}, in.tab.Notes...), note)
+		result = map[string]any{"tab": in.id, "note": note, "notes": in.tab.Notes}
+	case "new":
+		// resolve already made it; opening an address is optional.
+		if r.URL == "" {
+			result = map[string]any{"tab": in.id, "index": len(o.order), "active": true}
+			break
+		}
+		fallthrough
 	case "open", "navigate":
 		address := r.URL
 		if address == "" {
@@ -364,15 +665,46 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		if v.ErrorText != "" {
 			return nil, fmt.Errorf("%s", v.ErrorText)
 		}
-		o.tab.URL = address
-		result = map[string]any{"url": address}
+		in.tab.URL = address
+		in.tab.Marks = 0
+		result = map[string]any{"tab": in.id, "url": address}
+	case "annotate":
+		result, err = eval(markScript)
+		if err == nil {
+			in.tab.Marks = 0
+			if v, ok := result.(map[string]any); ok {
+				if n, ok := v["count"].(float64); ok {
+					in.tab.Marks = int(n)
+				}
+			}
+		}
+	case "unannotate":
+		result, err = eval(clearScript)
+		if err == nil {
+			in.tab.Marks = 0
+		}
 	case "inspect":
 		result, err = eval(`({url:location.href,title:document.title,text:document.body?.innerText?.slice(0,50000),elements:[...document.querySelectorAll('a,button,input,textarea,select,[role="button"]')].filter(e=>e.getBoundingClientRect().width>0).slice(0,150).map(e=>({tag:e.tagName,id:e.id,name:e.getAttribute('name'),type:e.getAttribute('type'),text:(e.innerText||e.getAttribute('aria-label')||'').slice(0,200),value:e.value}))})`)
+		if v, ok := result.(map[string]any); ok {
+			v["notes"] = in.tab.Notes
+			v["tab"] = in.id
+		}
 	case "eval":
 		result, err = eval(r.Expression)
 	case "click", "type":
-		selector, _ := json.Marshal(r.Selector)
-		expr := `(()=>{let e=document.querySelector(` + string(selector) + `);if(!e)throw Error('Selector not found');e.scrollIntoView({block:'center'});e.focus();let b=e.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()`
+		if r.Action == "type" && r.Text == "" && r.Mark == 0 && r.Selector == "" {
+			return nil, fmt.Errorf("type requires a target and text")
+		}
+		var expr string
+		if r.Mark > 0 {
+			expr = markPoint(r.Mark, r.Action == "type")
+		} else {
+			if r.Selector == "" {
+				return nil, fmt.Errorf("%s requires a CSS selector or a mark number", r.Action)
+			}
+			selector, _ := json.Marshal(r.Selector)
+			expr = `(()=>{let e=document.querySelector(` + string(selector) + `);if(!e)throw Error('Selector not found');e.scrollIntoView({block:'center'});e.focus();let b=e.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()`
+		}
 		point, e := eval(expr)
 		if e != nil {
 			return nil, e
@@ -389,7 +721,10 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 				}
 			}
 		} else {
-			_, err = eval(`(()=>{let e=document.querySelector(` + string(selector) + `);if('value' in e){e.select?.()}})()`)
+			if r.Mark == 0 {
+				selector, _ := json.Marshal(r.Selector)
+				_, err = eval(`(()=>{let e=document.querySelector(` + string(selector) + `);if('value' in e){e.select?.()}})()`)
+			}
 			if err == nil {
 				_, err = call("Input.insertText", map[string]any{"text": r.Text})
 			}
@@ -428,12 +763,13 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		if r.Width < 200 || r.Width > 2400 || r.Height < 150 || r.Height > 1800 {
 			return nil, fmt.Errorf("viewport outside supported range")
 		}
-		o.tab.Width = r.Width
-		o.tab.Height = r.Height
+		in.tab.Width = r.Width
+		in.tab.Height = r.Height
 		result, err = call("Emulation.setDeviceMetricsOverride", map[string]any{"width": r.Width, "height": r.Height, "deviceScaleFactor": 1, "mobile": false})
 	case "screenshot", "frame":
 		result, err = call("Page.captureScreenshot", map[string]any{"format": "png", "captureBeyondViewport": false})
 	case "reload":
+		in.tab.Marks = 0
 		result, err = call("Page.reload", map[string]any{})
 	case "back", "forward":
 		b, e := call("Page.getNavigationHistory", map[string]any{})
@@ -454,31 +790,61 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		if i < 0 || i >= len(v.Entries) {
 			return nil, fmt.Errorf("no history in that direction")
 		}
+		in.tab.Marks = 0
 		result, err = call("Page.navigateToHistoryEntry", map[string]any{"entryId": v.Entries[i].ID})
 	case "dialog":
 		result, err = call("Page.handleJavaScriptDialog", map[string]any{"accept": r.Accept, "promptText": r.Text})
 	default:
 		return nil, fmt.Errorf("unknown browser action %q", r.Action)
 	}
+
 	if err == nil && r.Action != "dialog" {
 		metaCtx, metaCancel := context.WithTimeout(ctx, 250*time.Millisecond)
-		b, e := c.call(metaCtx, o.session, "Runtime.evaluate", map[string]any{"expression": `({url:location.href,title:document.title})`, "returnByValue": true, "timeout": 200})
+		b, e := c.call(metaCtx, in.session, "Runtime.evaluate", map[string]any{"expression": noteMetadata(in.tab.Notes), "returnByValue": true, "timeout": 200})
 		metaCancel()
 		if e == nil {
 			var meta struct {
 				Result struct {
 					Value struct {
-						URL   string `json:"url"`
-						Title string `json:"title"`
+						URL     string           `json:"url"`
+						Title   string           `json:"title"`
+						Marks   int              `json:"marks"`
+						ScrollX float64          `json:"scrollX"`
+						ScrollY float64          `json:"scrollY"`
+						Anchors map[string]*Note `json:"anchors"`
 					} `json:"value"`
 				} `json:"result"`
 			}
 			if json.Unmarshal(b, &meta) == nil && meta.Result.Value.URL != "" {
-				o.tab.URL = meta.Result.Value.URL
-				o.tab.Title = meta.Result.Value.Title
+				in.tab.URL = meta.Result.Value.URL
+				in.tab.Title = meta.Result.Value.Title
+				in.tab.Marks = meta.Result.Value.Marks
+				in.tab.ScrollX = meta.Result.Value.ScrollX
+				in.tab.ScrollY = meta.Result.Value.ScrollY
+				if len(meta.Result.Value.Anchors) > 0 {
+					notes := append([]Note{}, in.tab.Notes...)
+					for i := range notes {
+						anchor, found := meta.Result.Value.Anchors[notes[i].ID]
+						if !found {
+							continue
+						}
+						notes[i].Missing = anchor == nil
+						if anchor != nil {
+							notes[i].X, notes[i].Y = anchor.X, anchor.Y
+							notes[i].BoxWidth, notes[i].BoxHeight = anchor.BoxWidth, anchor.BoxHeight
+							notes[i].Width, notes[i].Height = in.tab.Width, in.tab.Height
+						}
+					}
+					in.tab.Notes = notes
+				}
 			}
 		}
 	}
 
+	if r.Action == "inspect" {
+		if value, ok := result.(map[string]any); ok {
+			value["notes"] = in.tab.Notes
+		}
+	}
 	return result, err
 }

@@ -162,20 +162,21 @@ type dividerOut struct {
 // everything else: it is a few hundred bytes, and a panel that computes what
 // changed is a panel that can be wrong about it.
 type sidebarOut struct {
-	BrowserTabs  []browse.Tab  `json:"browserTabs"`
-	BrowserOwner string        `json:"browserOwner"`
-	Guide        string        `json:"guide"`
-	GuidePath    string        `json:"guidePath"`
-	Open         bool          `json:"open"`
-	X            int           `json:"x"`
-	W            int           `json:"w"`
-	Tab          string        `json:"tab"`
-	Space        spaceOut      `json:"space"`
-	Items        []sideItemOut `json:"items"`
-	Events       []eventOut    `json:"events"`
-	Keys         []helpOut     `json:"keys"`
-	Openers      []openerOut   `json:"openers"`
-	Bookmarks    []linkOut     `json:"bookmarks"`
+	BrowserSession string        `json:"browserSession"`
+	BrowserTabs    []browse.Tab  `json:"browserTabs"`
+	BrowserOwner   string        `json:"browserOwner"`
+	Guide          string        `json:"guide"`
+	GuidePath      string        `json:"guidePath"`
+	Open           bool          `json:"open"`
+	X              int           `json:"x"`
+	W              int           `json:"w"`
+	Tab            string        `json:"tab"`
+	Space          spaceOut      `json:"space"`
+	Items          []sideItemOut `json:"items"`
+	Events         []eventOut    `json:"events"`
+	Keys           []helpOut     `json:"keys"`
+	Openers        []openerOut   `json:"openers"`
+	Bookmarks      []linkOut     `json:"bookmarks"`
 	// Repo is what the agents have done to the files. It is the one thing in
 	// the panel that is not visible in any terminal.
 	Repo repoOut `json:"repo"`
@@ -721,7 +722,7 @@ func (b *bridge) sidebar() sidebarOut {
 		Open: rect.Dx() > 0,
 		X:    rect.Min.X,
 		W:    rect.Dx(),
-		Tab:  s.SideTab.String(), BrowserTabs: s.Browser.Tabs(), BrowserOwner: s.BrowserOwner, Guide: browse.Guide, GuidePath: s.Browser.GuidePath,
+		Tab:  s.SideTab.String(), BrowserSession: s.Browser.ID, BrowserTabs: s.Browser.Tabs(), BrowserOwner: s.BrowserOwner, Guide: browse.Guide, GuidePath: s.Browser.GuidePath,
 	}
 	space := s.Workspace()
 	name := s.Name

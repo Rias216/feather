@@ -51,6 +51,42 @@ func TestViewLayoutUsesExternalStatusAndSingleRail(t *testing.T) {
 	}
 }
 
+func TestViewLayoutSidebarRemainsReachable(t *testing.T) {
+	w := newSessions(t, 80, 40)
+	s := w.Active()
+	s.ViewLayout = &ViewLayout{PanelGap: 2}
+	s.Sidebar = true
+	for _, cols := range []int{80, 96, 120, 200} {
+		s.OnResize(tiling.Rect(0, 0, cols, 40))
+		for _, tab := range []SideTab{SideTiles, SideBrowser, SideActivity, SideKeys} {
+			s.SideTab = tab
+			s.Relayout()
+			panel, tiles := s.SidebarRect(), s.TilesArea()
+			if panel.Dx() < 24 || panel.Max.X != cols || tiles.Max.X+s.panelGap() != panel.Min.X {
+				t.Fatalf("%v at %d columns: sidebar %v, tiles %v", tab, cols, panel, tiles)
+			}
+			s.ToggleSidebar()
+			if s.SidebarWidth() != 0 {
+				t.Fatal("collapsed sidebar remains visible")
+			}
+			s.ToggleSidebar()
+			if s.SidebarRect() != panel {
+				t.Fatal("reopening sidebar changed its geometry")
+			}
+		}
+	}
+	s.SideTab = SideTiles
+	s.Cfg.Sidebar.Width = 120
+	if s.SidebarWidth() != 200-minTiles {
+		t.Fatal("desktop sidebar lost its wider configured size")
+	}
+	s.ViewLayout = nil
+	s.OnResize(tiling.Rect(0, 0, 80, 40))
+	if s.SidebarWidth() != 0 {
+		t.Fatal("terminal mode lost its minimum workspace")
+	}
+}
+
 func TestNewSessionInheritsViewLayoutBeforeOpening(t *testing.T) {
 	w := newSessions(t, 200, 50)
 	first := w.Active()

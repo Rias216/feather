@@ -169,3 +169,28 @@ func TestBrowserRequiresAgent(t *testing.T) {
 		t.Fatal("missing empty sidebar")
 	}
 }
+
+func TestBrowserWidthKeepsTerminalRoom(t *testing.T) {
+	s := newSession(t, 200, 30)
+	s.Sidebar, s.SideTab = true, SideBrowser
+	if got := s.SidebarWidth(); got != 130 {
+		t.Fatalf("default browser width = %d", got)
+	}
+	s.BrowserWidth = 110
+	if got := s.SidebarWidth(); got != 110 {
+		t.Fatalf("custom browser width = %d", got)
+	}
+	s.SideTab = SideTiles
+	if got := s.SidebarWidth(); got != s.Cfg.Sidebar.Width {
+		t.Fatalf("ordinary sidebar width = %d", got)
+	}
+	s.SideTab = SideBrowser
+	s.Area = image.Rect(0, 0, 80, 30)
+	if got := s.SidebarWidth(); got != 56 {
+		t.Fatalf("narrow browser width = %d", got)
+	}
+	s.Area = image.Rect(0, 0, 30, 30)
+	if got := s.SidebarWidth(); got != 0 {
+		t.Fatalf("tiny browser width = %d", got)
+	}
+}
