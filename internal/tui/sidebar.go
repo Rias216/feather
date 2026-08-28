@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"strings"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -88,18 +89,28 @@ func sidebarTiles(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor 
 
 	busy := 0
 	for _, id := range s.Order() {
-		if s.Work(id) == "working" {
+		if work := s.Work(id); work == "working" || work == "running" {
 			busy++
 		}
 	}
 
 	line([]span{sp(truncate(scr, space.Path, inner.Dx()), fgbg(theme.Dim, theme.Surface))})
-	line([]span{
-		sp(fmt.Sprintf("%d tiles", len(s.Panes)), fgbg(theme.Text, theme.Surface)),
-		sp(fmt.Sprintf("  %d working", busy), fgbg(theme.OK, theme.Surface)),
-		sp(fmt.Sprintf("  ◉%d", len(s.Marked())), fgbg(theme.Accent, theme.Surface)),
-		sp("  "+s.Uptime().Round(1e9).String(), fgbg(theme.Dim, theme.Surface)),
-	})
+	// The one line at the top says the only thing that could send someone
+	// somewhere: whether anything has stopped and is waiting on them.
+	if id, ok := s.Attention(); ok {
+		p := s.Pane(id)
+		label := "a tile"
+		if p != nil {
+			label = p.Spec.Label
+		}
+		text := fmt.Sprintf("%d %s needs you · %s", s.Number(id), label, shortDur(s.WorkSince(id)))
+		if n := s.Waiting(); n > 1 {
+			text = fmt.Sprintf("%d tiles need you", n)
+		}
+		line([]span{sp(truncate(scr, text, inner.Dx()), bold(fgbg(theme.Warn, theme.Surface)))})
+	} else {
+		line([]span{sp(fmt.Sprintf("%d working, nothing waiting", busy), fgbg(theme.Dim, theme.Surface))})
+	}
 	line(nil)
 	line([]span{sp("TILES", bold(fgbg(theme.Accent, theme.Surface)))})
 
@@ -128,6 +139,9 @@ func sidebarTiles(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor 
 			sp(p.Spec.Icon+" ", fgbg(p.Accent, theme.Surface)),
 		}
 		badge := " " + work
+		if d := s.WorkSince(id); d >= time.Second && work != "idle" {
+			badge += " " + shortDur(d)
+		}
 		room := max(inner.Dx()-spansWidth(scr, head)-width(scr, badge)-1, 4)
 		head = append(head,
 			sp(truncate(scr, p.DisplayName(), room), nameStyle),
@@ -224,12 +238,26 @@ func sidebarKeys(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor *
 	}
 }
 
+// shortDur is a duration at the only resolution that fits in a badge.
+func shortDur(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+}
+
 func workColour(theme config.Theme, work string) color.Color {
 	switch work {
 	case "working":
 		return theme.OK
 	case "running", "loading":
 		return theme.Warn
+	case "waiting":
+		return theme.Accent
 	case "exited":
 		return theme.Error
 	default:

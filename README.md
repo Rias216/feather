@@ -16,10 +16,10 @@ Four things it does that a terminal multiplexer does not:
 - **Give agents a sidebar browser.** `ctrl+b b` opens the focused agent's
   isolated tab. Agents can navigate, inspect, click, type, evaluate JavaScript
   and capture screenshots through the bundled helper.
-- **Show what the agents are actually doing.** The panel down the right lists
-  every tile, the last line it printed, the processes it has spawned, how long
-  it has been at it, and the shape of its recent output. A full-screen agent
-  tells you none of that; this does.
+- **Say which one needs you.** The panel down the right leads with whichever
+  tile has stopped and is waiting on a person, then what each one is doing and
+  the last line it printed, then every file the agents have changed. A window
+  full of scrolling text tells you none of that; this does.
 
 
 ## Start here
@@ -138,20 +138,34 @@ session and says which of how many it is. The keys are the same in both.
 
 `ctrl+b w`. It has four views, and `W` cycles them.
 
-**Tiles** is the session: how many tiles, how many are working, how many are
-marked, how long it has been open, and a row per tile. Each row carries what the
-tile is doing — *working*, *idle*, *exited* — **the last line it printed**, a
-sparkline of the last minute of its output, and a count of the processes it has
-running underneath it. Open a row and you get the tree: the greps, the language
-servers, the sub-agents, and the buttons to mark, zoom, restart — here or
-somewhere else — and close it. That is the part a full-screen agent cannot show
-you, and the reason the panel exists.
+**Tiles** answers three questions, in the order you have them.
 
-Under it is a row of openers: one click puts an agent beside the focused tile,
-one drag puts it exactly where you drop it. Agents you have configured but not
-installed are listed separately rather than mixed in and greyed. The last few
-things that happened are at the foot of the view, with the whole log one tab
-away.
+*Who needs me.* The line at the top of the panel is the only thing in the window
+that points at the tile that has stopped. This is the whole difficulty of
+running several agents at once: the one that wants you is the one that went
+quiet, and every other signal on screen — scrolling text, spinners, sparklines —
+rewards the ones that are still going. Click it to go there. When nothing wants
+you it says so, which is also worth knowing.
+
+*What everything is doing.* A row per tile: its number, its name, **the last
+line it printed**, and one word for its condition with how long it has been in
+it — `WORKING 8s`, `WAITING 4m`, `EXIT 1 2m`. *Waiting* is the only guess of the
+five: it means the tile has gone quiet and the last thing it said was a
+question. Open a row for the process tree underneath — the greps, the language
+servers, the sub-agents — and the buttons to mark, zoom, restart (here or
+somewhere else) and close.
+
+*What has been changed.* **Changes** lists the files the agents have touched,
+newest first, with how far the branch has drifted from its upstream. Nothing
+else in the window can tell you this, and after watching an agent work for five
+minutes it is the thing you want. It reads `git status` on a background
+goroutine, quickly while something is running and rarely while nothing is, and
+disappears entirely outside a repository.
+
+Under that, one strip of openers: click to put an agent beside the focused tile,
+or drag one onto an edge to place it exactly. Everything else about launching —
+every agent, every preset, the keys, the ones that are not installed — is in the
+palette, one keypress away, which does it better than a wall of buttons.
 
 **Activity** is the log — what opened, what exited, what rang the bell, where a
 page went — so the message that just faded out of the status bar is still there.

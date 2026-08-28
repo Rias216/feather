@@ -9,6 +9,7 @@ import (
 
 	"github.com/Rias216/feather/internal/browse"
 	"github.com/Rias216/feather/internal/proc"
+	"github.com/Rias216/feather/internal/repo"
 	"github.com/Rias216/feather/internal/tiling"
 )
 
@@ -22,6 +23,10 @@ import (
 // samples is how many ticks of output rate the sparkline remembers. One a
 // second, so this is the last three quarters of a minute.
 const samples = 45
+
+// quiet is how many seconds of silence separate a pane that is working from
+// one that has stopped. See classify.
+const quiet = 5
 
 // childLimit is how many descendants one pane contributes to the tree. Past a
 // handful the list stops being readable, and a build can fork hundreds.
@@ -146,8 +151,9 @@ func (p *pulse) Series() []float64 {
 	return out
 }
 
-// recent is how much has arrived over the last few ticks, which is what decides
-// whether a pane reads as working or waiting.
+// quiet is how many ticks of silence it takes for a pane to stop reading as
+// working. Three was too eager: agents pause to think, and a pane that flipped
+// to "idle" between two lines of its own output made the panel look nervous.
 func (p *pulse) recent(ticks int) float64 {
 	total := 0.0
 	for i := 0; i < ticks && i < samples; i++ {
@@ -173,6 +179,12 @@ func sqrt(v float64) float64 {
 func (s *Session) sample() {
 	if s.activity == nil {
 		s.activity = map[tiling.ID]*pulse{}
+	}
+	if s.states == nil {
+		s.states = map[tiling.ID]*workState{}
+	}
+	if s.lines == nil {
+		s.lines = map[tiling.ID]string{}
 	}
 	for _, p := range s.Panes {
 		ring, ok := s.activity[p.ID]
@@ -202,7 +214,80 @@ func (s *Session) sample() {
 		}
 	}
 	s.children = children
+
+	// The last line and the condition are worked out together, because the
+	// condition is partly read off the line.
+	for _, p := range s.Panes {
+		s.lines[p.ID] = p.LastLine()
+	}
+	for _, p := range s.Panes {
+		next := s.classify(p.ID)
+		if now, ok := s.states[p.ID]; !ok || now.state != next {
+			s.states[p.ID] = &workState{state: next, since: time.Now()}
+		}
+	}
+	for id := range s.states {
+		if s.Pane(id) == nil {
+			delete(s.states, id)
+			delete(s.lines, id)
+		}
+	}
+
+	s.readTree()
 	s.Dirty = true
+}
+
+// treeBusy and treeQuiet are how often the working tree is re-read. git is a
+// process, and asking it a question ten times a second because a spinner is
+// spinning would be worse than not asking at all — but while an agent is
+// writing files, the list is the whole point.
+const (
+	treeBusy  = 2 * time.Second
+	treeQuiet = 15 * time.Second
+)
+
+// readTree refreshes the git status behind the panel, on a goroutine, at a rate
+// that depends on whether anything is likely to be changing.
+func (s *Session) readTree() {
+	if !s.Sidebar {
+		return
+	}
+	every := treeQuiet
+	for _, p := range s.Panes {
+		if w := s.Work(p.ID); w == "working" || w == "running" {
+			every = treeBusy
+			break
+		}
+	}
+	if !s.treeAt.IsZero() && time.Since(s.treeAt) < every {
+		return
+	}
+	if !s.treeScan.CompareAndSwap(false, true) {
+		return
+	}
+	s.treeAt = time.Now()
+	dir := s.Workspace().Path
+	go func() {
+		defer s.treeScan.Store(false)
+		status := repo.Read(dir)
+		s.tree.Store(&status)
+		// The panel is only redrawn when something asks it to be, and this
+		// arrived on nobody's frame.
+		if s.notifier != nil {
+			s.notifier.Wakeup()
+		}
+	}()
+}
+
+// Repo is the last reading of the working tree: the branch, how far it has
+// drifted from its upstream, and every file the agents have touched. It is
+// empty until the first read comes back, and for a session that is not in a
+// repository at all.
+func (s *Session) Repo() repo.Status {
+	if status := s.tree.Load(); status != nil {
+		return *status
+	}
+	return repo.Status{}
 }
 
 // rescan starts a process-table read unless one is already running. One
@@ -234,8 +319,47 @@ func (s *Session) Pulse(id tiling.ID) []float64 {
 // for one feather could not read the process table for.
 func (s *Session) Children(id tiling.ID) []proc.Child { return s.children[id] }
 
-// Work is what a pane looks like it is doing, in one word.
+// workState is a pane's condition and the moment it entered it.
+type workState struct {
+	state string
+	since time.Time
+}
+
+// Work is what a pane looks like it is doing, in one word:
+//
+//	working   bytes are arriving
+//	running   nothing is being printed, but something is running underneath
+//	waiting   quiet, and the last thing it said was a question
+//	idle      quiet, with nothing to say for itself
+//	exited    the program has gone
+//
+// Only "waiting" is a guess. It is the guess worth making: the whole difficulty
+// of watching several agents at once is that the one that needs you is the one
+// that stopped moving, and every other signal in the window rewards the ones
+// that are still going.
 func (s *Session) Work(id tiling.ID) string {
+	if w, ok := s.states[id]; ok {
+		return w.state
+	}
+	if s.Pane(id) == nil {
+		return ""
+	}
+	return s.classify(id)
+}
+
+// WorkSince is how long a pane has been in its current condition. Zero for a
+// pane that has not been sampled yet, which is a pane less than a tick old.
+func (s *Session) WorkSince(id tiling.ID) time.Duration {
+	if w, ok := s.states[id]; ok && !w.since.IsZero() {
+		return time.Since(w.since)
+	}
+	return 0
+}
+
+// Line is the last thing a pane printed, as of the most recent tick.
+func (s *Session) Line(id tiling.ID) string { return s.lines[id] }
+
+func (s *Session) classify(id tiling.ID) string {
 	p := s.Pane(id)
 	if p == nil {
 		return ""
@@ -243,13 +367,93 @@ func (s *Session) Work(id tiling.ID) string {
 	if !p.Running() {
 		return "exited"
 	}
-	if ring, ok := s.activity[id]; ok && ring.recent(3) > 0 {
+	if ring, ok := s.activity[id]; ok && ring.recent(quiet) > 0 {
 		return "working"
+	}
+	if asking(s.lines[id]) {
+		return "waiting"
 	}
 	if len(s.children[id]) > 0 {
 		return "running"
 	}
 	return "idle"
+}
+
+// prompts are the shapes a program takes when it has stopped to ask something.
+// They are deliberately few: a false "waiting" sends someone to a pane that did
+// not want them, and doing that twice teaches them to ignore the panel.
+var prompts = []string{
+	"(y/n)", "[y/n]", "(yes/no)", "y/n]", "[y/n/a]",
+	"do you want", "would you like", "shall i", "may i",
+	"press enter", "press any key", "continue?", "proceed?",
+	"waiting for", "awaiting", "your input", "choose an option",
+	"1)", "› 1.", "overwrite?", "are you sure",
+}
+
+// asking reports whether a line reads as a question put to a person. A trailing
+// question mark is the strong signal; the rest are the phrasings agents reach
+// for when they want a yes.
+func asking(line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return false
+	}
+	// Agents draw a box around the question as often as not, so a trailing
+	// border character should not hide the mark that matters.
+	trimmed := strings.TrimRight(line, " │┃|╎┆▌")
+	if strings.HasSuffix(strings.TrimSpace(trimmed), "?") {
+		return true
+	}
+	lower := strings.ToLower(line)
+	for _, hint := range prompts {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+// Attention is the pane most in need of a person, and whether there is one at
+// all. The order is the order anybody would walk the window in: something that
+// died, then something that asked and has been waiting longest, then something
+// that rang.
+func (s *Session) Attention() (tiling.ID, bool) {
+	var best tiling.ID
+	rank, longest := 0, time.Duration(0)
+	for _, id := range s.Order() {
+		p := s.Pane(id)
+		if p == nil {
+			continue
+		}
+		score := 0
+		switch {
+		case !p.Running():
+			score = 3
+		case s.Work(id) == "waiting":
+			score = 2
+		case p.Bell:
+			score = 1
+		}
+		if score == 0 {
+			continue
+		}
+		waited := s.WorkSince(id)
+		if score > rank || (score == rank && waited > longest) {
+			best, rank, longest = id, score, waited
+		}
+	}
+	return best, rank > 0
+}
+
+// Waiting counts the panes that have stopped and want something.
+func (s *Session) Waiting() int {
+	n := 0
+	for _, id := range s.Order() {
+		if p := s.Pane(id); p != nil && (!p.Running() || s.Work(id) == "waiting") {
+			n++
+		}
+	}
+	return n
 }
 
 // ---------------------------------------------------------------------------

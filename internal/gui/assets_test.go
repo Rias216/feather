@@ -140,6 +140,33 @@ func TestSessionsSurviveBeingSwitchedAwayFrom(t *testing.T) {
 	}
 }
 
+func TestThePanelLeadsWithWhateverWantsAPerson(t *testing.T) {
+	js := read(t, "app.js")
+	// The panel is worth its width only if it answers the question the tiles
+	// cannot: which of them has stopped and is waiting on you. Everything it
+	// used to open with — a tile count, an uptime, a wall of launchers — was
+	// either visible by looking at the window or one keypress away.
+	for _, want := range []string{"headlineHTML(side)", "side.attention", "changesHTML(side)"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("the tiles view no longer starts from %q", want)
+		}
+	}
+	for _, gone := range []string{"function sparkline(", "space-stats", `stat(space.tiles`} {
+		if strings.Contains(js, gone) {
+			t.Errorf("%s is back in the panel; it says nothing a person can act on", gone)
+		}
+	}
+
+	css := read(t, "style.css")
+	// Each condition needs a colour of its own, or "waiting" reads the same as
+	// "idle" and the whole distinction was for nothing.
+	for _, want := range []string{".row-work.waiting", ".row-work.working", ".row-work.exited", ".headline.wants"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("%s has no style, so it cannot be told apart at a glance", want)
+		}
+	}
+}
+
 func TestTheFrontendParses(t *testing.T) {
 	// A syntax error in app.js does not fail the build, does not fail any of
 	// the tests above, and shows up as a blank window with nothing in the log.

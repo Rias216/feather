@@ -17,6 +17,7 @@ import (
 
 	"github.com/Rias216/feather/internal/config"
 	"github.com/Rias216/feather/internal/proc"
+	"github.com/Rias216/feather/internal/repo"
 	"github.com/Rias216/feather/internal/tiling"
 )
 
@@ -175,11 +176,25 @@ type Session struct {
 	cwd      string
 	activity map[tiling.ID]*pulse
 	children map[tiling.ID][]proc.Child
+	// states is what each pane looks like it is doing and since when. The
+	// second half is the part worth having: "waiting" is a shrug, and "waiting
+	// four minutes" is a thing to go and do something about.
+	states map[tiling.ID]*workState
+	// lines is each pane's last line of output, sampled on the tick rather than
+	// read per frame. Reading the screen takes the emulator's lock, and the
+	// panel redraws a great deal more often than a pane says anything new.
+	lines map[tiling.ID]string
 	// procs is the last process table read, and scanning guards against
 	// starting a second read while one is still going. Both are written from a
 	// goroutine of their own; see rescan.
 	procs    atomic.Pointer[proc.Table]
 	scanning atomic.Bool
+	// tree is the last reading of the working tree, refreshed on its own
+	// goroutine the same way, because git is a process and the panel is drawn
+	// sixty times a second.
+	tree     atomic.Pointer[repo.Status]
+	treeScan atomic.Bool
+	treeAt   time.Time
 }
 
 func NewSession(cfg *config.Config, n *Notifier) *Session {
@@ -193,6 +208,8 @@ func NewSession(cfg *config.Config, n *Notifier) *Session {
 		started:  time.Now(),
 		activity: map[tiling.ID]*pulse{},
 		children: map[tiling.ID][]proc.Child{},
+		states:   map[tiling.ID]*workState{},
+		lines:    map[tiling.ID]string{},
 	}
 }
 

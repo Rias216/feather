@@ -3,6 +3,7 @@ package gui
 import (
 	"fmt"
 	"image"
+	"path"
 
 	"strings"
 	"time"
@@ -156,6 +157,52 @@ type sidebarOut struct {
 	Keys         []helpOut     `json:"keys"`
 	Openers      []openerOut   `json:"openers"`
 	Bookmarks    []linkOut     `json:"bookmarks"`
+	// Repo is what the agents have done to the files. It is the one thing in
+	// the panel that is not visible in any terminal.
+	Repo repoOut `json:"repo"`
+	// Attention is the pane a person should go to next, when there is one.
+	Attention *attentionOut `json:"attention,omitempty"`
+}
+
+// repoOut is the working tree as the panel shows it.
+type repoOut struct {
+	Git       bool          `json:"git"`
+	Branch    string        `json:"branch"`
+	Upstream  string        `json:"upstream"`
+	Ahead     int           `json:"ahead"`
+	Behind    int           `json:"behind"`
+	Staged    int           `json:"staged"`
+	Changed   int           `json:"changed"`
+	Untracked int           `json:"untracked"`
+	Conflicts int           `json:"conflicts"`
+	Total     int           `json:"total"`
+	Clean     bool          `json:"clean"`
+	Err       string        `json:"err"`
+	Files     []repoFileOut `json:"files"`
+}
+
+// repoFileOut is one changed path, split so the panel can put weight on the
+// filename and let the directory fade — which is the way anyone reads a list of
+// paths that mostly share a prefix.
+type repoFileOut struct {
+	Path   string `json:"path"`
+	Name   string `json:"name"`
+	Dir    string `json:"dir"`
+	Code   string `json:"code"`
+	Staged bool   `json:"staged"`
+	Age    string `json:"age"`
+}
+
+// attentionOut is the answer to the only question a window full of agents
+// actually poses: which one of them is waiting for me?
+type attentionOut struct {
+	Pane   int    `json:"pane"`
+	Number int    `json:"n"`
+	Label  string `json:"label"`
+	State  string `json:"state"`
+	Since  string `json:"since"`
+	Text   string `json:"text"`
+	Count  int    `json:"count"`
 }
 
 // railOut is the strip down the left: every session in the window, and which
@@ -177,12 +224,15 @@ type railItemOut struct {
 	Branch string `json:"branch"`
 	Tiles  int    `json:"tiles"`
 	Busy   int    `json:"busy"`
-	Marked int    `json:"marked"`
-	Exited int    `json:"exited"`
-	Bell   bool   `json:"bell"`
-	Accent string `json:"accent"`
-	Active bool   `json:"active"`
-	Uptime string `json:"uptime"`
+	// Waiting is how many of its tiles have stopped and want a person. A
+	// session you are not looking at is exactly where that goes unnoticed.
+	Waiting int    `json:"waiting"`
+	Marked  int    `json:"marked"`
+	Exited  int    `json:"exited"`
+	Bell    bool   `json:"bell"`
+	Accent  string `json:"accent"`
+	Active  bool   `json:"active"`
+	Uptime  string `json:"uptime"`
 	// States is one entry per tile — working, idle or exited — so the rail can
 	// show the shape of a session rather than only its size.
 	States []string `json:"states"`
@@ -199,20 +249,25 @@ type spaceOut struct {
 	Marked int    `json:"marked"`
 	Layout string `json:"layout"`
 	Busy   int    `json:"busy"`
+	// Waiting is how many tiles have stopped and want something.
+	Waiting int `json:"waiting"`
 }
 
 // sideItemOut is one tile as the sidebar describes it, which is a good deal
 // more than the tile itself can show: what it spawned, how long it has been at
 // it, and the shape of its recent output.
 type sideItemOut struct {
-	ID       int    `json:"id"`
-	Number   int    `json:"n"`
-	Kind     string `json:"kind"`
-	Icon     string `json:"icon"`
-	Label    string `json:"label"`
-	Title    string `json:"title"`
-	Accent   string `json:"accent"`
-	Work     string `json:"work"`
+	ID     int    `json:"id"`
+	Number int    `json:"n"`
+	Kind   string `json:"kind"`
+	Icon   string `json:"icon"`
+	Label  string `json:"label"`
+	Title  string `json:"title"`
+	Accent string `json:"accent"`
+	Work   string `json:"work"`
+	// Since is how long the tile has been in that condition. "waiting" is a
+	// shrug; "waiting 6m" is the reason to get up.
+	Since    string `json:"since"`
 	Age      string `json:"age"`
 	Dir      string `json:"dir"`
 	URL      string `json:"url"`
@@ -489,13 +544,11 @@ func (b *bridge) state() stateOut {
 	return out
 }
 
-// lastLine trims a pane's most recent output to something a narrow panel can
-// hold. Anything longer is a wrapped paragraph, and the head of it is the part
-// that says what is going on.
-func lastLine(p *core.Pane) string {
-	line := p.LastLine()
-	if len([]rune(line)) > 120 {
-		line = string([]rune(line)[:120]) + "…"
+// clip trims a line to something a narrow panel can hold. Anything longer is a
+// wrapped paragraph, and the head of it is the part that says what is going on.
+func clip(line string, limit int) string {
+	if len([]rune(line)) > limit {
+		return string([]rune(line)[:limit]) + "…"
 	}
 	return line
 }
@@ -523,11 +576,15 @@ func (b *bridge) rail() railOut {
 		}
 		for _, p := range other.Panes {
 			state := "idle"
-			switch {
+			switch work := other.Work(p.ID); {
 			case !p.Running():
 				state = "exited"
 				item.Exited++
-			case other.Work(p.ID) == "working":
+				item.Waiting++
+			case work == "waiting":
+				state = "waiting"
+				item.Waiting++
+			case work == "working" || work == "running":
 				state = "working"
 				item.Busy++
 			}
@@ -657,8 +714,11 @@ func (b *bridge) sidebar() sidebarOut {
 		}
 		_, code, _ := p.Status()
 		work := s.Work(id)
-		if work == "working" {
+		if work == "working" || work == "running" {
 			out.Space.Busy++
+		}
+		if work == "waiting" || work == "exited" {
+			out.Space.Waiting++
 		}
 		item := sideItemOut{
 			ID:       int(id),
@@ -678,7 +738,8 @@ func (b *bridge) sidebar() sidebarOut {
 			Exited:   !p.Running(),
 			ExitCode: code,
 			Pulse:    s.Pulse(id),
-			Line:     lastLine(p),
+			Since:    since(s.WorkSince(id)),
+			Line:     clip(s.Line(id), 120),
 		}
 		for _, child := range s.Children(id) {
 			item.Children = append(item.Children, childOut{PID: child.PID, Name: child.Name, Depth: child.Depth})
@@ -709,7 +770,59 @@ func (b *bridge) sidebar() sidebarOut {
 	for _, url := range s.Bookmarks() {
 		out.Bookmarks = append(out.Bookmarks, linkOut{URL: url, Label: core.PrettyURL(url)})
 	}
+
+	out.Repo = tree(s)
+	if id, ok := s.Attention(); ok {
+		if p := s.Pane(id); p != nil {
+			out.Attention = &attentionOut{
+				Pane: int(id), Number: s.Number(id), Label: p.Spec.Label,
+				State: s.Work(id), Since: since(s.WorkSince(id)),
+				Text: clip(s.Line(id), 120), Count: out.Space.Waiting,
+			}
+		}
+	}
 	return out
+}
+
+// changeLimit is how many paths travel to the page. The panel shows a handful
+// and offers the rest; a rebase that rewrote nine hundred files is a number,
+// not a list.
+const changeLimit = 60
+
+// tree describes what the agents have done to the files since the last commit.
+func tree(s *core.Session) repoOut {
+	status := s.Repo()
+	out := repoOut{
+		Git: status.Git, Branch: status.Branch, Upstream: status.Upstream,
+		Ahead: status.Ahead, Behind: status.Behind,
+		Staged: status.Staged, Changed: status.Changed,
+		Untracked: status.Untracked, Conflicts: status.Conflicts,
+		Total: status.Total(), Clean: status.Clean(), Err: status.Err,
+	}
+	for i, f := range status.Files {
+		if i >= changeLimit {
+			break
+		}
+		dir, name := path.Split(f.Path)
+		out.Files = append(out.Files, repoFileOut{
+			Path: f.Path, Name: name, Dir: strings.TrimSuffix(dir, "/"),
+			Code: f.Code, Staged: f.Staged, Age: touched(f.Touched),
+		})
+	}
+	return out
+}
+
+// touched is how long ago a file was written, or empty for one that could not
+// be read. Anything older than a day is not news.
+func touched(at time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	d := time.Since(at)
+	if d < 0 || d > 24*time.Hour {
+		return ""
+	}
+	return since(d)
 }
 
 // since is a duration at the resolution anyone actually reads: seconds for the

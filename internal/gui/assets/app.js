@@ -832,6 +832,8 @@ rail.addEventListener("dblclick", (e) => {
   field.addEventListener("blur", () => finish(true));
 });
 
+let swapTimer = 0;
+
 function drawSidebar(s) {
   const side = s.sidebar;
   syncBrowserSidebar(s);
@@ -843,7 +845,9 @@ function drawSidebar(s) {
     `<span class="side-title">` +
       `<b>${esc(space.name || "feather")}</b>` +
       (space.branch ? `<i class="branch" title="checked out branch">⎇ ${esc(space.branch)}</i>` : "") +
-      `<span class="side-path" title="${esc(space.path)}">${esc(space.path)}</span>` +
+      `<button class="side-path" data-directory="workspace" ` +
+      `title="${esc(space.path)} · click to start new tiles somewhere else">` +
+      `${esc(space.path)}</button>` +
       `</span>` +
       `<button class="side-icon" data-cmd="palette" title="command palette · ${esc(s.status.leader)} p">⌕</button>` +
       `<button class="side-icon" data-cmd="sidebar" title="hide the panel · ${esc(s.status.leader)} w">»</button>`,
@@ -883,6 +887,11 @@ function drawSidebar(s) {
     void sideView.offsetWidth;
     sideView.classList.add("swap");
     sideView.scrollTop = 0;
+    // And off again once it has played. The panel is repainted about once a
+    // second — the elapsed times in it tick — so a rule that stayed on would
+    // send every row back through its entrance every second.
+    clearTimeout(swapTimer);
+    swapTimer = setTimeout(() => sideView.classList.remove("swap"), 700);
   }
 }
 
@@ -893,107 +902,181 @@ function tab(active, name, label, count) {
   );
 }
 
+// The tiles view answers three questions, in the order anyone has them: who
+// needs me, what is everything doing, and what has been changed on disk. The
+// stats, the sparklines and the launcher wall that used to live here answered
+// none of them — a tile count is visible by counting tiles.
 function tilesHTML(side, s) {
-  const space = side.space;
-  const summary =
-    `<section class="space">` +
-    `<div class="space-stats">` +
-    stat(space.tiles, space.tiles === 1 ? "tile" : "tiles") +
-    stat(space.busy, "working", space.busy > 0 ? "on" : "") +
-    stat(space.marked, "marked", space.marked > 0 ? "mark" : "") +
-    `<span class="stat"><b>${esc(space.uptime)}</b><i>open</i></span>` +
-    `</div>` +
-    `<div class="space-foot">` +
-    `<button class="ghost" data-directory="workspace" title="where new tiles will start">` +
-    `<i>⌂</i>working directory</button>` +
-    (space.layout
-      ? `<button class="ghost" data-cmd="layout" title="cycle the layout · ${esc(s.status.leader)} space">` +
-        `<i>▤</i>${esc(space.layout)}</button>`
-      : "") +
-    `</div>` +
-    `</section>`;
-
-  const rows = side.items.map(tileRowHTML).join("");
-
-  const ready = side.openers.filter((o) => o.ready);
-  const missing = side.openers.filter((o) => !o.ready);
-  const opener = (o) =>
-    `<button class="opener${o.ready ? "" : " missing"}" data-opener="${esc(o.name)}" data-kind="${o.kind}" ` +
-    `style="--opener-accent:${o.accent || "var(--accent)"}" ` +
-    `title="${esc(o.ready ? "click to open beside · drag onto a tile's edge to place it" : o.name + " is not on PATH")}">` +
-    `<i>${esc(o.icon)}</i><span>${esc(o.name)}</span>${o.key ? `<em>${esc(o.key)}</em>` : ""}</button>`;
-
   return (
-    summary +
+    headlineHTML(side) +
     label("Tiles", `${side.items.length}`) +
-    `<div class="tile-list">${rows}</div>` +
-    label("Open", "click, or drag onto an edge") +
-    `<div class="openers">${ready.map(opener).join("")}</div>` +
-    (missing.length
-      ? label("Not installed", "") + `<div class="openers">${missing.map(opener).join("")}</div>`
-      : "") +
-    recentHTML(side)
+    `<div class="tile-list">${side.items.map(tileRowHTML).join("")}</div>` +
+    changesHTML(side) +
+    openersHTML(side, s)
   );
 }
 
-// The last few things that happened, at the foot of the tiles view. The whole
-// log lives under Activity; this is the part anyone would have wanted to see
-// without going to look for it.
-function recentHTML(side) {
-  const events = (side.events || []).slice(0, 5);
-  if (!events.length) return "";
+// The headline is the whole reason the panel is worth its width. With four
+// agents running, the one that needs you is the one that stopped moving, and
+// every other signal on screen — scrolling text, spinners — points at the ones
+// that do not.
+function headlineHTML(side) {
+  const want = side.attention;
+  if (!want) {
+    const busy = side.space.busy;
+    return (
+      `<div class="headline calm">` +
+      `<i class="dot"></i>` +
+      `<span class="head-text"><span>${busy ? `${busy} working` : "All quiet"}</span>` +
+      `<em>nothing is waiting on you</em></span>` +
+      `<u>${esc(side.space.uptime)}</u></div>`
+    );
+  }
+  const gone = want.state === "exited";
+  const others = want.count > 1 ? `, and ${want.count - 1} more` : "";
   return (
-    label("Recent", "") +
-    `<ul class="event-list">` +
-    events
+    `<button class="headline ${gone ? "gone" : "wants"}" data-goto="${want.pane}" ` +
+    `title="${esc(want.text || "")}">` +
+    `<i class="dot"></i>` +
+    `<span class="head-text">` +
+    // One flex item, or the column would break the sentence after the name.
+    `<span><b>${want.n} ${esc(want.label)}</b> ` +
+    `${gone ? "has exited" : "is waiting for you"}${others}</span>` +
+    (want.text ? `<em>${esc(want.text)}</em>` : "") +
+    `</span><u>${esc(want.since)}</u><span class="head-go">→</span></button>`
+  );
+}
+
+// changesOpen is the page's own state: whether the file list is showing the
+// first handful or all of them.
+let changesOpen = false;
+const changesShort = 6;
+
+// What the agents have actually done. It is the only thing in the window that
+// is not in a terminal somewhere, and after watching one work for five minutes
+// it is the thing anybody wants.
+function changesHTML(side) {
+  const tree = side.repo;
+  if (!tree?.git) return "";
+  const head =
+    (tree.behind ? `<u class="behind" title="commits to pull">↓${tree.behind}</u>` : "") +
+    (tree.ahead ? `<u class="ahead" title="commits not pushed">↑${tree.ahead}</u>` : "") +
+    (tree.total ? `${tree.total} file${tree.total === 1 ? "" : "s"}` : "clean");
+
+  if (tree.err) {
+    return labelHTML("Changes", "") + `<p class="changes-note bad">${esc(tree.err)}</p>`;
+  }
+  if (!tree.files?.length) {
+    return (
+      labelHTML("Changes", head) +
+      `<p class="changes-note">Nothing has been touched since the last commit.</p>`
+    );
+  }
+
+  const shown = changesOpen ? tree.files : tree.files.slice(0, changesShort);
+  const rows = shown
+    .map(
+      (f, i) =>
+        `<li class="change ${codeClass(f.code)}${f.staged ? " staged" : ""}" ` +
+        `style="--i:${i}" title="${esc(f.path)}${f.staged ? " · staged" : ""}">` +
+        `<i>${esc(f.code)}</i><b>${esc(f.name)}</b>` +
+        `<span>${esc(f.dir)}</span>` +
+        `<em>${esc(f.age)}</em></li>`,
+    )
+    .join("");
+  const rest = tree.files.length - shown.length;
+  return (
+    labelHTML("Changes", head) +
+    `<ul class="change-list">${rows}</ul>` +
+    (rest > 0 || changesOpen
+      ? `<button class="ghost more" data-changes="toggle">` +
+        (changesOpen ? "show less" : `${rest} more…`) +
+        `</button>`
+      : "")
+  );
+}
+
+// The status letter git uses, turned into something to colour by.
+function codeClass(code) {
+  switch (code) {
+    case "A":
+      return "add";
+    case "D":
+      return "del";
+    case "R":
+    case "C":
+      return "mov";
+    case "?":
+      return "new";
+    case "U":
+      return "bad";
+    default:
+      return "mod";
+  }
+}
+
+// One strip of openers, because dragging one onto a tile's edge is the only way
+// to place a tile exactly where you want it with the mouse. Everything else
+// about launching — the keys, the ones that are missing, the presets — belongs
+// to the palette, which does it better and is one keypress away.
+function openersHTML(side, s) {
+  const ready = (side.openers || []).filter((o) => o.ready);
+  if (!ready.length) return "";
+  return (
+    label("Open", `drag onto a tile · ${s.status.leader} p for all`) +
+    `<div class="openers">` +
+    ready
       .map(
-        (e) =>
-          `<li class="event ${e.level}">` +
-          `<time>${esc(e.at)}</time>` +
-          (e.pane ? `<b>${e.pane}</b>` : `<b class="none">·</b>`) +
-          `<span>${esc(e.text)}</span></li>`,
+        (o) =>
+          `<button class="opener" data-opener="${esc(o.name)}" data-kind="${o.kind}" ` +
+          `style="--opener-accent:${o.accent || "var(--accent)"}" ` +
+          `title="click to open beside the focused tile · drag onto an edge to place it">` +
+          `<i>${esc(o.icon)}</i><span>${esc(o.name)}</span></button>`,
       )
       .join("") +
-    `</ul>` +
-    `<button class="ghost more" data-tab="activity">All activity →</button>`
+    `</div>`
   );
 }
 
 function label(text, note) {
-  return `<div class="side-label"><span>${esc(text)}</span>${note ? `<i>${esc(note)}</i>` : ""}</div>`;
+  return labelHTML(text, note ? esc(note) : "");
 }
 
-function stat(value, label, extra = "") {
-  return `<span class="stat ${extra}"><b>${value}</b><i>${label}</i></span>`;
+// The same header, for the few notes that carry markup of their own — the
+// ahead/behind arrows, which want colours of their own.
+function labelHTML(text, note) {
+  return `<div class="side-label"><span>${esc(text)}</span>${note ? `<i>${note}</i>` : ""}</div>`;
 }
 
-function tileRowHTML(item) {
+function tileRowHTML(item, i) {
   const open = expanded.has(item.id);
   const kids = item.children || [];
   // The last line the pane printed, rather than its directory: every tile in a
   // session usually shares a directory, and none of them share this.
   const detail = item.kind === "browser" ? item.url || "new tab" : item.line || "";
-  const state = item.exited ? "exit " + item.exitCode : item.work;
+  const badge = item.exited ? `exit ${item.exitCode}` : item.work;
+  const since = item.since && item.since !== "0s" ? item.since : "";
+  const sub = subtitle(item.label, item.title);
 
   let body =
     `<div class="tile-row${item.focused ? " on" : ""}${item.exited ? " done" : ""}" ` +
-    `data-row="${item.id}" style="--row-accent:${item.accent}" role="button" tabindex="-1">` +
+    `data-row="${item.id}" style="--row-accent:${item.accent};--i:${i}" role="button" tabindex="-1">` +
+    `<div class="row-top">` +
     `<b class="row-num">${item.n}</b>` +
     `<i class="row-icon">${esc(item.icon || "▪")}</i>` +
-    `<span class="row-text">` +
-    `<span class="row-name">${esc(item.label || item.title)}` +
-    (subtitle(item.label, item.title) ? `<em>${esc(subtitle(item.label, item.title))}</em>` : "") +
+    `<span class="row-name">${esc(item.label || item.title)}</span>` +
+    (sub ? `<em class="row-sub">${esc(sub)}</em>` : "") +
     (item.marked ? `<i class="row-mark" title="marked for a shared prompt">◉</i>` : "") +
     (item.bell ? `<i class="row-bell" title="rang the bell">▲</i>` : "") +
+    `<span class="row-work ${item.work}">${esc(badge)}` +
+    (since ? `<u>${esc(since)}</u>` : "") +
     `</span>` +
-    (detail
-      ? `<span class="row-detail${item.kind === "browser" ? " path" : ""}" title="${esc(detail)}">${esc(detail)}</span>`
-      : "") +
-    `</span>` +
-    sparkline(item.pulse) +
-    `<span class="row-work ${item.work}">${esc(state)}</span>` +
-    (kids.length ? `<i class="row-kids" title="${kids.length} processes underneath">${kids.length}</i>` : "") +
     `<i class="row-chevron${open ? " open" : ""}">›</i>` +
+    `</div>` +
+    (detail
+      ? `<div class="row-line${item.kind === "browser" ? " path" : ""}" ` +
+        `title="${esc(detail)}">${esc(detail)}</div>`
+      : "") +
     `</div>`;
 
   if (!open) return body;
@@ -1012,8 +1095,8 @@ function tileRowHTML(item) {
     `<div class="tile-detail">` +
     `<div class="detail-facts">` +
     `<span><i>running</i>${esc(item.age)}</span>` +
-    (item.dir ? `<span class="wide"><i>in</i>${esc(item.dir)}</span>` : "") +
     (item.kind === "browser" ? "" : `<span><i>under it</i>${kids.length}</span>`) +
+    (item.dir ? `<span class="wide"><i>in</i>${esc(item.dir)}</span>` : "") +
     `</div>` +
     (item.kind === "browser" ? "" : `<ul class="kid-list">${children}</ul>`) +
     `<div class="detail-actions">` +
@@ -1026,18 +1109,6 @@ function tileRowHTML(item) {
     `<button class="danger" data-tile="${item.id}" data-do="close">close</button>` +
     `</div></div>`;
   return body;
-}
-
-// sparkline is the last three quarters of a minute of a pane's output, which is
-// the closest thing to "is it still working?" that can be seen from outside.
-function sparkline(values) {
-  if (!values || values.length < 2) return `<span class="spark empty"></span>`;
-  const step = 40 / (values.length - 1);
-  const points = values.map((v, i) => `${(i * step).toFixed(1)},${(14 - v * 12).toFixed(1)}`).join(" ");
-  return (
-    `<svg class="spark" viewBox="0 0 40 16" preserveAspectRatio="none" aria-hidden="true">` +
-    `<polyline points="${points}"/></svg>`
-  );
 }
 
 function activityHTML(side) {
@@ -1080,6 +1151,19 @@ function keysHTML(side, leader) {
 }
 
 sidebar.addEventListener("mousedown", (e) => {
+  const goto = e.target.closest("[data-goto]");
+  if (goto) {
+    e.preventDefault();
+    send({ t: "focus", id: Number(goto.dataset.goto) });
+    return;
+  }
+  const more = e.target.closest("[data-changes]");
+  if (more) {
+    e.preventDefault();
+    changesOpen = !changesOpen;
+    if (state) drawSidebar(state);
+    return;
+  }
   const cmd = e.target.closest("[data-cmd]");
   if (cmd) {
     e.preventDefault();
