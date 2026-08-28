@@ -149,7 +149,7 @@ you it says so, which is also worth knowing.
 
 *What everything is doing.* A row per tile: its number, its name, **the last
 line it printed**, and one word for its condition with how long it has been in
-it — `WORKING 8s`, `WAITING 4m`, `EXIT 1 2m`. *Waiting* is the only guess of the
+it — `working 8s`, `waiting 4m`, `exit 1 2m`. *Waiting* is the only guess of the
 five: it means the tile has gone quiet and the last thing it said was a
 question. Open a row for the process tree underneath — the greps, the language
 servers, the sub-agents — and the buttons to mark, zoom, restart (here or
@@ -160,7 +160,27 @@ newest first, with how far the branch has drifted from its upstream. Nothing
 else in the window can tell you this, and after watching an agent work for five
 minutes it is the thing you want. It reads `git status` on a background
 goroutine, quickly while something is running and rarely while nothing is, and
-disappears entirely outside a repository.
+shows an explanatory empty state outside a repository in window mode.
+
+In window mode, **Changes** also provides native Git controls:
+
+- Review a file's working tree or staged diff, with line numbers and additions
+  and deletions highlighted. New files can be reviewed before staging.
+- Stage or unstage one file or all changes. A partially staged file appears in
+  both groups so the two versions can be reviewed separately.
+- Write a commit message and commit only staged changes. `Ctrl+Enter` submits
+  the focused commit field; drafts survive sidebar and session switches.
+- Switch or create a branch from the branch button in Changes or the title
+  bar. Branch changes require confirmation and never force overwrites.
+- Fetch, pull, and push using the branch's existing upstream. Pull requires a
+  clean working tree and only permits fast-forward updates. Push never forces
+  an update. Configure the remote and upstream in Git before using pull/push.
+
+Git runs outside the terminal input loop, with bounded command time and output.
+Errors appear in the panel, and successful operations refresh the file list.
+Credential helpers can use existing credentials, but interactive authentication
+prompts are disabled; authenticate in your terminal when required. No discard,
+hard reset, or force-push controls are exposed.
 
 Under that, one strip of openers: click to put an agent beside the focused tile,
 or drag one onto an edge to place it exactly. Everything else about launching —
@@ -373,6 +393,8 @@ appear after reload. Rebuild the test server for Go changes. The native app and
 its sessions are unaffected.
 
 `FEATHER_PREVIEW_AGENTS` optionally selects space-separated configured agents.
+`FEATHER_PREVIEW_WORKSPACE` selects a working directory; use a disposable Git
+repository when checking staging, commits, branches, or remote operations.
 The preview is skipped during ordinary tests and is not included in the app.
 
 The tests spawn real processes on real pseudo-terminals and assert on what ends

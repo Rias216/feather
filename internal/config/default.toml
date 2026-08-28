@@ -23,14 +23,14 @@ scrollback = 5000
 
 
 [theme]
-surface    = "#141b22"
-surface_hi = "#202a35"
-text       = "#dce3ec"
-dim        = "#66717e"
-accent     = "#4aa5eb"
-ok         = "#65bd72"
-warn       = "#e2b86b"
-error      = "#e47d83"
+surface    = "#1b1c1e"
+surface_hi = "#292b2e"
+text       = "#e5e7e8"
+dim        = "#85898f"
+accent     = "#b4d4c4"
+ok         = "#88c0a2"
+warn       = "#d9b57c"
+error      = "#e09292"
 # Panes take the next accent in this list as they are created.
 accents = ["#4aa5eb", "#9890d9", "#65bd92", "#e2b86b", "#d895b7", "#63b9b4", "#de9198", "#89aede"]
 

@@ -11,6 +11,7 @@ import (
 	"github.com/Rias216/feather/internal/browse"
 	"github.com/Rias216/feather/internal/config"
 	"github.com/Rias216/feather/internal/core"
+	"github.com/Rias216/feather/internal/repo"
 	"github.com/Rias216/feather/internal/tiling"
 )
 
@@ -184,31 +185,39 @@ type sidebarOut struct {
 
 // repoOut is the working tree as the panel shows it.
 type repoOut struct {
-	Git       bool          `json:"git"`
-	Branch    string        `json:"branch"`
-	Upstream  string        `json:"upstream"`
-	Ahead     int           `json:"ahead"`
-	Behind    int           `json:"behind"`
-	Staged    int           `json:"staged"`
-	Changed   int           `json:"changed"`
-	Untracked int           `json:"untracked"`
-	Conflicts int           `json:"conflicts"`
-	Total     int           `json:"total"`
-	Clean     bool          `json:"clean"`
-	Err       string        `json:"err"`
-	Files     []repoFileOut `json:"files"`
+	Git            bool          `json:"git"`
+	Root           string        `json:"root"`
+	Session        string        `json:"session"`
+	Branch         string        `json:"branch"`
+	Head           string        `json:"head"`
+	Upstream       string        `json:"upstream"`
+	Ahead          int           `json:"ahead"`
+	Behind         int           `json:"behind"`
+	Staged         int           `json:"staged"`
+	Changed        int           `json:"changed"`
+	Untracked      int           `json:"untracked"`
+	Conflicts      int           `json:"conflicts"`
+	Total          int           `json:"total"`
+	Clean          bool          `json:"clean"`
+	Err            string        `json:"err"`
+	Files          []repoFileOut `json:"files"`
+	FilesTruncated bool          `json:"filesTruncated"`
 }
 
 // repoFileOut is one changed path, split so the panel can put weight on the
 // filename and let the directory fade — which is the way anyone reads a list of
 // paths that mostly share a prefix.
 type repoFileOut struct {
-	Path   string `json:"path"`
-	Name   string `json:"name"`
-	Dir    string `json:"dir"`
-	Code   string `json:"code"`
-	Staged bool   `json:"staged"`
-	Age    string `json:"age"`
+	Path         string `json:"path"`
+	Name         string `json:"name"`
+	Dir          string `json:"dir"`
+	Code         string `json:"code"`
+	Staged       bool   `json:"staged"`
+	Unstaged     bool   `json:"unstaged"`
+	IndexCode    string `json:"indexCode"`
+	WorktreeCode string `json:"worktreeCode"`
+	OriginalPath string `json:"originalPath,omitempty"`
+	Age          string `json:"age"`
 }
 
 // attentionOut is the answer to the only question a window full of agents
@@ -802,6 +811,7 @@ func (b *bridge) sidebar() sidebarOut {
 	}
 
 	out.Repo = tree(s)
+	out.Repo.Session = b.gitSessionID(s)
 	if id, ok := s.Attention(); ok {
 		if p := s.Pane(id); p != nil {
 			out.Attention = &attentionOut{
@@ -817,17 +827,22 @@ func (b *bridge) sidebar() sidebarOut {
 // changeLimit is how many paths travel to the page. The panel shows a handful
 // and offers the rest; a rebase that rewrote nine hundred files is a number,
 // not a list.
-const changeLimit = 60
+const changeLimit = 200
 
 // tree describes what the agents have done to the files since the last commit.
 func tree(s *core.Session) repoOut {
 	status := s.Repo()
+	return repoState(status)
+}
+
+func repoState(status repo.Status) repoOut {
 	out := repoOut{
-		Git: status.Git, Branch: status.Branch, Upstream: status.Upstream,
+		Git: status.Git, Root: status.Root, Branch: status.Branch, Head: status.Head, Upstream: status.Upstream,
 		Ahead: status.Ahead, Behind: status.Behind,
 		Staged: status.Staged, Changed: status.Changed,
 		Untracked: status.Untracked, Conflicts: status.Conflicts,
 		Total: status.Total(), Clean: status.Clean(), Err: status.Err,
+		FilesTruncated: status.Total() > min(len(status.Files), changeLimit),
 	}
 	for i, f := range status.Files {
 		if i >= changeLimit {
@@ -837,6 +852,7 @@ func tree(s *core.Session) repoOut {
 		out.Files = append(out.Files, repoFileOut{
 			Path: f.Path, Name: name, Dir: strings.TrimSuffix(dir, "/"),
 			Code: f.Code, Staged: f.Staged, Age: touched(f.Touched),
+			Unstaged: f.Unstaged, IndexCode: f.IndexCode, WorktreeCode: f.WorktreeCode, OriginalPath: f.OriginalPath,
 		})
 	}
 	return out

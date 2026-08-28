@@ -99,6 +99,7 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 
 	go b.browserLoop()
 	go b.loop()
+	defer b.stopGit()
 	return app.Run()
 }
 
@@ -126,6 +127,13 @@ type bridge struct {
 	pending      map[tiling.ID][]byte
 	generations  map[tiling.ID]uint64
 	browserQueue chan browserJob
+	gitQueue     chan gitJob
+	gitContext   context.Context
+	gitCancel    context.CancelFunc
+	gitDone      chan struct{}
+	gitSessions  map[*core.Session]gitIdentity
+	gitNext      uint64
+	gitExecute   gitExecutor
 
 	metricsMu      sync.Mutex
 	cellW          float64
@@ -182,16 +190,29 @@ func (b *bridge) onMessage(_ application.Window, message string, _ *application.
 	select {
 	case b.commands <- func() { b.apply(msg) }:
 	default:
+		if msg.T == "git" {
+			b.emit("feather:git", gitReply(msg, "application queue is full"))
+		}
 		// The queue is thousands deep; if it is full the session goroutine is
 		// wedged and dropping one more event changes nothing.
 	}
 }
 
 type inbound struct {
-	T       string         `json:"t"`
-	Owner   string         `json:"owner"`
-	Request browse.Request `json:"request"`
-	Confirm bool           `json:"confirm"`
+	T                string         `json:"t"`
+	Owner            string         `json:"owner"`
+	Request          browse.Request `json:"request"`
+	Confirm          bool           `json:"confirm"`
+	RequestID        string         `json:"requestId"`
+	Action           string         `json:"action"`
+	Root             string         `json:"root"`
+	Session          string         `json:"session"`
+	Path             string         `json:"path"`
+	Staged           bool           `json:"staged"`
+	Create           bool           `json:"create"`
+	ExpectedBranch   string         `json:"expectedBranch"`
+	ExpectedUpstream string         `json:"expectedUpstream"`
+	ExpectedHead     string         `json:"expectedHead"`
 	// Metrics, sent on startup and on every window resize.
 	CellW          float64 `json:"cellW"`
 	CellH          float64 `json:"cellH"`
@@ -232,6 +253,8 @@ type inbound struct {
 
 func (b *bridge) apply(msg inbound) {
 	switch msg.T {
+	case "git":
+		b.queueGit(msg)
 	case "browserAction":
 		if msg.Owner == "" {
 			if p := b.session().Focused(); p != nil {

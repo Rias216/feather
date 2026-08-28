@@ -38,6 +38,12 @@ func TestBrowserPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if override := os.Getenv("FEATHER_PREVIEW_WORKSPACE"); override != "" {
+		workspace, err = filepath.Abs(override)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		t.Fatal(err)
@@ -146,6 +152,7 @@ func TestBrowserPreview(t *testing.T) {
 		go func() { b.loop(); close(loopDone) }()
 		go b.browserLoop()
 		defer func() {
+			b.stopGit()
 			close(done)
 			activeMu.Lock()
 			active = nil

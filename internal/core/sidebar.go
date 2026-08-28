@@ -253,6 +253,8 @@ func (s *Session) readTree() {
 	if !s.Sidebar {
 		return
 	}
+	dir := s.Workspace().Path
+	root, _ := repo.Root(dir)
 	every := treeQuiet
 	for _, p := range s.Panes {
 		if w := s.Work(p.ID); w == "working" || w == "running" {
@@ -260,18 +262,20 @@ func (s *Session) readTree() {
 			break
 		}
 	}
-	if !s.treeAt.IsZero() && time.Since(s.treeAt) < every {
+	status := s.tree.Load()
+	current := status != nil && (repo.SameRoot(status.Root, root) || !status.Git && root == "")
+	if current && !s.treeAt.IsZero() && time.Since(s.treeAt) < every {
 		return
 	}
 	if !s.treeScan.CompareAndSwap(false, true) {
 		return
 	}
 	s.treeAt = time.Now()
-	dir := s.Workspace().Path
+	previous := s.tree.Load()
 	go func() {
 		defer s.treeScan.Store(false)
 		status := repo.Read(dir)
-		s.tree.Store(&status)
+		s.tree.CompareAndSwap(previous, &status)
 		// The panel is only redrawn when something asks it to be, and this
 		// arrived on nobody's frame.
 		if s.notifier != nil {
@@ -286,9 +290,25 @@ func (s *Session) readTree() {
 // repository at all.
 func (s *Session) Repo() repo.Status {
 	if status := s.tree.Load(); status != nil {
+		root, ok := repo.Root(s.Workspace().Path)
+		if !ok || !repo.SameRoot(status.Root, root) {
+			return repo.Status{}
+		}
 		return *status
 	}
 	return repo.Status{}
+}
+
+// Refresh status.
+func (s *Session) SetRepoStatus(status repo.Status) {
+	root, ok := repo.Root(s.Workspace().Path)
+	if !ok || !repo.SameRoot(status.Root, root) {
+		return
+	}
+	s.tree.Store(&status)
+	s.treeAt = time.Now()
+	s.workspaceAt = time.Time{}
+	s.Dirty = true
 }
 
 // rescan starts a process-table read unless one is already running. One

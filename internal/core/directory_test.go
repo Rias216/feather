@@ -2,6 +2,7 @@ package core
 
 import (
 	"github.com/Rias216/feather/internal/config"
+	"github.com/Rias216/feather/internal/repo"
 	uv "github.com/charmbracelet/ultraviolet"
 	"os"
 	"path/filepath"
@@ -26,6 +27,46 @@ func TestDirectoryValidation(t *testing.T) {
 		if _, e := ResolveDirectory(base, in); e == nil {
 			t.Fatal("accepted", in)
 		}
+	}
+}
+
+func TestRepoStatusStaysWithItsDirectory(t *testing.T) {
+	s := newSession(t, 160, 30)
+	defer s.Shutdown()
+	first, second := t.TempDir(), t.TempDir()
+	for _, dir := range []string{first, second} {
+		if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, _ = repo.Root(first)
+	second, _ = repo.Root(second)
+	if err := s.SetDirectory(first); err != nil {
+		t.Fatal(err)
+	}
+	s.SetRepoStatus(repo.Status{Git: true, Root: first, Branch: "first"})
+	previous := s.tree.Load()
+	s.SetRepoStatus(repo.Status{Git: true, Root: first, Branch: "fresh"})
+	stale := repo.Status{Git: true, Root: first, Branch: "stale"}
+	if s.tree.CompareAndSwap(previous, &stale) {
+		t.Fatal("older poll replaced mutation status")
+	}
+	if status := s.Repo(); status.Branch != "fresh" {
+		t.Fatalf("fresh status = %+v", status)
+	}
+	if err := s.SetDirectory(second); err != nil {
+		t.Fatal(err)
+	}
+	if status := s.Repo(); status.Git {
+		t.Fatal("old directory status remained visible")
+	}
+	s.SetRepoStatus(stale)
+	if status := s.Repo(); status.Git {
+		t.Fatal("old operation changed the new directory")
+	}
+	s.SetRepoStatus(repo.Status{Git: true, Root: second, Branch: "second"})
+	if status := s.Repo(); status.Root != second || status.Branch != "second" {
+		t.Fatalf("new directory status = %+v", status)
 	}
 }
 func TestWorkspaceAndRestartDirectories(t *testing.T) {

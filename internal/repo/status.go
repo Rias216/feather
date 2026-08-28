@@ -9,9 +9,7 @@ package repo
 import (
 	"bytes"
 	"context"
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -37,7 +35,11 @@ type File struct {
 	// Staged is true when the change is in the index rather than only in the
 	// working tree. Agents rarely stage anything, so a staged file usually
 	// means a person was here.
-	Staged bool
+	Staged       bool
+	Unstaged     bool
+	IndexCode    string
+	WorktreeCode string
+	OriginalPath string
 	// Touched is when the file was last written, and drives the ordering: after
 	// an agent stops, what you want is the list of what it just did.
 	Touched time.Time
@@ -50,6 +52,7 @@ type Status struct {
 	Git      bool
 	Root     string
 	Branch   string
+	Head     string
 	Upstream string
 	Ahead    int
 	Behind   int
@@ -59,6 +62,7 @@ type Status struct {
 	Changed   int
 	Untracked int
 	Conflicts int
+	total     int
 
 	// Err is set when git was there and refused. The panel says so rather than
 	// quietly showing a clean tree, which would be a lie worth acting on.
@@ -70,7 +74,12 @@ type Status struct {
 func (s Status) Clean() bool { return s.Git && s.Err == "" && len(s.Files) == 0 }
 
 // Total is how many paths differ from HEAD, however they differ.
-func (s Status) Total() int { return s.Staged + s.Changed + s.Untracked + s.Conflicts }
+func (s Status) Total() int {
+	if s.total != 0 {
+		return s.total
+	}
+	return s.Staged + s.Changed + s.Untracked + s.Conflicts
+}
 
 // Root walks up from dir looking for the top of a work tree. It is done here,
 // without git, so that a directory outside a repository costs a few stats
@@ -82,6 +91,9 @@ func Root(dir string) (string, bool) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return "", false
+	}
+	if canonical, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = canonical
 	}
 	for range 40 {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
@@ -100,30 +112,42 @@ func Root(dir string) (string, bool) {
 // the panel shows — branch, upstream, how far ahead, and every path — because
 // porcelain v2 puts all of it in the same stream.
 func Read(dir string) Status {
+	return ReadContext(context.Background(), dir)
+}
+
+// Read status.
+func ReadContext(parent context.Context, dir string) Status {
+	return readContext(parent, dir, true)
+}
+
+func readContext(parent context.Context, dir string, decorate bool) Status {
 	root, ok := Root(dir)
 	if !ok {
 		return Status{Read: time.Now()}
 	}
 	out := Status{Git: true, Root: root, Read: time.Now()}
 
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	ctx, cancel := context.WithTimeout(parent, deadline)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", root,
-		"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal")
-	// git takes its manners from the environment: no pager to wait on, no
-	// terminal prompt to block at, and no index lock taken for a read.
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0")
-	data, err := cmd.Output()
+	result, err := runGit(ctx, root, nil, true, 2*1024*1024,
+		"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
 	if err != nil {
-		out.Err = gitError(err)
+		out.Err = err.Error()
 		return out
 	}
-	Parse(&out, data)
+	if result.truncated {
+		out.Err = "repository status exceeds the output limit"
+		return out
+	}
+	Parse(&out, result.data)
+	if !decorate {
+		return out
+	}
 
 	// Newest first. An agent that just stopped leaves what it was doing at the
 	// top of the list, which is the only ordering anybody wants here.
 	for i := range out.Files {
-		if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(out.Files[i].Path))); err == nil {
+		if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(out.Files[i].Path))); err == nil {
 			out.Files[i].Touched = info.ModTime()
 		}
 	}
@@ -155,12 +179,16 @@ func Parse(out *Status, data []byte) {
 			// has to be stepped over whether or not it is interesting.
 			renamed := rec[0] == '2'
 			if f, ok := changedFile(rec); ok {
-				switch {
-				case f.Staged:
+				if f.Staged {
 					out.Staged++
-				default:
+				}
+				if f.Unstaged {
 					out.Changed++
 				}
+				if renamed && i+1 < len(records) {
+					f.OriginalPath = string(records[i+1])
+				}
+				out.total++
 				out.Files = append(out.Files, f)
 			}
 			if renamed {
@@ -169,12 +197,16 @@ func Parse(out *Status, data []byte) {
 		case strings.HasPrefix(rec, "u "):
 			if f, ok := changedFile(rec); ok {
 				f.Code = "U"
+				f.Staged = false
+				f.Unstaged = true
 				out.Conflicts++
+				out.total++
 				out.Files = append(out.Files, f)
 			}
 		case strings.HasPrefix(rec, "? "):
 			out.Untracked++
-			out.Files = append(out.Files, File{Path: rec[2:], Code: "?"})
+			out.total++
+			out.Files = append(out.Files, File{Path: rec[2:], Code: "?", Unstaged: true, WorktreeCode: "?"})
 		}
 	}
 }
@@ -187,6 +219,9 @@ func branchLine(out *Status, rest string) {
 			out.Branch = value
 		}
 	case "oid":
+		if value != "(initial)" {
+			out.Head = value
+		}
 		// A detached head has no branch name; the short commit is what a person
 		// would recognise it by.
 		if out.Branch == "" && len(value) >= 7 && value != "(initial)" {
@@ -238,7 +273,8 @@ func changedFile(rec string) (File, bool) {
 	if staged {
 		code = string(xy[0])
 	}
-	return File{Path: path, Code: code, Staged: staged}, true
+	return File{Path: path, Code: code, Staged: staged, Unstaged: xy[1] != '.',
+		IndexCode: string(xy[0]), WorktreeCode: string(xy[1])}, true
 }
 
 // tail is everything after the first n space-separated fields, which is the
@@ -252,19 +288,4 @@ func tail(rec string, n int) string {
 		rec = rest
 	}
 	return rec
-}
-
-// gitError trims git's complaint to the one line worth showing in a panel.
-func gitError(err error) string {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-		line, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n")
-		if line != "" {
-			return line
-		}
-	}
-	if errors.Is(err, exec.ErrNotFound) {
-		return "git is not installed"
-	}
-	return err.Error()
 }

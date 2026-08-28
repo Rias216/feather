@@ -1,0 +1,183 @@
+package gui
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Rias216/feather/internal/core"
+	"github.com/Rias216/feather/internal/repo"
+)
+
+type gitExecutor func(context.Context, string, repo.Request) (repo.Result, error)
+
+type gitIdentity struct {
+	ID        string
+	Root      string
+	Directory string
+}
+
+type gitJob struct {
+	Message inbound
+	Owner   *core.Session
+}
+
+func (b *bridge) gitSessionID(s *core.Session) string {
+	if b.gitSessions == nil {
+		b.gitSessions = map[*core.Session]gitIdentity{}
+	}
+	directory := s.Workspace().Path
+	root, _ := repo.Root(directory)
+	identity, ok := b.gitSessions[s]
+	if !ok || identity.Directory != directory || identity.Root != root {
+		for previous := range b.gitSessions {
+			found := false
+			for _, current := range b.sessions.All() {
+				if current == previous {
+					found = true
+					break
+				}
+			}
+			if !found {
+				delete(b.gitSessions, previous)
+			}
+		}
+		b.gitNext++
+		identity = gitIdentity{ID: strconv.FormatUint(b.gitNext, 10), Root: root, Directory: directory}
+		b.gitSessions[s] = identity
+	}
+	return identity.ID
+}
+
+func gitReply(msg inbound, message string) map[string]any {
+	return map[string]any{
+		"requestId": msg.RequestID, "action": msg.Action, "root": msg.Root, "session": msg.Session,
+		"ok": message == "", "error": message,
+	}
+}
+
+func (b *bridge) queueGit(msg inbound) {
+	if strings.TrimSpace(msg.RequestID) == "" || len(msg.RequestID) > 128 ||
+		len(msg.Root) > 32768 || len(msg.Path) > 32768 || len(msg.Text) > 65536 || len(msg.Session) > 128 ||
+		len(msg.Action) > 64 || len(msg.ExpectedBranch) > 1024 || len(msg.ExpectedUpstream) > 2048 || len(msg.ExpectedHead) > 128 {
+		b.emit("feather:git", gitReply(msg, "invalid git request"))
+		return
+	}
+	if msg.Action != "refresh" && msg.Action != "diff" && msg.Action != "branches" && msg.ExpectedBranch == "" {
+		b.emit("feather:git", gitReply(msg, "refresh the repository before making changes"))
+		return
+	}
+	job := gitJob{Message: msg, Owner: b.session()}
+	if !b.gitJobCurrent(job) {
+		b.emit("feather:git", gitReply(msg, "repository or session changed; refresh and try again"))
+		return
+	}
+	if b.gitQueue == nil {
+		b.gitContext, b.gitCancel = context.WithCancel(context.Background())
+		b.gitQueue = make(chan gitJob, 16)
+		b.gitDone = make(chan struct{})
+		go func(ctx context.Context, queue <-chan gitJob, done chan<- struct{}) {
+			defer close(done)
+			b.gitLoop(ctx, queue)
+		}(b.gitContext, b.gitQueue, b.gitDone)
+	}
+	select {
+	case b.gitQueue <- job:
+	default:
+		b.emit("feather:git", gitReply(msg, "git queue is full"))
+	}
+}
+
+func (b *bridge) gitJobCurrent(job gitJob) bool {
+	if b.session() != job.Owner || b.gitSessionID(job.Owner) != job.Message.Session {
+		return false
+	}
+	root, ok := repo.Root(job.Owner.Workspace().Path)
+	return ok && repo.SameRoot(root, job.Message.Root)
+}
+
+func (b *bridge) gitLoop(ctx context.Context, queue <-chan gitJob) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case job, ok := <-queue:
+			if !ok {
+				return
+			}
+			valid := make(chan bool, 1)
+			if !b.gitCommand(ctx, func() { valid <- b.gitJobCurrent(job) }) {
+				return
+			}
+			var current bool
+			select {
+			case <-ctx.Done():
+				return
+			case current = <-valid:
+			}
+			var result repo.Result
+			var err error
+			if !current {
+				err = fmt.Errorf("repository or session changed; refresh and try again")
+			} else {
+				execute := b.gitExecute
+				if execute == nil {
+					execute = repo.Execute
+				}
+				msg := job.Message
+				result, err = execute(ctx, msg.Root, repo.Request{
+					Action: msg.Action, Path: msg.Path, Staged: msg.Staged, Text: msg.Text, Create: msg.Create,
+					ExpectedBranch: msg.ExpectedBranch, ExpectedUpstream: msg.ExpectedUpstream, ExpectedHead: msg.ExpectedHead,
+				})
+			}
+			if !b.gitCommand(ctx, func() { b.completeGit(job, result, err) }) {
+				return
+			}
+		}
+	}
+}
+
+func (b *bridge) gitCommand(ctx context.Context, command func()) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case b.commands <- command:
+		return true
+	}
+}
+
+func (b *bridge) completeGit(job gitJob, result repo.Result, err error) {
+	response := gitReply(job.Message, fmtError(err))
+	response["diff"] = result.Diff
+	response["truncated"] = result.Truncated
+	response["output"] = result.Output
+	if result.Branches != nil {
+		response["branches"] = result.Branches
+	}
+	if result.Status != nil {
+		for _, session := range b.sessions.All() {
+			if session == job.Owner {
+				session.SetRepoStatus(*result.Status)
+				break
+			}
+		}
+		status := repoState(*result.Status)
+		status.Session = job.Message.Session
+		response["repo"] = status
+	}
+	b.emit("feather:git", response)
+}
+
+func (b *bridge) stopGit() {
+	if b.gitCancel != nil {
+		b.gitCancel()
+		if b.gitDone != nil {
+			select {
+			case <-b.gitDone:
+			case <-time.After(6 * time.Second):
+			}
+		}
+	}
+}

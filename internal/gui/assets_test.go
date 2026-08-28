@@ -21,7 +21,7 @@ func TestFrontendIsFullyEmbedded(t *testing.T) {
 	// A missing asset only shows up as a blank window at run time, which is a
 	// slow way to find out.
 	for _, name := range []string{
-		"index.html", "app.js", "style.css",
+		"index.html", "app.js", "git.js", "style.css",
 		"vendor/xterm.js", "vendor/xterm.css",
 	} {
 		if read(t, name) == "" {
@@ -146,7 +146,7 @@ func TestThePanelLeadsWithWhateverWantsAPerson(t *testing.T) {
 	// cannot: which of them has stopped and is waiting on you. Everything it
 	// used to open with — a tile count, an uptime, a wall of launchers — was
 	// either visible by looking at the window or one keypress away.
-	for _, want := range []string{"headlineHTML(side)", "side.attention", "changesHTML(side)"} {
+	for _, want := range []string{"headlineHTML(side)", "side.attention", "gitPanel.update(tileView.changes, side)"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("the tiles view no longer starts from %q", want)
 		}

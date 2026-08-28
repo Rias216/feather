@@ -76,6 +76,22 @@ func TestShippedConfigParsesAndIsComplete(t *testing.T) {
 	}
 }
 
+func TestDefaultPaletteMatchesShippedConfig(t *testing.T) {
+	var raw rawConfig
+	if _, err := toml.Decode(DefaultTOML, &raw); err != nil {
+		t.Fatal(err)
+	}
+	defaults := Defaults()
+	shipped := Defaults()
+	shipped.apply(raw)
+	if !reflect.DeepEqual(defaults.Theme, shipped.Theme) {
+		t.Fatalf("default and shipped themes differ: %+v, %+v", defaults.Theme, shipped.Theme)
+	}
+	if Hex(defaults.Theme.Surface) != "#1b1c1e" || Hex(defaults.Theme.Accent) != "#b4d4c4" {
+		t.Fatalf("unexpected default palette: %+v", defaults.Theme)
+	}
+}
+
 func TestLoadMergesOverBuiltins(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")

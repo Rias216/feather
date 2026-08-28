@@ -5,9 +5,10 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(process.argv[2], "utf8")
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/wails\/runtime\.js";/m, "")
+  .replace(/^import\s+\{[^}]+\}\s+from\s+"\/git\.js";/m, "")
   .replace('hello().catch((err) => report("startup failed: " + (err?.stack || err)));', "");
 
-function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false } = {}) {
+function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false, realGit = false } = {}) {
   const counts = { html: 0, styles: 0, layout: 0, focus: 0, blur: 0, resize: 0, src: 0 };
   const events = new Map();
   const windowEvents = new Map();
@@ -22,6 +23,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     addEventListener(name, listener) { if (name === "change") motionListeners.push(listener); },
   };
   const sent = [];
+  const gitCalls = { contexts: [], updates: [], results: [], branches: 0, focused: 0, destroyed: 0 };
   const timers = new Map();
   const terminals = [];
   let clock = 1000;
@@ -41,6 +43,9 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       } });
       this.listeners = new Map();
       this.hidden = false;
+      this.disabled = false;
+      this.inert = false;
+      this.tabIndex = ["BUTTON", "INPUT", "TEXTAREA"].includes(this.tagName) ? 0 : -1;
       this.value = "";
       this.scrollTop = 0;
       this.htmlWrites = 0;
@@ -88,6 +93,8 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
           if (name === "id") child.id = value;
           if (name === "class") child.className = value;
           if (name === "hidden") child.hidden = true;
+          if (name === "disabled") child.disabled = true;
+          if (name === "tabindex") child.tabIndex = Number(value);
           if (name.startsWith("data-")) child.dataset[name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = value;
         }
         stack.at(-1).appendChild(child);
@@ -103,6 +110,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     setAttribute(name, value) { this.attributes[name] = String(value); }
     removeAttribute(name) { delete this.attributes[name]; }
     contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
+    get isConnected() { return document?.contains(this) || false; }
     get firstElementChild() { return this.children[0] || null; }
     get nextElementSibling() {
       if (!this.parentNode) return null;
@@ -134,6 +142,12 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     matches(selector) {
       return selector.split(",").some((value) => {
         value = value.trim();
+        const descendant = value.match(/^(.*)\s+([^\s]+)$/);
+        if (descendant) {
+          if (!this.matches(descendant[2])) return false;
+          for (let node = this.parentNode; node; node = node.parentNode) if (node.matches(descendant[1])) return true;
+          return false;
+        }
         if (value.startsWith("#")) return this.id === value.slice(1);
         if (value.startsWith(".")) return value.slice(1).split(".").every((name) => this._class.has(name));
         const attr = value.match(/^([a-z][\w-]*)?\[([\w-]+)\]$/);
@@ -159,6 +173,14 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       return null;
     }
     addEventListener(name, fn) { this.listeners.set(name, [...(this.listeners.get(name) || []), fn]); }
+    click() {
+      if (this.disabled) return;
+      const event = { target: this, preventDefault() {}, stopPropagation() { this.stopped = true; } };
+      for (let node = this; node; node = node.parentNode) {
+        for (const listener of node.listeners.get("click") || []) listener(event);
+        if (event.stopped) break;
+      }
+    }
     focus() { document.activeElement = this; }
     select() {}
     scrollIntoView() { counts.layout++; }
@@ -274,6 +296,22 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       removeEventListener(name, callback) { windowEvents.set(name, (windowEvents.get(name) || []).filter((handler) => handler !== callback)); },
     },
     System: { invoke: (json) => sent.push(JSON.parse(json)) },
+    createGitPanel: () => ({
+      setContext(side) { gitCalls.contexts.push(side); },
+      update(host, side) {
+        gitCalls.updates.push({ host, side });
+        if (!host.querySelector(".git-panel")) {
+          const panel = document.createElement("section");
+          panel.className = "git-panel";
+          panel.setAttribute("data-git-ui", "");
+          host.appendChild(panel);
+        }
+      },
+      handleResult(data) { gitCalls.results.push(data); },
+      openBranches() { gitCalls.branches++; },
+      focus() { gitCalls.focused++; },
+      destroy() { gitCalls.destroyed++; },
+    }),
     Events: { On: (name, callback) => events.set(name, callback) },
     Window: Object.fromEntries(["Minimise", "ToggleMaximise", "Close"].map((action) => [action, () => {
       windowActions.push(action);
@@ -293,9 +331,13 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     navigator: {},
     console,
   });
+  if (realGit) {
+    const gitSource = fs.readFileSync(path.join(__dirname, "..", "assets", "git.js"), "utf8").replace("export function createGitPanel", "function createGitPanel");
+    vm.runInContext(gitSource, context);
+  }
   vm.runInContext(source + `
 measuredFont = fontIdentity({ family: "monospace", size: 14 });
-globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, browserFrames,
+globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, browserFrames, gitPanel,
   hello, measureCell, loadTerminalFont, syncConfiguredFont, get state() { return state; } };`, context);
   const advance = (duration) => {
     const target = clock + duration;
@@ -309,7 +351,7 @@ globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, 
     throw new Error("timer loop");
   };
   return {
-    ...context.frontend, document, counts, sent, terminals, advance, windowActions, fontLoads, pendingFonts, reports, mediaQueries,
+    ...context.frontend, document, counts, sent, gitCalls, terminals, advance, windowActions, fontLoads, pendingFonts, reports, mediaQueries,
     setReducedMotion(matches) {
       motionQuery.matches = matches;
       for (const listener of motionListeners) listener({ matches });
@@ -541,14 +583,13 @@ test("sidebar content and actions survive chrome refreshes", () => {
   const first = list.firstElementChild;
   const shellWrites = sidebar.htmlWrites;
   assert.deepEqual(byID(app, "side-tabs").children.map((node) => node.dataset.tab), ["tiles", "browser", "activity", "keys"]);
-  assert.match(byID(app, "side-head").textContent, /main/);
+  assert.match(byID(app, "app-context").textContent, /main/);
   assert.equal(byID(app, "side-head").querySelector("[data-directory]").dataset.directory, "workspace");
-  assert.equal(view.querySelectorAll(".change").length, 6);
+  assert.equal(app.gitCalls.updates.at(-1).side.repo, snapshot.sidebar.repo);
+  assert.equal(app.gitCalls.updates.at(-1).host, view.querySelector(".side-changes"));
   assert.deepEqual(view.querySelectorAll(".opener").map((node) => node.dataset.opener), ["claude", "browser", "cockpit"]);
   app.dispatch(sidebar, "mousedown", { target: view.querySelector("[data-goto]"), preventDefault() {} });
   assert.deepEqual(app.sent.at(-1), { t: "focus", id: 2 });
-  app.dispatch(sidebar, "mousedown", { target: view.querySelector("[data-changes]"), preventDefault() {} });
-  assert.equal(view.querySelectorAll(".change").length, 8);
   assert.equal(list.firstElementChild, first);
   for (const target of view.querySelectorAll(".opener")) {
     app.dispatch(sidebar, "click", { target });
@@ -570,7 +611,7 @@ test("sidebar content and actions survive chrome refreshes", () => {
   app.apply(snapshot);
   assert.equal(sidebar.htmlWrites, shellWrites);
   assert.equal(byID(app, "browser-host"), browser);
-  assert.equal(view.querySelectorAll(".change").length, 8);
+  assert.equal(app.gitCalls.updates.at(-1).side.repo, snapshot.sidebar.repo);
   assert.ok(list.children[1].querySelector(".tile-detail"));
 });
 
@@ -582,6 +623,368 @@ test("window controls invoke the native window actions", () => {
   for (const button of buttons) app.dispatch(appbar, "click", { target: button.firstElementChild });
   assert.deepEqual(app.windowActions, ["Minimise", "ToggleMaximise", "Close"]);
   assert.equal(app.sent.length, 0);
+});
+
+test("Git context follows sessions even while the panel is hidden", () => {
+  const app = runtime();
+  const snapshot = state();
+  snapshot.sidebar.repo = { git: true, root: "C:/fixture", session: "session-a", branch: "main" };
+  app.apply(snapshot);
+  const updates = app.gitCalls.updates.length;
+  snapshot.sidebar.open = false;
+  snapshot.sidebar.repo = { git: true, root: "C:/other", session: "session-b", branch: "review" };
+  app.apply(snapshot);
+  assert.equal(app.gitCalls.contexts.at(-1), snapshot.sidebar);
+  assert.equal(app.gitCalls.updates.length, updates);
+  const result = { requestId: "git-1", session: "session-b", root: "C:/other", ok: true };
+  app.emit("feather:git", result);
+  assert.equal(app.gitCalls.results.at(-1), result);
+  const branch = byID(app, "app-context").querySelector("[data-app-git]");
+  assert.match(branch.textContent, /review/);
+  app.dispatch(byID(app, "appbar"), "click", { target: branch });
+  assert.equal(app.gitCalls.branches, 1);
+});
+
+test("Git controls keep keyboard, pointer and paste events out of terminals", () => {
+  const app = runtime();
+  app.apply(state());
+  const panel = byID(app, "sidebar").querySelector(".git-panel");
+  const button = app.document.createElement("button");
+  button.setAttribute("data-cmd", "palette");
+  panel.appendChild(button);
+  button.focus();
+  app.dispatch(app.document, "keydown", { target: button, key: "Enter", preventDefault() { throw new Error("intercepted Git key"); } });
+  app.dispatch(byID(app, "sidebar"), "mousedown", { target: button, preventDefault() { throw new Error("intercepted Git click"); } });
+  app.dispatch(app.document, "paste", { clipboardData: { getData: () => "private draft" }, preventDefault() { throw new Error("intercepted Git paste"); } });
+  assert.equal(app.sent.length, 0);
+  app.dispatchWindow("beforeunload");
+  assert.equal(app.gitCalls.destroyed, 1);
+  assert.deepEqual(app.sent.at(-1), { t: "quit" });
+});
+
+function gitState(overrides = {}) {
+  const snapshot = state();
+  snapshot.sidebar.repo = {
+    git: true, root: "/work", session: "session-a", branch: "main", upstream: "origin/main", head: "1234567890abcdef1234567890abcdef12345678",
+    total: 2, staged: 1, changed: 2, untracked: 0, conflicts: 0,
+    files: [
+      { path: "src/partial.js", name: "partial.js", dir: "src", code: "M", indexCode: "M", worktreeCode: "M", staged: true, unstaged: true, age: "2m" },
+      { path: "src/working.js", name: "working.js", dir: "src", code: "M", indexCode: ".", worktreeCode: "M", staged: false, unstaged: true, age: "1m" },
+    ],
+    ...overrides,
+  };
+  return snapshot;
+}
+
+const gitRequests = (app) => app.sent.filter((message) => message.t === "git");
+const gitAction = (app, action) => app.document.querySelector(".git-panel").querySelectorAll("[data-git-action]").find((element) => element.dataset.gitAction === action);
+const gitResult = (app, request, data = {}) => app.emit("feather:git", { requestId: request.requestId, action: request.action, root: request.root, session: request.session, ok: true, ...data });
+const gitInput = (app, element, value) => {
+  element.value = value;
+  app.dispatch(element, "input", { target: element });
+};
+const submitGitForm = (app, selector) => app.dispatch(app.document.querySelector(selector), "submit", { preventDefault() {} });
+
+test("Git keeps partial changes in both groups and preserves live inputs", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState();
+  app.apply(snapshot);
+  const input = app.document.querySelector(".git-commit-input");
+  const staged = app.document.querySelector(".git-staged .git-file");
+  const working = app.document.querySelector(".git-working .git-file");
+  assert.equal(staged.dataset.path, working.dataset.path);
+  assert.match(working.querySelector(".git-file-open").title, /partially staged/);
+  assert.equal(working.querySelector(".git-file-age").textContent, "2m");
+  gitInput(app, input, "Keep this draft");
+  input.focus();
+  input.selectionStart = 5;
+  input.selectionEnd = 9;
+  app.resetCounts();
+  for (let i = 0; i < 20; i++) app.apply(structuredClone(snapshot));
+  assert.equal(app.document.querySelector(".git-commit-input"), input);
+  assert.equal(app.document.activeElement, input);
+  assert.equal(input.value, "Keep this draft");
+  assert.equal(input.selectionStart, 5);
+  assert.equal(input.selectionEnd, 9);
+  assert.equal(app.document.querySelector(".git-staged .git-file"), staged);
+  assert.equal(app.counts.html, 0);
+});
+
+test("Git stages individual and all paths without mixing partial versions", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  gitAction(app, "stage").click();
+  let request = gitRequests(app).at(-1);
+  assert.equal(request.path, "src/partial.js");
+  assert.equal(request.action, "stage");
+  assert.equal(request.root, "/work");
+  assert.equal(request.session, "session-a");
+  assert.equal(request.expectedBranch, "main");
+  assert.equal(request.expectedUpstream, "origin/main");
+  assert.equal(request.expectedHead, "1234567890abcdef1234567890abcdef12345678");
+  assert.equal(gitAction(app, "unstage").disabled, true);
+  gitResult(app, request);
+  gitAction(app, "unstage").click();
+  request = gitRequests(app).at(-1);
+  assert.equal(request.action, "unstage");
+  assert.equal(request.path, "src/partial.js");
+  gitResult(app, request);
+  for (const action of ["stage-all", "unstage-all"]) {
+    gitAction(app, action).click();
+    request = gitRequests(app).at(-1);
+    assert.equal(request.action, action.split("-")[0]);
+    assert.equal("path" in request, false);
+    gitResult(app, request);
+  }
+});
+
+test("Git diff escapes content and preserves selection surfaces during state refreshes", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState();
+  app.apply(snapshot);
+  const trigger = app.document.querySelector(".git-working .git-file-open");
+  trigger.focus();
+  trigger.click();
+  const request = gitRequests(app).at(-1);
+  assert.equal(request.action, "diff");
+  assert.equal(request.staged, false);
+  const diff = "diff --git a/src/partial.js b/src/partial.js\n--- a/src/partial.js\n+++ b/src/partial.js\n@@ -1,2 +1,2 @@\n-old\n+<script>alert(1)</script>\n+++ marker\n";
+  gitResult(app, request, { diff, truncated: true });
+  const content = app.document.querySelector(".git-diff-content");
+  assert.match(content.innerHTML, /&lt;script&gt;/);
+  assert.equal(content.querySelector("script"), null);
+  assert.equal(content.querySelectorAll(".is-add").length, 2);
+  assert.match(app.document.querySelector(".git-diff-note").textContent, /truncated/);
+  const firstLine = content.firstElementChild;
+  content.scrollTop = 160;
+  const writes = content.htmlWrites;
+  for (let i = 0; i < 10; i++) app.apply(structuredClone(snapshot));
+  assert.equal(content.firstElementChild, firstLine);
+  assert.equal(content.htmlWrites, writes);
+  assert.equal(content.scrollTop, 160);
+  assert.equal(byID(app, "sidebar").inert, true);
+  app.document.querySelector(".git-dialog-close").click();
+  assert.equal(byID(app, "sidebar").inert, false);
+  assert.equal(app.document.activeElement, trigger);
+});
+
+test("Git diff tabs ignore late responses and stage the selected file", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  app.document.querySelector(".git-working .git-file-open").click();
+  const working = gitRequests(app).at(-1);
+  const stagedTab = app.document.querySelectorAll("[data-diff-staged]").find((tab) => tab.dataset.diffStaged === "true");
+  stagedTab.click();
+  const staged = gitRequests(app).at(-1);
+  gitResult(app, staged, { diff: "@@ -1 +1 @@\n-old\n+staged version" });
+  gitResult(app, working, { diff: "wrong old result" });
+  assert.match(app.document.querySelector(".git-diff-content").innerHTML, /staged version/);
+  assert.doesNotMatch(app.document.querySelector(".git-diff-content").innerHTML, /wrong old result/);
+  app.document.querySelector(".git-diff-action").click();
+  const request = gitRequests(app).at(-1);
+  assert.equal(request.action, "unstage");
+  assert.equal(request.path, "src/partial.js");
+});
+
+test("Git commit waits for explicit submit and retains drafts on errors", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  const input = app.document.querySelector(".git-commit-input");
+  assert.equal(app.document.querySelector(".git-commit-submit").disabled, true);
+  gitInput(app, input, "Describe staged work");
+  assert.equal(gitRequests(app).length, 0);
+  submitGitForm(app, ".git-commit-form");
+  const request = gitRequests(app).at(-1);
+  assert.equal(request.action, "commit");
+  assert.equal(request.text, "Describe staged work");
+  assert.equal(app.document.querySelector(".git-commit-submit").disabled, true);
+  gitResult(app, request, { ok: false, error: "A commit hook rejected the message" });
+  assert.equal(input.value, "Describe staged work");
+  assert.match(app.document.querySelector(".git-feedback").textContent, /hook rejected/);
+  assert.equal(app.document.querySelector(".git-commit-submit").disabled, false);
+});
+
+test("Git commit completion clears only the submitted draft", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  const input = app.document.querySelector(".git-commit-input");
+  gitInput(app, input, "First commit");
+  submitGitForm(app, ".git-commit-form");
+  const first = gitRequests(app).at(-1);
+  gitInput(app, input, "Next commit draft");
+  gitResult(app, first);
+  assert.equal(input.value, "Next commit draft");
+  submitGitForm(app, ".git-commit-form");
+  gitResult(app, gitRequests(app).at(-1));
+  assert.equal(input.value, "");
+});
+
+test("Git branch picker preserves current state and confirms create or switch", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState();
+  app.apply(snapshot);
+  gitAction(app, "branches").focus();
+  gitAction(app, "branches").click();
+  assert.equal(app.document.querySelector(".git-create-branch").disabled, true);
+  gitResult(app, gitRequests(app).at(-1), { branches: [{ name: "main", current: true }, { name: "origin/topic", remote: true }] });
+  app.apply(structuredClone(snapshot));
+  assert.equal(app.document.querySelector(".git-branch-item.is-current").disabled, true);
+  const input = app.document.querySelector(".git-branch-input");
+  gitInput(app, input, "codex/new-branch");
+  submitGitForm(app, ".git-branch-form");
+  assert.equal(gitRequests(app).length, 1);
+  assert.equal(app.document.activeElement, app.document.querySelector(".git-confirm-cancel"));
+  assert.match(app.document.querySelector(".git-confirm").textContent, /Local changes are present/);
+  app.document.querySelector(".git-confirm-submit").click();
+  const request = gitRequests(app).at(-1);
+  assert.equal(request.action, "checkout");
+  assert.equal(request.text, "codex/new-branch");
+  assert.equal(request.create, true);
+  gitResult(app, request);
+  assert.equal(app.document.querySelector(".git-dialog"), null);
+  assert.equal(app.document.activeElement, gitAction(app, "branches"));
+});
+
+test("Git remote writes require confirmation and reject stale branch context", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState({ files: [], total: 0, staged: 0, changed: 0 });
+  app.apply(snapshot);
+  gitAction(app, "push").click();
+  assert.equal(gitRequests(app).length, 0);
+  assert.match(app.document.querySelector(".git-confirm").textContent, /origin\/main/);
+  const changed = structuredClone(snapshot);
+  changed.sidebar.repo.branch = "different";
+  app.apply(changed);
+  assert.equal(app.document.querySelector(".git-confirm-submit").disabled, true);
+  app.document.querySelector(".git-confirm-submit").click();
+  assert.equal(gitRequests(app).length, 0);
+  app.document.querySelector(".git-confirm-cancel").click();
+  gitAction(app, "push").click();
+  app.document.querySelector(".git-confirm-submit").click();
+  assert.equal(gitRequests(app).at(-1).action, "push");
+  gitResult(app, gitRequests(app).at(-1));
+  gitAction(app, "pull").click();
+  assert.match(app.document.querySelector(".git-confirm").textContent, /fast-forward/);
+  app.document.querySelector(".git-confirm-cancel").click();
+  assert.equal(gitRequests(app).length, 1);
+});
+
+test("Git disables unsupported remote actions and accepts refresh after status errors", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  assert.equal(gitAction(app, "pull").disabled, true);
+  app.apply(gitState({ upstream: "", files: [], total: 0, staged: 0, changed: 0 }));
+  assert.equal(gitAction(app, "push").disabled, true);
+  assert.equal(gitAction(app, "pull").disabled, true);
+  assert.equal(gitAction(app, "fetch").disabled, false);
+  app.apply(gitState({ err: "Temporary status failure" }));
+  assert.equal(gitAction(app, "refresh").disabled, false);
+  gitAction(app, "refresh").click();
+  assert.equal(gitRequests(app).at(-1).action, "refresh");
+});
+
+test("Git confirmation rejects new commits on the same branch", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  gitAction(app, "push").click();
+  app.apply(gitState({ head: "abcdef1234567890abcdef1234567890abcdef12" }));
+  assert.equal(app.document.querySelector(".git-confirm-submit").disabled, true);
+  app.document.querySelector(".git-confirm-submit").click();
+  assert.equal(gitRequests(app).length, 0);
+  assert.match(app.document.querySelector(".git-dialog .git-feedback").textContent, /new commits/);
+});
+
+test("Git counts remain correct when the visible file list is truncated", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState({ files: [], total: 80, staged: 60, changed: 20 }));
+  const input = app.document.querySelector(".git-commit-input");
+  gitInput(app, input, "Commit all staged files");
+  assert.equal(app.document.querySelector(".git-commit-submit").disabled, false);
+  assert.match(app.document.querySelector(".git-commit-submit").textContent, /60 staged/);
+  assert.match(app.document.querySelector(".git-limit").textContent, /0 of 80/);
+  assert.equal(gitAction(app, "stage-all").disabled, false);
+  assert.equal(gitAction(app, "pull").disabled, true);
+});
+
+test("Git sessions isolate drafts, pending results and open dialogs", () => {
+  const app = runtime({ realGit: true });
+  const first = gitState();
+  app.apply(first);
+  const input = app.document.querySelector(".git-commit-input");
+  gitInput(app, input, "Session A draft");
+  gitAction(app, "refresh").click();
+  const old = gitRequests(app).at(-1);
+  app.apply(gitState({ session: "session-b" }));
+  assert.equal(input.value, "");
+  gitInput(app, input, "Session B draft");
+  gitResult(app, old, { repo: { ...first.sidebar.repo, branch: "stale-result" } });
+  assert.equal(app.document.querySelector(".git-branch span").textContent, "main");
+  assert.equal(input.value, "Session B draft");
+  gitAction(app, "branches").click();
+  assert.ok(app.document.querySelector(".git-dialog"));
+  app.apply(structuredClone(first));
+  assert.equal(app.document.querySelector(".git-dialog"), null);
+  assert.equal(input.value, "Session A draft");
+  assert.equal(byID(app, "sidebar").inert, false);
+});
+
+test("Git mismatched responses stay pending and delayed operations cannot be repeated", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  gitAction(app, "fetch").click();
+  const request = gitRequests(app).at(-1);
+  gitResult(app, request, { session: "wrong-session" });
+  assert.equal(gitAction(app, "fetch").disabled, true);
+  app.advance(120001);
+  assert.match(app.document.querySelector(".git-feedback").textContent, /has not responded/);
+  gitAction(app, "fetch").click();
+  assert.equal(gitRequests(app).length, 1);
+  gitResult(app, request);
+  assert.equal(gitAction(app, "fetch").disabled, false);
+});
+
+test("Git dialogs trap focus and dismiss pending reads without leaking errors", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  const trigger = app.document.querySelector(".git-working .git-file-open");
+  trigger.focus();
+  trigger.click();
+  const request = gitRequests(app).at(-1);
+  const backdrop = app.document.querySelector(".git-dialog-backdrop");
+  const close = app.document.querySelector(".git-dialog-close");
+  close.focus();
+  let prevented = false;
+  app.dispatch(backdrop, "keydown", { key: "Tab", shiftKey: true, preventDefault() { prevented = true; }, stopPropagation() {} });
+  assert.equal(prevented, true);
+  assert.equal(app.document.activeElement, app.document.querySelector(".git-diff-content"));
+  app.dispatch(backdrop, "keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.document.querySelector(".git-dialog"), null);
+  assert.equal(app.document.activeElement, trigger);
+  gitResult(app, request, { ok: false, error: "Old dialog error" });
+  assert.doesNotMatch(app.document.querySelector(".git-feedback").textContent, /Old dialog error/);
+});
+
+test("Git external branch changes invalidate open diffs and refresh branch selection", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  app.document.querySelector(".git-working .git-file-open").click();
+  app.apply(gitState({ branch: "topic" }));
+  assert.equal(app.document.querySelector(".git-dialog"), null);
+  assert.match(app.document.querySelector(".git-feedback").textContent, /branch changed/);
+  gitAction(app, "branches").click();
+  gitResult(app, gitRequests(app).at(-1), { branches: [{ name: "main", current: false }, { name: "topic", current: true }] });
+  app.apply(gitState({ branch: "main" }));
+  assert.equal(app.document.querySelector(".git-branch-item.is-current").dataset.branch, "main");
+});
+
+test("workspace breadcrumb opens the native directory chooser", () => {
+  const app = runtime();
+  const snapshot = state();
+  app.apply(snapshot);
+  const pathButton = byID(app, "app-context").querySelector("[data-directory]");
+  app.dispatch(byID(app, "appbar"), "click", { target: pathButton });
+  assert.equal(byID(app, "directory-dialog").open, true);
+  assert.equal(byID(app, "directory-dialog").querySelector("input").value, snapshot.sidebar.space.path);
 });
 
 test("reduced motion disables initial and live terminal cursor blinking", () => {

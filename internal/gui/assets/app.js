@@ -13,6 +13,7 @@
 // The decision is still Go's every time.
 
 import { System, Events, Window } from "/wails/runtime.js";
+import { createGitPanel } from "/git.js";
 
 // Read lazily: the terminal library is a classic script, and reaching for it at
 // module-evaluation time would tie startup to script ordering.
@@ -25,6 +26,7 @@ const dropLayer = document.getElementById("drops");
 const rail = document.getElementById("rail");
 const sidebar = document.getElementById("sidebar");
 const appbar = document.getElementById("appbar");
+const appContext = document.getElementById("app-context");
 const tileMenu = document.getElementById("tile-menu");
 
 // The panel is built once and then updated a region at a time. Rebuilding it
@@ -90,12 +92,23 @@ let measuredFont = "";
 let fontMeasureVersion = 0;
 
 const send = (msg) => System.invoke(JSON.stringify(msg));
+const gitPanel = createGitPanel({ send, icon: chromeIcon });
 
 // A webview that fails early fails silently, so anything that goes wrong goes
 // back to Go over a channel that does not depend on the runtime bridge working.
 const report = (what) => window.__featherLog?.(what);
 
 appbar.addEventListener("click", (event) => {
+  const git = event.target.closest("[data-app-git]");
+  if (git) {
+    gitPanel.openBranches();
+    return;
+  }
+  const command = event.target.closest("[data-cmd]");
+  if (command) {
+    send({ t: "cmd", do: command.dataset.cmd });
+    return;
+  }
   const control = event.target.closest("[data-window]");
   if (!control) return;
   const actions = { minimise: "Minimise", maximise: "ToggleMaximise", close: "Close" };
@@ -228,6 +241,7 @@ window.addEventListener("resize", () => {
 const payload = (event) => (Array.isArray(event?.data) ? event.data[0] : event?.data);
 
 Events.On("feather:state", (event) => apply(payload(event)));
+Events.On("feather:git", (event) => gitPanel.handleResult(payload(event)));
 Events.On("feather:data", (event) => {
   const chunk = payload(event);
   if (chunk) write(chunk.id, chunk.b64,chunk.generation);
@@ -290,6 +304,7 @@ function apply(s) {
   syncPanes(s);
   drawDividers(s);
   drawRail(s);
+  drawAppContext(s);
   drawSidebar(s);
   if (menuPaneID !== null && (s.palette || s.prompt || s.welcome || s.help?.length || !(s.panes || []).some((p) => p.id === menuPaneID))) closeTileMenu();
 
@@ -661,6 +676,9 @@ function chromeIcon(name) {
     collapse: '<path d="m5 4 4 4-4 4m5-8 4 4-4 4"/>',
     branch: '<circle cx="4" cy="3" r="1.5"/><circle cx="4" cy="13" r="1.5"/><circle cx="12" cy="3" r="1.5"/><path d="M4 4.5v7m0-4c6 0 8-1 8-3"/>',
     prompt: '<path d="m3 4 4 4-4 4m6 0h4"/>',
+    folder: '<path d="M2 5V3.5h4l1.5 2H14v7H2Z"/>',
+    panel: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M10 2.5v11"/>',
+    chevron: '<path d="m5 6 3 3 3-3"/>',
   };
   return `<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.more}</svg>`;
 }
@@ -980,9 +998,13 @@ function drawRail(s) {
         .join("");
       return (
         `<button class="rail-row${item.active ? " on" : ""}" data-session="${i}" ` +
-        `style="--i:${i}" title="${esc(item.dir)}">` +
+        `style="--i:${i}" title="${esc(item.dir)}" aria-current="${item.active ? "page" : "false"}">` +
+        `<span class="rail-symbol${item.waiting ? " waiting" : item.busy ? " busy" : ""}">${chromeIcon("folder")}</span>` +
+        `<span class="rail-copy">` +
         `<span class="rail-name">${esc(item.name)}` +
         (item.bell ? `<i class="rail-bell" title="rang the bell">▲</i>` : "") +
+        `</span>` +
+        (item.branch ? `<span class="rail-context">${chromeIcon("branch")}${esc(item.branch)}</span>` : "") +
         `</span>` +
         `<span class="rail-meta">` +
         `<span class="rail-bars">${bars}</span>` +
@@ -1089,8 +1111,23 @@ rail.addEventListener("dblclick", (e) => {
 let swapTimer = 0;
 let tileView = null;
 
+// Workspace context
+function drawAppContext(s) {
+  if (!appContext) return;
+  const space = s.sidebar?.space || {};
+  const tree = s.sidebar?.repo;
+  const branch = tree?.branch || space.branch;
+  paint(appContext,
+    `<span class="app-project">${chromeIcon("folder")}<span>${esc(space.name || "Workspace")}</span></span>` +
+    (branch ? `<span class="app-divider" aria-hidden="true">/</span>` +
+      `<button class="app-branch" data-app-git aria-label="Switch Git branch" title="Switch or create a branch">` +
+      `${chromeIcon("branch")}<span>${esc(branch)}</span>${chromeIcon("chevron")}</button>` : "") +
+    `<button class="app-path" data-directory="workspace" title="Change working directory">${esc(space.path || "")}</button>`);
+}
+
 function drawSidebar(s) {
   const side = s.sidebar;
+  gitPanel.setContext(side);
   syncBrowserSidebar(s);
   if (!side?.open) return;
 
@@ -1099,13 +1136,12 @@ function drawSidebar(s) {
     sideHead,
     `<span class="side-title">` +
       `<b>${esc(space.name || "feather")}</b>` +
-      (space.branch ? `<i class="branch" title="checked out branch">${chromeIcon("branch")} ${esc(space.branch)}</i>` : "") +
       `<button class="side-path" data-directory="workspace" ` +
       `title="${esc(space.path)} · click to start new tiles somewhere else">` +
       `${esc(space.path)}</button>` +
       `</span>` +
       `<button class="side-icon" data-cmd="palette" aria-label="Command palette" title="command palette · ${esc(s.status.leader)} p">${chromeIcon("search")}</button>` +
-      `<button class="side-icon" data-cmd="sidebar" aria-label="Hide panel" title="hide the panel · ${esc(s.status.leader)} w">${chromeIcon("collapse")}</button>`,
+      `<button class="side-icon" data-cmd="sidebar" aria-label="Hide panel" title="hide the panel · ${esc(s.status.leader)} w">${chromeIcon("panel")}</button>`,
   );
 
   paint(
@@ -1182,7 +1218,7 @@ function drawTiles(side, s) {
   }
   paint(tileView.headline, headlineHTML(side));
   paint(tileView.label, `<span>Tiles</span><i>${side.items.length}</i>`);
-  paint(tileView.changes, changesHTML(side));
+  gitPanel.update(tileView.changes, side);
   paint(tileView.openers, openersHTML(side, s));
 
   const seen = new Set();
@@ -1237,74 +1273,6 @@ function headlineHTML(side) {
   );
 }
 
-// changesOpen is the page's own state: whether the file list is showing the
-// first handful or all of them.
-let changesOpen = false;
-const changesShort = 6;
-
-// What the agents have actually done. It is the only thing in the window that
-// is not in a terminal somewhere, and after watching one work for five minutes
-// it is the thing anybody wants.
-function changesHTML(side) {
-  const tree = side.repo;
-  if (!tree?.git) return "";
-  const head =
-    (tree.behind ? `<u class="behind" title="commits to pull">↓${tree.behind}</u>` : "") +
-    (tree.ahead ? `<u class="ahead" title="commits not pushed">↑${tree.ahead}</u>` : "") +
-    (tree.total ? `${tree.total} file${tree.total === 1 ? "" : "s"}` : "clean");
-
-  if (tree.err) {
-    return labelHTML("Changes", "") + `<p class="changes-note bad">${esc(tree.err)}</p>`;
-  }
-  if (!tree.files?.length) {
-    return (
-      labelHTML("Changes", head) +
-      `<p class="changes-note">Nothing has been touched since the last commit.</p>`
-    );
-  }
-
-  const shown = changesOpen ? tree.files : tree.files.slice(0, changesShort);
-  const rows = shown
-    .map(
-      (f, i) =>
-        `<li class="change ${codeClass(f.code)}${f.staged ? " staged" : ""}" ` +
-        `style="--i:${i}" title="${esc(f.path)}${f.staged ? " · staged" : ""}">` +
-        `<i>${esc(f.code)}</i><b>${esc(f.name)}</b>` +
-        `<span>${esc(f.dir)}</span>` +
-        `<em>${esc(f.age)}</em></li>`,
-    )
-    .join("");
-  const rest = tree.files.length - shown.length;
-  return (
-    labelHTML("Changes", head) +
-    `<ul class="change-list">${rows}</ul>` +
-    (rest > 0 || changesOpen
-      ? `<button class="ghost more" data-changes="toggle">` +
-        (changesOpen ? "show less" : `${rest} more…`) +
-        `</button>`
-      : "")
-  );
-}
-
-// The status letter git uses, turned into something to colour by.
-function codeClass(code) {
-  switch (code) {
-    case "A":
-      return "add";
-    case "D":
-      return "del";
-    case "R":
-    case "C":
-      return "mov";
-    case "?":
-      return "new";
-    case "U":
-      return "bad";
-    default:
-      return "mod";
-  }
-}
-
 // One strip of openers, because dragging one onto a tile's edge is the only way
 // to place a tile exactly where you want it with the mouse. Everything else
 // about launching — the keys, the ones that are missing, the presets — belongs
@@ -1350,7 +1318,7 @@ function tileRowHTML(item, i) {
 
   let body =
     `<div class="tile-row${item.focused ? " on" : ""}${item.exited ? " done" : ""}" ` +
-    `data-row="${item.id}" style="--row-accent:${item.accent};--i:${i}" role="button" tabindex="-1">` +
+    `data-row="${item.id}" style="--row-accent:${item.accent};--i:${i}" role="button" tabindex="0" aria-expanded="${open}">` +
     `<div class="row-top">` +
     `<b class="row-num">${item.n}</b>` +
     `<i class="row-icon">${esc(item.icon || "▪")}</i>` +
@@ -1441,17 +1409,11 @@ function keysHTML(side, leader) {
 }
 
 sidebar.addEventListener("mousedown", (e) => {
+  if (e.target.closest("[data-git-ui]")) return;
   const goto = e.target.closest("[data-goto]");
   if (goto) {
     e.preventDefault();
     send({ t: "focus", id: Number(goto.dataset.goto) });
-    return;
-  }
-  const more = e.target.closest("[data-changes]");
-  if (more) {
-    e.preventDefault();
-    changesOpen = !changesOpen;
-    if (state) drawSidebar(state);
     return;
   }
   const cmd = e.target.closest("[data-cmd]");
@@ -1769,12 +1731,25 @@ function typingInChrome() {
   // silently swallowed every key the moment a pane produced output.
   if (!at || at.classList?.contains("xterm-helper-textarea")) return false;
   if (at.closest?.("#browser-host") && !(state?.sidebar?.open && state.sidebar.tab === "browser")) return false;
-  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger");
+  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger,[data-git-ui],#app-context,[data-window],[data-row]");
 }
 
 document.addEventListener(
   "keydown",
   (e) => {
+    if (e.target?.closest?.("[data-git-ui]")) return;
+    const row = e.target?.closest?.("[data-row]");
+    if (row && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = Number(row.dataset.row);
+      send({ t: "focus", id });
+      if (expanded.has(id)) expanded.delete(id);
+      else expanded.add(id);
+      if (state) drawSidebar(state);
+      sideView.querySelector(`[data-row="${id}"]`)?.focus();
+      return;
+    }
     if (!tileMenu.hidden) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -1971,7 +1946,10 @@ function esc(text) {
   })[c]);
 }
 
-window.addEventListener("beforeunload", () => send({ t: "quit" }));
+window.addEventListener("beforeunload", () => {
+  gitPanel.destroy();
+  send({ t: "quit" });
+});
 
 hello().catch((err) => report("startup failed: " + (err?.stack || err)));
 
@@ -2320,9 +2298,8 @@ let directoryPane = 0;
 
 // Scoped to the panel. The dividers between tiles carry a direction of their
 // own, and a looser selector used to open this dialog every time one was let go.
-sidebar.addEventListener("click", (e) => {
-  const button = e.target.closest("[data-directory]");
-  if (!button) return;
+function chooseDirectory(button) {
+  if (!button || !state) return;
   const focused = state?.panes?.find((p) => p.focused);
   const paneID = Number(button.dataset.pane || 0) || focused?.id || 0;
   const pane = state?.panes?.find((p) => p.id === paneID);
@@ -2345,7 +2322,11 @@ sidebar.addEventListener("click", (e) => {
   directoryDialog.showModal();
   directoryInput.focus();
   directoryInput.select();
-});
+}
+
+for (const host of [sidebar, appbar]) {
+  host.addEventListener("click", (e) => chooseDirectory(e.target.closest("[data-directory]")));
+}
 
 directoryDialog.querySelector("#directory-cancel").onclick = () => directoryDialog.close();
 // A click on the backdrop lands on the dialog itself, never on the panel inside.
