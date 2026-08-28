@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>feather</title>
+<link rel="stylesheet" href="/vendor/xterm.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- The stage holds the tiles and everything drawn over them; the sidebar
+       sits beside it, in the columns Go reserved for it. -->
+  <div id="stage">
+    <div id="cards"></div>
+    <div id="dividers"></div>
+    <div id="drops"></div>
+  </div>
+  <aside id="rail" hidden></aside>
+  <aside id="sidebar" hidden></aside>
+  <div id="composer" hidden></div>
+  <div id="status"></div>
+  <div id="overlay" hidden></div>
+  <div id="probe" aria-hidden="true"></div>
+  <!-- Registered before anything else loads: a module that fails to resolve its
+       imports never runs, so a handler installed inside it would never see the
+       failure that stopped it. -->
+  <script>
+    window.__featherLog = function (what) {
+      try { fetch("/__log", { method: "POST", body: String(what) }); } catch (e) { /* nothing left */ }
+    };
+    window.addEventListener("error", function (e) {
+      var where = e.filename ? " at " + e.filename + ":" + e.lineno : "";
+      window.__featherLog((e.message || ("failed to load " + (e.target && e.target.src))) + where);
+    }, true);
+    window.addEventListener("unhandledrejection", function (e) {
+      window.__featherLog("unhandled rejection: " + e.reason);
+    });
+  </script>
+  <script src="/vendor/xterm.js"></script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

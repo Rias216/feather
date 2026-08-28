@@ -1,0 +1,788 @@
+package gui
+
+import (
+	"fmt"
+	"image"
+
+	"strings"
+	"time"
+
+	"github.com/Rias216/feather/internal/browse"
+	"github.com/Rias216/feather/internal/config"
+	"github.com/Rias216/feather/internal/core"
+	"github.com/Rias216/feather/internal/tiling"
+)
+
+// stateOut is the whole picture, sent once per frame. It is small — a few panes
+// of metadata — and sending all of it every time means the page never has to
+// reason about what changed.
+type stateOut struct {
+	Cols  int     `json:"cols"`
+	Rows  int     `json:"rows"`
+	CellW float64 `json:"cellW"`
+	CellH float64 `json:"cellH"`
+	Pad   int     `json:"pad"`
+
+	Theme themeOut  `json:"theme"`
+	Font  fontOut   `json:"font"`
+	Panes []paneOut `json:"panes"`
+	// Alive is every pane in the window, including the ones belonging to
+	// sessions that are not on screen. The page keeps a terminal per pane and
+	// has to know the difference between a pane that has gone and a pane that
+	// is merely somewhere else — one of those is worth throwing scrollback away
+	// for and the other very much is not.
+	Alive    []int        `json:"alive"`
+	Dividers []dividerOut `json:"dividers"`
+	Rail     railOut      `json:"rail"`
+	Sidebar  sidebarOut   `json:"sidebar"`
+	Status   statusOut    `json:"status"`
+	Prompt   *promptOut   `json:"prompt,omitempty"`
+	Palette  *paletteOut  `json:"palette,omitempty"`
+	Help     []helpOut    `json:"help,omitempty"`
+	Welcome  *welcomeOut  `json:"welcome,omitempty"`
+}
+
+// welcomeOut is the first-run introduction: what feather is for, what it can
+// see, and the few keys worth learning.
+type welcomeOut struct {
+	Agents []welcomeAgentOut `json:"agents"`
+	Keys   [][2]string       `json:"keys"`
+}
+
+type welcomeAgentOut struct {
+	Icon  string `json:"icon"`
+	Name  string `json:"name"`
+	Key   string `json:"key"`
+	Found bool   `json:"found"`
+}
+
+type fontOut struct {
+	Family string  `json:"family"`
+	Size   float64 `json:"size"`
+}
+
+// themeOut carries feather's chrome colours and the palette the terminals
+// render text with, both as CSS-ready hex.
+type themeOut struct {
+	Background string   `json:"background"`
+	Surface    string   `json:"surface"`
+	SurfaceHi  string   `json:"surfaceHi"`
+	Text       string   `json:"text"`
+	Dim        string   `json:"dim"`
+	Accent     string   `json:"accent"`
+	OK         string   `json:"ok"`
+	Warn       string   `json:"warn"`
+	Error      string   `json:"error"`
+	Terminal   termOut  `json:"terminal"`
+	ANSI       []string `json:"ansi"`
+}
+
+// termOut is the subset of an xterm.js theme feather sets; the sixteen ANSI
+// colours travel separately.
+type termOut struct {
+	Background string `json:"background"`
+	Foreground string `json:"foreground"`
+	Cursor     string `json:"cursor"`
+	Selection  string `json:"selectionBackground"`
+}
+
+// paneOut positions one card. Every measurement is in cells: the page turns
+// them into pixels, and nothing else needs to know about pixels at all.
+type paneOut struct {
+	Generation uint64 `json:"generation"`
+	Dir        string `json:"dir"`
+	ID         int    `json:"id"`
+	Number     int    `json:"n"`
+	// The card, frame included.
+	X int `json:"x"`
+	Y int `json:"y"`
+	W int `json:"w"`
+	H int `json:"h"`
+	// The terminal inside it.
+	IX int `json:"ix"`
+	IY int `json:"iy"`
+	IW int `json:"iw"`
+	IH int `json:"ih"`
+
+	Label     string `json:"label"`
+	Icon      string `json:"icon"`
+	Title     string `json:"title"`
+	Accent    string `json:"accent"`
+	Focused   bool   `json:"focused"`
+	Marked    bool   `json:"marked"`
+	Activity  bool   `json:"activity"`
+	Bell      bool   `json:"bell"`
+	Exited    bool   `json:"exited"`
+	ExitCode  int    `json:"exitCode"`
+	Scroll    int    `json:"scroll"`
+	WantMouse bool   `json:"wantMouse"`
+
+	// Kind is "term" or "browser". A browser tab is drawn by the page rather
+	// than by a terminal widget, and everything it needs is in Page.
+	Kind string `json:"kind"`
+}
+
+// dividerOut is one draggable boundary between two tiles, in cells. Go works
+// out where they are because Go owns the tree; the page only has to put a
+// handle there and report where it was dragged to.
+type dividerOut struct {
+	ID  int    `json:"id"`
+	Dir string `json:"dir"`
+	X   int    `json:"x"`
+	Y   int    `json:"y"`
+	W   int    `json:"w"`
+	H   int    `json:"h"`
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar
+// ---------------------------------------------------------------------------
+
+// sidebarOut is the whole right-hand panel. It is sent every frame like
+// everything else: it is a few hundred bytes, and a panel that computes what
+// changed is a panel that can be wrong about it.
+type sidebarOut struct {
+	BrowserTabs  []browse.Tab  `json:"browserTabs"`
+	BrowserOwner string        `json:"browserOwner"`
+	Guide        string        `json:"guide"`
+	GuidePath    string        `json:"guidePath"`
+	Open         bool          `json:"open"`
+	X            int           `json:"x"`
+	W            int           `json:"w"`
+	Tab          string        `json:"tab"`
+	Space        spaceOut      `json:"space"`
+	Items        []sideItemOut `json:"items"`
+	Events       []eventOut    `json:"events"`
+	Keys         []helpOut     `json:"keys"`
+	Openers      []openerOut   `json:"openers"`
+	Bookmarks    []linkOut     `json:"bookmarks"`
+}
+
+// railOut is the strip down the left: every session in the window, and which
+// one is on screen.
+type railOut struct {
+	Open   bool          `json:"open"`
+	X      int           `json:"x"`
+	W      int           `json:"w"`
+	Active int           `json:"active"`
+	Items  []railItemOut `json:"items"`
+}
+
+// railItemOut is one session as the rail describes it. It carries enough to be
+// read without switching to it: how many tiles, how many of them are working,
+// and whether any of them wants attention.
+type railItemOut struct {
+	Name   string `json:"name"`
+	Dir    string `json:"dir"`
+	Branch string `json:"branch"`
+	Tiles  int    `json:"tiles"`
+	Busy   int    `json:"busy"`
+	Marked int    `json:"marked"`
+	Exited int    `json:"exited"`
+	Bell   bool   `json:"bell"`
+	Accent string `json:"accent"`
+	Active bool   `json:"active"`
+	Uptime string `json:"uptime"`
+	// States is one entry per tile — working, idle or exited — so the rail can
+	// show the shape of a session rather than only its size.
+	States []string `json:"states"`
+}
+
+// spaceOut is what the session is about: the directory it was started in, the
+// branch checked out there, and how it is arranged.
+type spaceOut struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Branch string `json:"branch"`
+	Uptime string `json:"uptime"`
+	Tiles  int    `json:"tiles"`
+	Marked int    `json:"marked"`
+	Layout string `json:"layout"`
+	Busy   int    `json:"busy"`
+}
+
+// sideItemOut is one tile as the sidebar describes it, which is a good deal
+// more than the tile itself can show: what it spawned, how long it has been at
+// it, and the shape of its recent output.
+type sideItemOut struct {
+	ID       int    `json:"id"`
+	Number   int    `json:"n"`
+	Kind     string `json:"kind"`
+	Icon     string `json:"icon"`
+	Label    string `json:"label"`
+	Title    string `json:"title"`
+	Accent   string `json:"accent"`
+	Work     string `json:"work"`
+	Age      string `json:"age"`
+	Dir      string `json:"dir"`
+	URL      string `json:"url"`
+	Focused  bool   `json:"focused"`
+	Marked   bool   `json:"marked"`
+	Activity bool   `json:"activity"`
+	Bell     bool   `json:"bell"`
+	Exited   bool   `json:"exited"`
+	ExitCode int    `json:"exitCode"`
+	// Line is the last thing the pane put on screen. A sparkline says a tile is
+	// busy; this says what it is busy with.
+	Line     string     `json:"line"`
+	Children []childOut `json:"children,omitempty"`
+	Pulse    []float64  `json:"pulse,omitempty"`
+}
+
+// childOut is one process running under a pane: the sub-agents, the greps, the
+// language servers. Depth is how far below the pane's own program it sits.
+type childOut struct {
+	PID   int    `json:"pid"`
+	Name  string `json:"name"`
+	Depth int    `json:"depth"`
+}
+
+type eventOut struct {
+	At    string `json:"at"`
+	Pane  int    `json:"pane"`
+	Level string `json:"level"`
+	Text  string `json:"text"`
+}
+
+// openerOut is one thing the sidebar offers to open, either by a click or by
+// being dragged onto the edge of a tile.
+type openerOut struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Icon   string `json:"icon"`
+	Key    string `json:"key"`
+	Accent string `json:"accent"`
+	Ready  bool   `json:"ready"`
+}
+
+type linkOut struct {
+	URL   string `json:"url"`
+	Label string `json:"label"`
+}
+
+type chipOut struct {
+	Number   int    `json:"n"`
+	ID       int    `json:"id"`
+	Label    string `json:"label"`
+	Icon     string `json:"icon"`
+	Accent   string `json:"accent"`
+	Focused  bool   `json:"focused"`
+	Marked   bool   `json:"marked"`
+	Activity bool   `json:"activity"`
+	Bell     bool   `json:"bell"`
+	Exited   bool   `json:"exited"`
+}
+
+type statusOut struct {
+	Mode   string      `json:"mode"`
+	Leader string      `json:"leader"`
+	Chips  []chipOut   `json:"chips"`
+	Zoom   bool        `json:"zoom"`
+	Marked int         `json:"marked"`
+	Layout string      `json:"layout"`
+	Scroll int         `json:"scroll"`
+	Toast  *toastOut   `json:"toast,omitempty"`
+	Hints  [][2]string `json:"hints,omitempty"`
+}
+
+type toastOut struct {
+	Text  string `json:"text"`
+	Level string `json:"level"`
+}
+
+type promptOut struct {
+	// Head and Tail are the text either side of the caret, so the page can draw
+	// the caret without knowing anything about runes or byte offsets.
+	Head    string   `json:"head"`
+	Tail    string   `json:"tail"`
+	Targets []string `json:"targets"`
+}
+
+type paletteOut struct {
+	Query string    `json:"query"`
+	Items []itemOut `json:"items"`
+	Sel   int       `json:"sel"`
+}
+
+type itemOut struct {
+	Icon   string `json:"icon"`
+	Group  string `json:"group"`
+	Label  string `json:"label"`
+	Hint   string `json:"hint"`
+	Accent string `json:"accent"`
+	Ready  bool   `json:"ready"`
+}
+
+type helpOut struct {
+	Name string      `json:"name"`
+	Rows [][2]string `json:"rows"`
+}
+
+// state gathers everything the page needs to draw. It runs on the session
+// goroutine, so reading session state here is safe.
+func (b *bridge) state() stateOut {
+	s := b.session()
+	theme := s.Cfg.Theme
+
+	b.metricsMu.Lock()
+	cellW, cellH := b.cellW, b.cellH
+	b.metricsMu.Unlock()
+
+	out := stateOut{
+		Cols:  s.Area.Dx(),
+		Rows:  s.Area.Dy(),
+		CellW: cellW,
+		CellH: cellH,
+		Pad:   s.Cfg.GUI.Padding,
+		Font:  fontOut{Family: s.Cfg.GUI.FontFamily, Size: s.Cfg.GUI.FontSize},
+		Theme: themeOut{
+			Background: hex(shade(theme.Surface, 0.55)),
+			Surface:    hex(theme.Surface),
+			SurfaceHi:  hex(theme.SurfaceHi),
+			Text:       hex(theme.Text),
+			Dim:        hex(theme.Dim),
+			Accent:     hex(theme.Accent),
+			OK:         hex(theme.OK),
+			Warn:       hex(theme.Warn),
+			Error:      hex(theme.Error),
+			Terminal: termOut{
+				Background: hex(theme.Surface),
+				Foreground: hex(theme.Text),
+				Cursor:     hex(theme.Accent),
+				Selection:  hex(theme.SurfaceHi),
+			},
+			ANSI: ansiPalette(),
+		},
+		Status: statusOut{
+			Mode:   modeName(s.Mode),
+			Leader: s.Cfg.Leader,
+			Zoom:   s.Zoom,
+			Marked: len(s.Marked()),
+		},
+	}
+	if s.LayoutHint != nil {
+		out.Status.Layout = s.LayoutHint.String()
+	}
+	if s.Toast != nil {
+		out.Status.Toast = &toastOut{Text: s.Toast.Text, Level: levelName(s.Toast.Level)}
+	}
+	if s.Mode == core.ModeLeader {
+		out.Status.Hints = leaderHints()
+	}
+	if p := s.Focused(); p != nil {
+		out.Status.Scroll = p.Scroll()
+	}
+
+	for _, tile := range s.Geom {
+		p := s.Pane(tile.Pane)
+		if p == nil {
+			continue
+		}
+		inner := s.Inner(tile.Rect)
+		_, code, _ := p.Status()
+		out.Panes = append(out.Panes, paneOut{
+			Kind:       p.Spec.Kind.String(),
+			Generation: p.Generation, Dir: p.WorkDir(),
+			ID:        int(p.ID),
+			Number:    s.Number(p.ID),
+			X:         tile.Rect.Min.X,
+			Y:         tile.Rect.Min.Y,
+			W:         tile.Rect.Dx(),
+			H:         tile.Rect.Dy(),
+			IX:        inner.Min.X,
+			IY:        inner.Min.Y,
+			IW:        inner.Dx(),
+			IH:        inner.Dy(),
+			Label:     p.Spec.Label,
+			Icon:      p.Spec.Icon,
+			Title:     p.DisplayName(),
+			Accent:    hex(p.Accent),
+			Focused:   p.ID == s.Focus,
+			Marked:    p.Marked,
+			Activity:  p.Activity && p.ID != s.Focus,
+			Bell:      p.Bell,
+			Exited:    !p.Running(),
+			ExitCode:  code,
+			Scroll:    p.Scroll(),
+			WantMouse: p.WantsMouse(),
+		})
+	}
+
+	for i, id := range s.Order() {
+		p := s.Pane(id)
+		if p == nil {
+			continue
+		}
+		out.Status.Chips = append(out.Status.Chips, chipOut{
+			Number:   i + 1,
+			ID:       int(id),
+			Label:    p.Spec.Label,
+			Icon:     p.Spec.Icon,
+			Accent:   hex(p.Accent),
+			Focused:  id == s.Focus,
+			Marked:   p.Marked,
+			Activity: p.Activity && id != s.Focus,
+			Bell:     p.Bell,
+			Exited:   !p.Running(),
+		})
+	}
+
+	if s.Mode == core.ModePrompt && s.Editor != nil {
+		var targets []string
+		for _, id := range s.Targets() {
+			if p := s.Pane(id); p != nil {
+				targets = append(targets, p.Spec.Label)
+			}
+		}
+		if s.DirectoryMode != "" {
+			targets = []string{s.DirectoryMode + " directory"}
+			if s.DirectoryConfirm {
+				targets = []string{"Stop current process? y / n"}
+			}
+		}
+		out.Prompt = &promptOut{
+			Head:    s.Editor.Text[:s.Editor.Cursor],
+			Tail:    s.Editor.Text[s.Editor.Cursor:],
+			Targets: targets,
+		}
+	}
+
+	if s.Mode == core.ModePalette && s.Picker != nil {
+		palette := &paletteOut{Query: s.Picker.Query, Sel: s.Picker.Sel}
+		for _, hit := range s.Picker.Hits {
+			item := s.Picker.Items[hit]
+			accent := hex(theme.Accent)
+			if item.Accent != nil {
+				accent = hex(item.Accent)
+			}
+			palette.Items = append(palette.Items, itemOut{
+				Icon: item.Icon, Group: item.Group, Label: item.Label,
+				Hint: item.Hint, Accent: accent, Ready: item.Ready,
+			})
+		}
+		out.Palette = palette
+	}
+
+	if s.Mode == core.ModeWelcome {
+		welcome := &welcomeOut{Keys: s.WelcomeKeys()}
+		for _, a := range s.WelcomeAgents() {
+			welcome.Agents = append(welcome.Agents, welcomeAgentOut{
+				Icon: a.Icon, Name: a.Name, Key: a.Key, Found: a.Found,
+			})
+		}
+		out.Welcome = welcome
+	}
+
+	if s.Mode == core.ModeHelp {
+		out.Help = helpRows(s.Cfg.Leader)
+	}
+
+	for _, other := range b.sessions.All() {
+		for _, p := range other.Panes {
+			out.Alive = append(out.Alive, int(p.ID))
+		}
+	}
+
+	out.Dividers = dividers(s)
+	out.Rail = b.rail()
+	out.Sidebar = b.sidebar()
+	return out
+}
+
+// lastLine trims a pane's most recent output to something a narrow panel can
+// hold. Anything longer is a wrapped paragraph, and the head of it is the part
+// that says what is going on.
+func lastLine(p *core.Pane) string {
+	line := p.LastLine()
+	if len([]rune(line)) > 120 {
+		line = string([]rune(line)[:120]) + "…"
+	}
+	return line
+}
+
+// rail describes every session in the window.
+func (b *bridge) rail() railOut {
+	s := b.session()
+	rect := s.RailRect()
+	out := railOut{
+		Open:   !rect.Empty(),
+		X:      rect.Min.X,
+		W:      rect.Dx(),
+		Active: b.sessions.Index(),
+	}
+	for i, other := range b.sessions.All() {
+		space := other.Workspace()
+		item := railItemOut{
+			Name:   other.Name,
+			Dir:    space.Path,
+			Branch: space.Branch,
+			Tiles:  len(other.Panes),
+			Active: i == b.sessions.Index(),
+			Uptime: since(other.Uptime()),
+			Accent: hex(other.Cfg.Theme.Accent),
+		}
+		for _, p := range other.Panes {
+			state := "idle"
+			switch {
+			case !p.Running():
+				state = "exited"
+				item.Exited++
+			case other.Work(p.ID) == "working":
+				state = "working"
+				item.Busy++
+			}
+			item.States = append(item.States, state)
+			if p.Marked {
+				item.Marked++
+			}
+			if p.Bell {
+				item.Bell = true
+			}
+		}
+		out.Items = append(out.Items, item)
+	}
+	return out
+}
+
+func helpRows(leader string) []helpOut {
+	var out []helpOut
+	for _, section := range core.HelpSections(leader) {
+		out = append(out, helpOut{Name: section.Name, Rows: section.Rows})
+	}
+	return out
+}
+
+// page describes a sidebar browser. Src is the address the frame is pointed at,
+// which is the page fetched back through feather; nothing else in the app ever
+// needs to know that the two are different.
+
+// dividers finds every boundary between two tiles and describes the gap that
+// runs along it. Only the right and bottom edges are emitted, so a boundary
+// shared by two tiles produces one handle rather than two on top of each other.
+func dividers(s *core.Session) []dividerOut {
+	if s.Zoom || len(s.Geom) < 2 {
+		return nil
+	}
+	gap := max(s.Cfg.Gap, 1)
+	var out []dividerOut
+	for _, tile := range s.Geom {
+		if tile.Rect.Dx() == 0 || tile.Rect.Dy() == 0 {
+			continue
+		}
+		for _, edge := range []struct {
+			dir  tiling.Dir
+			name string
+		}{{tiling.Right, "right"}, {tiling.Down, "down"}} {
+			neighbour, ok := tiling.Neighbor(s.Geom, tile.Pane, edge.dir)
+			if !ok {
+				continue
+			}
+			r, found := rectOf(s.Geom, neighbour)
+			if !found {
+				continue
+			}
+			// Only a tile that actually touches this edge shares a boundary
+			// with it; anything further away belongs to somebody else's gap.
+			if edge.dir == tiling.Right {
+				if r.Min.X > tile.Rect.Max.X+gap {
+					continue
+				}
+				out = append(out, dividerOut{
+					ID: int(tile.Pane), Dir: "right",
+					X: tile.Rect.Max.X, Y: tile.Rect.Min.Y, W: gap, H: tile.Rect.Dy(),
+				})
+				continue
+			}
+			if r.Min.Y > tile.Rect.Max.Y+gap {
+				continue
+			}
+			out = append(out, dividerOut{
+				ID: int(tile.Pane), Dir: "down",
+				X: tile.Rect.Min.X, Y: tile.Rect.Max.Y, W: tile.Rect.Dx(), H: gap,
+			})
+		}
+	}
+	return out
+}
+
+func rectOf(tiles []tiling.Tile, id tiling.ID) (r image.Rectangle, ok bool) {
+	for _, t := range tiles {
+		if t.Pane == id {
+			return t.Rect, true
+		}
+	}
+	return image.Rectangle{}, false
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar
+// ---------------------------------------------------------------------------
+
+func (b *bridge) sidebar() sidebarOut {
+	s := b.session()
+	rect := s.SidebarRect()
+	out := sidebarOut{
+		Open: rect.Dx() > 0,
+		X:    rect.Min.X,
+		W:    rect.Dx(),
+		Tab:  s.SideTab.String(), BrowserTabs: s.Browser.Tabs(), BrowserOwner: s.BrowserOwner, Guide: browse.Guide, GuidePath: s.Browser.GuidePath,
+	}
+	if !out.Open {
+		return out
+	}
+
+	space := s.Workspace()
+	name := s.Name
+	if name == "" {
+		name = space.Name
+	}
+	out.Space = spaceOut{
+		// The panel is about this session, so it is named after it. The rail
+		// says the same thing, and they had better agree.
+		Name:   name,
+		Path:   space.Path,
+		Branch: space.Branch,
+		Uptime: since(s.Uptime()),
+		Tiles:  len(s.Panes),
+		Marked: len(s.Marked()),
+	}
+	if s.LayoutHint != nil {
+		out.Space.Layout = s.LayoutHint.String()
+	}
+
+	for i, id := range s.Order() {
+		p := s.Pane(id)
+		if p == nil {
+			continue
+		}
+		_, code, _ := p.Status()
+		work := s.Work(id)
+		if work == "working" {
+			out.Space.Busy++
+		}
+		item := sideItemOut{
+			ID:       int(id),
+			Number:   i + 1,
+			Kind:     p.Spec.Kind.String(),
+			Icon:     p.Spec.Icon,
+			Label:    p.Spec.Label,
+			Title:    p.DisplayName(),
+			Accent:   hex(p.Accent),
+			Work:     work,
+			Age:      since(p.Age()),
+			Dir:      p.WorkDir(),
+			Focused:  id == s.Focus,
+			Marked:   p.Marked,
+			Activity: p.Activity && id != s.Focus,
+			Bell:     p.Bell,
+			Exited:   !p.Running(),
+			ExitCode: code,
+			Pulse:    s.Pulse(id),
+			Line:     lastLine(p),
+		}
+		for _, child := range s.Children(id) {
+			item.Children = append(item.Children, childOut{PID: child.PID, Name: child.Name, Depth: child.Depth})
+		}
+		out.Items = append(out.Items, item)
+	}
+
+	// Newest first: the panel is short and the interesting line is the last
+	// thing that happened.
+	for i := len(s.Events) - 1; i >= 0 && len(out.Events) < 60; i-- {
+		e := s.Events[i]
+		out.Events = append(out.Events, eventOut{
+			At:    e.At.Format("15:04:05"),
+			Pane:  int(e.Pane),
+			Level: levelName(e.Level),
+			Text:  e.Text,
+		})
+	}
+
+	out.Keys = helpRows(s.Cfg.Leader)
+
+	for _, l := range s.Launchers() {
+		out.Openers = append(out.Openers, openerOut{
+			Kind: l.Kind, Name: l.Name, Icon: l.Icon, Key: l.Key,
+			Accent: l.Accent, Ready: l.Ready,
+		})
+	}
+	for _, url := range s.Bookmarks() {
+		out.Bookmarks = append(out.Bookmarks, linkOut{URL: url, Label: core.PrettyURL(url)})
+	}
+	return out
+}
+
+// since is a duration at the resolution anyone actually reads: seconds for the
+// first minute, then minutes, then hours.
+func since(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+}
+
+// shortPath keeps the last two components of a path, which is enough to tell
+// two working directories apart without wrapping a narrow panel.
+func shortPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	p = strings.ReplaceAll(p, "\\", "/")
+	parts := strings.Split(strings.TrimRight(p, "/"), "/")
+	if len(parts) <= 2 {
+		return strings.TrimPrefix(p, "file://")
+	}
+	return ".../" + parts[len(parts)-2] + "/" + parts[len(parts)-1]
+}
+
+// leaderHints is the which-key strip: after the leader, what the next key does.
+func leaderHints() [][2]string {
+	return [][2]string{
+		{`\ -`, "split"}, {"hjkl", "focus"}, {"z", "zoom"}, {"space", "layout"},
+		{"m", "mark"}, {"↵", "prompt"}, {"p", "palette"}, {"?", "help"},
+	}
+}
+
+func modeName(m core.Mode) string {
+	switch m {
+	case core.ModeLeader:
+		return "leader"
+	case core.ModeScroll:
+		return "scroll"
+	case core.ModePalette:
+		return "palette"
+	case core.ModePrompt:
+		return "prompt"
+	case core.ModeHelp:
+		return "help"
+	case core.ModeWelcome:
+		return "welcome"
+	default:
+		return "normal"
+	}
+}
+
+func levelName(l core.Level) string {
+	switch l {
+	case core.Warn:
+		return "warn"
+	case core.Error:
+		return "error"
+	default:
+		return "info"
+	}
+}
+
+// ansiPalette is the sixteen system colours, so terminals in the window agree
+// with terminals outside it about what "red" means.
+func ansiPalette() []string {
+	out := make([]string, 16)
+	for i := range out {
+		out[i] = hex(config.ANSI(i))
+	}
+	return out
+}

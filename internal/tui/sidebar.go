@@ -1,0 +1,266 @@
+package tui
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"strings"
+
+	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/Rias216/feather/internal/config"
+	"github.com/Rias216/feather/internal/core"
+)
+
+// The sidebar is the same panel window mode draws, in cells. It exists here for
+// the same reason everything else does: the two frontends read one session, and
+// a feature that only one of them can show is a feature that drifts.
+
+// blocks are the eight heights a sparkline can take in one cell.
+var blocks = []string{"▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"}
+
+func drawSidebar(scr uv.Screen, s *core.Session, rect image.Rectangle) {
+	if rect.Dx() < 16 || rect.Dy() < 4 {
+		return
+	}
+	theme := s.Cfg.Theme
+	fill(scr, rect, uv.Style{Bg: theme.Surface})
+
+	space := s.Workspace()
+	title := []span{sp(" "+truncate(scr, space.Name, max(rect.Dx()-14, 4))+" ", bold(fgbg(theme.Text, theme.Surface)))}
+	var branch []span
+	if space.Branch != "" {
+		branch = []span{sp(" ⎇ "+truncate(scr, space.Branch, 10)+" ", fgbg(theme.Dim, theme.Surface))}
+	}
+	drawBox(scr, rect, borderSets[config.BorderRounded], fgbg(theme.Dim, theme.Surface), title, branch)
+
+	inner := image.Rect(rect.Min.X+1, rect.Min.Y+1, rect.Max.X-1, rect.Max.Y-1)
+	if inner.Dx() <= 0 || inner.Dy() <= 0 {
+		return
+	}
+
+	cursor := inner.Min.Y
+	line := func(spans []span) {
+		if cursor < inner.Max.Y {
+			drawSpans(scr, inner.Min.X, cursor, spans, inner.Dx())
+			cursor++
+		}
+	}
+
+	// The tab strip names all three faces so that W is discoverable without
+	// opening the keymap for it.
+	var tabs []span
+	for _, tab := range []core.SideTab{core.SideTiles, core.SideBrowser, core.SideActivity, core.SideKeys} {
+		style := fgbg(theme.Dim, theme.Surface)
+		if tab == s.SideTab {
+			style = bold(fgbg(theme.Surface, theme.Accent))
+		}
+		tabs = append(tabs, sp(" "+tab.String()+" ", style), sp(" ", fgbg(theme.Dim, theme.Surface)))
+	}
+	line(tabs)
+	line(nil)
+
+	switch s.SideTab {
+	case core.SideBrowser:
+		for _, t := range s.Browser.Tabs() {
+			line([]span{sp(t.Label+" · "+t.Owner, fgbg(theme.Text, theme.Surface))})
+			line([]span{sp(truncate(scr, t.URL, inner.Dx()), fgbg(theme.Dim, theme.Surface))})
+			if t.Error != "" {
+				line([]span{sp(truncate(scr, t.Error, inner.Dx()), fgbg(theme.Error, theme.Surface))})
+			}
+		}
+		line(nil)
+		line([]span{sp("feather browser --help", fgbg(theme.Accent, theme.Surface))})
+		line([]span{sp("Run inside an agent terminal.", fgbg(theme.Dim, theme.Surface))})
+		line([]span{sp("Window mode shows the page.", fgbg(theme.Dim, theme.Surface))})
+	case core.SideActivity:
+		sidebarActivity(scr, s, inner, &cursor, line)
+	case core.SideKeys:
+		sidebarKeys(scr, s, inner, &cursor, line)
+	default:
+		sidebarTiles(scr, s, inner, &cursor, line)
+	}
+}
+
+func sidebarTiles(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor *int, line func([]span)) {
+	theme := s.Cfg.Theme
+	space := s.Workspace()
+
+	busy := 0
+	for _, id := range s.Order() {
+		if s.Work(id) == "working" {
+			busy++
+		}
+	}
+
+	line([]span{sp(truncate(scr, space.Path, inner.Dx()), fgbg(theme.Dim, theme.Surface))})
+	line([]span{
+		sp(fmt.Sprintf("%d tiles", len(s.Panes)), fgbg(theme.Text, theme.Surface)),
+		sp(fmt.Sprintf("  %d working", busy), fgbg(theme.OK, theme.Surface)),
+		sp(fmt.Sprintf("  ◉%d", len(s.Marked())), fgbg(theme.Accent, theme.Surface)),
+		sp("  "+s.Uptime().Round(1e9).String(), fgbg(theme.Dim, theme.Surface)),
+	})
+	line(nil)
+	line([]span{sp("TILES", bold(fgbg(theme.Accent, theme.Surface)))})
+
+	for i, id := range s.Order() {
+		if *cursor >= inner.Max.Y {
+			return
+		}
+		p := s.Pane(id)
+		if p == nil {
+			continue
+		}
+		work := s.Work(id)
+		nameStyle := fgbg(theme.Dim, theme.Surface)
+		bar := " "
+		if id == s.Focus {
+			nameStyle = bold(fgbg(theme.Text, theme.Surface))
+			bar = "▏"
+		}
+		mark := " "
+		if p.Marked {
+			mark = "◉"
+		}
+		head := []span{
+			sp(bar, fgbg(p.Accent, theme.Surface)),
+			sp(fmt.Sprintf("%s%d ", mark, i+1), fgbg(theme.Dim, theme.Surface)),
+			sp(p.Spec.Icon+" ", fgbg(p.Accent, theme.Surface)),
+		}
+		badge := " " + work
+		room := max(inner.Dx()-spansWidth(scr, head)-width(scr, badge)-1, 4)
+		head = append(head,
+			sp(truncate(scr, p.DisplayName(), room), nameStyle),
+			sp(badge, fgbg(workColour(theme, work), theme.Surface)))
+		line(head)
+
+		// One line under each tile for what it is doing: the sparkline, and
+		// whatever it has running underneath it.
+		detail := spark(s.Pulse(id), 10)
+		if kids := s.Children(id); len(kids) > 0 {
+			names := make([]string, 0, len(kids))
+			for _, kid := range kids {
+				names = append(names, kid.Name)
+			}
+			detail += " " + strings.Join(names, " ")
+		} else if dir := p.WorkDir(); dir != "" {
+			detail += " " + dir
+		}
+		line([]span{sp("   "+truncate(scr, detail, max(inner.Dx()-3, 0)), fgbg(theme.Dim, theme.Surface))})
+	}
+
+	if *cursor+2 >= inner.Max.Y {
+		return
+	}
+	line(nil)
+	line([]span{sp("OPEN", bold(fgbg(theme.Accent, theme.Surface)))})
+	var openers []span
+	used := 0
+	for _, l := range s.Launchers() {
+		if l.Kind != "agent" && l.Kind != "browser" {
+			continue
+		}
+		chip := " " + l.Icon + " " + l.Name
+		if used+width(scr, chip) > inner.Dx() {
+			break
+		}
+		used += width(scr, chip)
+		style := fgbg(theme.Text, theme.Surface)
+		if !l.Ready {
+			style = faint(fgbg(theme.Dim, theme.Surface))
+		}
+		openers = append(openers, sp(chip, style))
+	}
+	line(openers)
+}
+
+func sidebarActivity(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor *int, line func([]span)) {
+	theme := s.Cfg.Theme
+	if len(s.Events) == 0 {
+		line([]span{sp("nothing has happened yet", fgbg(theme.Dim, theme.Surface))})
+		return
+	}
+	for i := len(s.Events) - 1; i >= 0 && *cursor < inner.Max.Y; i-- {
+		e := s.Events[i]
+		colour := theme.Text
+		switch e.Level {
+		case core.Warn:
+			colour = theme.Warn
+		case core.Error:
+			colour = theme.Error
+		}
+		stamp := fmt.Sprintf("%d:%d:%d", e.At.Hour(), e.At.Minute(), e.At.Second()) + " "
+		line([]span{
+			sp(stamp, fgbg(theme.Dim, theme.Surface)),
+			sp(truncate(scr, e.Text, max(inner.Dx()-width(scr, stamp), 0)), fgbg(colour, theme.Surface)),
+		})
+	}
+}
+
+func sidebarKeys(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor *int, line func([]span)) {
+	theme := s.Cfg.Theme
+	for _, section := range core.HelpSections(s.Cfg.Leader) {
+		if *cursor >= inner.Max.Y {
+			return
+		}
+		line([]span{sp(strings.ToUpper(section.Name), bold(fgbg(theme.Accent, theme.Surface)))})
+		keyWidth := 0
+		for _, row := range section.Rows {
+			keyWidth = max(keyWidth, width(scr, row[0]))
+		}
+		keyWidth = min(keyWidth+1, max(inner.Dx()-6, 1))
+		for _, row := range section.Rows {
+			if *cursor >= inner.Max.Y {
+				return
+			}
+			keys := truncate(scr, row[0], keyWidth)
+			pad := strings.Repeat(" ", max(keyWidth-width(scr, keys), 0))
+			line([]span{
+				sp(" "+keys+pad, fgbg(theme.Text, theme.Surface)),
+				sp(truncate(scr, row[1], max(inner.Dx()-keyWidth-1, 0)), fgbg(theme.Dim, theme.Surface)),
+			})
+		}
+		line(nil)
+	}
+}
+
+func workColour(theme config.Theme, work string) color.Color {
+	switch work {
+	case "working":
+		return theme.OK
+	case "running", "loading":
+		return theme.Warn
+	case "exited":
+		return theme.Error
+	default:
+		return theme.Dim
+	}
+}
+
+// spark draws a pane's recent output rate as one row of block glyphs. The
+// samples run oldest to newest, so the busy end is always on the right.
+func spark(values []float64, cells int) string {
+	if len(values) == 0 || cells <= 0 {
+		return strings.Repeat("·", max(cells, 0))
+	}
+	var b strings.Builder
+	// Several samples per column where there are more than there is room for,
+	// keeping the peak rather than the average: a burst that lasted one tick is
+	// the interesting one.
+	per := max(len(values)/cells, 1)
+	for i := 0; i < cells; i++ {
+		start := len(values) - (cells-i)*per
+		peak := 0.0
+		for j := start; j < start+per; j++ {
+			if j >= 0 && j < len(values) && values[j] > peak {
+				peak = values[j]
+			}
+		}
+		if peak <= 0 {
+			b.WriteString("·")
+			continue
+		}
+		b.WriteString(blocks[min(int(peak*float64(len(blocks))), len(blocks)-1)])
+	}
+	return b.String()
+}

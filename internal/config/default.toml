@@ -1,5 +1,5 @@
 # feather — config
-# Location: this file. Regenerate a fresh copy any time with `feather init`.
+# Regenerate a fresh copy any time with `feather init`.
 # Every key here is optional; delete anything you do not care about.
 
 # The prefix key for every feather command. Press it twice to send it to the
@@ -33,6 +33,46 @@ warn       = "#fcd34d"
 error      = "#f87171"
 # Panes take the next accent in this list as they are created.
 accents = ["#7dd3fc", "#c4b5fd", "#86efac", "#fcd34d", "#f9a8d4", "#5eead4", "#fda4af", "#93c5fd"]
+
+
+# --- window mode ------------------------------------------------------------
+# Only read by `feather --gui`.
+
+[gui]
+font_family = '"Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace'
+font_size = 14
+# Size of the window at startup, in cells.
+cols = 138
+rows = 36
+# Pixels of breathing room around the whole grid.
+padding = 10
+
+
+# --- the sidebar ------------------------------------------------------------
+# The panel down the right: every tile, what it has running under it, and what
+# has happened. Toggle it with the leader then `w`; `W` cycles its three faces.
+# It only appears when there is still room for two comfortable tiles beside it,
+# so a narrow terminal is left alone whatever this says.
+
+[sidebar]
+open = true
+width = 38          # columns
+
+
+# --- the browser ------------------------------------------------------------
+# Sidebar browser
+
+[browser]
+# Home page
+home = ""
+# Launcher colour
+tint = "#a78bfa"
+# Palette bookmarks
+bookmarks = [
+  "http://localhost:3000",
+  "https://pkg.go.dev",
+  "https://developer.mozilla.org",
+]
 
 
 # --- agents -----------------------------------------------------------------
@@ -85,7 +125,7 @@ key = "s"
 # [[agent]]
 # name = "api"
 # cmd = ["claude", "--resume"]
-# cwd = "~/src/api"
+# dir = "~/src/api"
 # icon = "✳"
 # env = { CLAUDE_CODE_MAX_OUTPUT_TOKENS = "8192" }
 
@@ -108,3 +148,9 @@ panes = ["claude", "codex"]
 name = "cockpit"
 layout = "main-stack"
 panes = ["claude", "shell", "shell"]
+
+# An agent with the page it is working against beside it.
+[[preset]]
+name = "web"
+layout = "columns"
+panes = ["claude", "browser"]

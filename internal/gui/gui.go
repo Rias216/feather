@@ -1,0 +1,717 @@
+// Package gui runs a session in a window of its own.
+//
+// The split of work: Go owns everything — the layout tree, the keymap, the
+// panes — exactly as it does in the terminal. The webview owns only drawing.
+// Keystrokes go from the page to Go untouched, are routed by the same session
+// code the terminal frontend uses, and come back as bytes for the terminals to
+// display. Nothing about how feather behaves lives in JavaScript.
+package gui
+
+import (
+	"context"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"image/color"
+	"log"
+	"sync"
+	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/Rias216/feather/internal/browse"
+	"github.com/Rias216/feather/internal/config"
+	"github.com/Rias216/feather/internal/core"
+	"github.com/Rias216/feather/internal/tiling"
+)
+
+//go:embed assets
+var assets embed.FS
+
+// frame is the shortest gap between pushes to the page, matching the terminal
+// frontend. Coalescing output is what keeps a chatty pane cheap.
+const frame = 8 * time.Millisecond
+
+// Run opens the window and drives the session in it until it quits.
+func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) error {
+	session := sessions.Active()
+	b := &bridge{
+		sessions:     sessions,
+		notifier:     notifier,
+		seed:         seed,
+		commands:     make(chan func(), 4096),
+		pending:      map[tiling.ID][]byte{},
+		generations:  map[tiling.ID]uint64{},
+		browserQueue: make(chan browserJob, 64),
+		started:      make(chan struct{}),
+	}
+	// The sidebar and the session rail are window-mode defaults. A terminal is
+	// usually too narrow to give up forty columns of panel, and the session
+	// refuses to anyway.
+	session.Sidebar = session.Cfg.Sidebar.Open
+	session.Rail = true
+	// Selecting and copying are left to the terminal widget in the page, which
+	// already does word and line selection properly. Every session gets both
+	// callbacks, including the ones opened later.
+	sessions.Watch(b.onOutput, func(id tiling.ID) {
+		b.outMu.Lock()
+		delete(b.pending, id)
+		b.outMu.Unlock()
+	})
+
+	theme := session.Cfg.Theme
+	app := application.New(application.Options{
+		Name:        "feather",
+		Description: "A tiling harness for coding agents",
+		Assets: application.AssetOptions{
+			Handler: assetHandler(assets),
+		},
+		RawMessageHandler: b.onMessage,
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+	})
+	b.app = app
+
+	gui := session.Cfg.GUI
+	app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:   "feather",
+		Title:  "feather",
+		Width:  gui.Cols*8 + gui.Padding*2,
+		Height: gui.Rows*17 + gui.Padding*2,
+		// Painted before the page loads, so starting up does not flash white.
+		BackgroundColour: rgba(shade(theme.Surface, 0.55)),
+		URL:              "/",
+		Windows: application.WindowsWindow{
+			// feather's palette is dark whatever the system is set to, and a
+			// light title bar above it looks like a mistake.
+			Theme: application.Dark,
+		},
+	})
+
+	go b.browserLoop()
+	go b.loop()
+	return app.Run()
+}
+
+// ---------------------------------------------------------------------------
+// Bridge
+// ---------------------------------------------------------------------------
+
+type bridge struct {
+	sessions *core.Sessions
+	notifier *core.Notifier
+	app      *application.App
+	seed     func() error
+
+	// commands funnels work from the webview's threads onto the one goroutine
+	// allowed to touch the session.
+	commands chan func()
+	started  chan struct{}
+	once     sync.Once
+
+	// pending buffers pane output between frames, so a build log arrives as one
+	// message rather than thousands.
+	outMu        sync.Mutex
+	pending      map[tiling.ID][]byte
+	generations  map[tiling.ID]uint64
+	browserQueue chan browserJob
+
+	metricsMu sync.Mutex
+	cellW     float64
+	cellH     float64
+	pixelW    int
+	pixelH    int
+}
+
+// session is whichever session is on screen. It is read afresh everywhere
+// rather than held, because switching sessions changes it under the caller.
+func (b *bridge) session() *core.Session { return b.sessions.Active() }
+
+// onOutput is called from a pane's output pump and must not block.
+func (b *bridge) onOutput(id tiling.ID, generation uint64, data []byte) {
+	b.outMu.Lock()
+	if generation >= b.generations[id] {
+		if generation > b.generations[id] {
+			delete(b.pending, id)
+		}
+		b.generations[id] = generation
+		b.pending[id] = append(b.pending[id], data...)
+	}
+	b.outMu.Unlock()
+}
+
+// onMessage is the only way the page can reach Go. It parses and queues; the
+// work happens on the session goroutine.
+func (b *bridge) onMessage(_ application.Window, message string, _ *application.OriginInfo) {
+	var msg inbound
+	if err := json.Unmarshal([]byte(message), &msg); err != nil {
+		return
+	}
+
+	// Metrics are recorded here rather than on the session goroutine, because
+	// that goroutine is waiting for the first of them before it starts. Closing
+	// started is what releases it, and it cannot be the one to do that.
+	if msg.T == "hello" || msg.T == "metrics" {
+		b.metricsMu.Lock()
+		b.cellW, b.cellH = msg.CellW, msg.CellH
+		b.pixelW, b.pixelH = msg.PixelW, msg.PixelH
+		b.metricsMu.Unlock()
+		if msg.T == "hello" {
+			b.once.Do(func() { close(b.started) })
+			return
+		}
+	}
+
+	select {
+	case b.commands <- func() { b.apply(msg) }:
+	default:
+		// The queue is thousands deep; if it is full the session goroutine is
+		// wedged and dropping one more event changes nothing.
+	}
+}
+
+type inbound struct {
+	T       string         `json:"t"`
+	Owner   string         `json:"owner"`
+	Request browse.Request `json:"request"`
+	Confirm bool           `json:"confirm"`
+	// Metrics, sent on startup and on every window resize.
+	CellW  float64 `json:"cellW"`
+	CellH  float64 `json:"cellH"`
+	PixelW int     `json:"pixelW"`
+	PixelH int     `json:"pixelH"`
+	// Keys.
+	Key   string `json:"key"`
+	Ctrl  bool   `json:"ctrl"`
+	Alt   bool   `json:"alt"`
+	Shift bool   `json:"shift"`
+	Meta  bool   `json:"meta"`
+	// Paste.
+	Text string `json:"text"`
+	// Direct commands from clickable chrome.
+	ID    int `json:"id"`
+	Index int `json:"index"`
+	// Tiles being rearranged, opened and driven from the page: which tile, on
+	// which side of which other tile, and what to do with it.
+	Target  int    `json:"target"`
+	Dir     string `json:"dir"`
+	Do      string `json:"do"`
+	Agent   string `json:"agent"`
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+	Loading bool   `json:"loading"`
+	Tab     string `json:"tab"`
+	// Mouse, in cells.
+	Kind   string `json:"kind"`
+	X      int    `json:"x"`
+	Y      int    `json:"y"`
+	Button int    `json:"button"`
+	Wheel  int    `json:"wheel"`
+}
+
+func (b *bridge) apply(msg inbound) {
+	switch msg.T {
+	case "browserAction":
+		if msg.Owner == "" {
+			if p := b.session().Focused(); p != nil {
+				msg.Owner = p.Owner()
+			}
+		}
+		if msg.Request.Action == "open" {
+			b.session().BrowserOwner = msg.Owner
+		}
+		select {
+		case b.browserQueue <- browserJob{Owner: msg.Owner, Request: msg.Request}:
+		default:
+			b.emit("feather:browser", map[string]any{"owner": msg.Owner, "error": "browser queue is full"})
+		}
+	case "browserSelect":
+		b.session().BrowserOwner = msg.Owner
+		b.session().Dirty = true
+	case "sideWidth":
+		b.session().Cfg.Sidebar.Width = msg.X
+		b.session().Relayout()
+	case "directory":
+		var err error
+		if msg.Do == "restart" {
+			err = b.session().RestartHere(tiling.ID(msg.ID), msg.Text, msg.Confirm)
+		} else {
+			err = b.session().SetDirectory(msg.Text)
+		}
+		if err != nil {
+			b.session().Say(core.Error, "%v", err)
+		}
+		b.emit("feather:directory", map[string]any{"ok": err == nil, "error": fmtError(err)})
+	case "metrics":
+		b.resize()
+	case "key":
+		if key, ok := toKey(msg); ok {
+			b.session().OnKey(key)
+		}
+	case "paste":
+		b.session().OnPaste(msg.Text)
+	case "focus":
+		b.session().SetFocus(tiling.ID(msg.ID))
+	case "pick":
+		b.session().PickIndex(msg.Index)
+	case "mouse":
+		if ev, ok := toMouse(msg); ok {
+			b.session().OnMouse(ev)
+		}
+	case "quit":
+		b.session().Quit = true
+	case "session":
+		switch msg.Do {
+		case "new":
+			b.sessions.New()
+		case "close":
+			b.sessions.Close(msg.Index)
+		case "rename":
+			b.sessions.Rename(msg.Index, msg.Text)
+		default:
+			b.sessions.Select(msg.Index)
+		}
+
+	case "tile":
+		b.tile(msg)
+	case "move":
+		b.session().MoveTile(tiling.ID(msg.ID), tiling.ID(msg.Target), toDir(msg.Dir))
+	case "openAt":
+		b.openAt(msg)
+	case "nav":
+		b.session().Navigate(tiling.ID(msg.ID), msg.URL)
+	case "browse":
+		b.session().Browse(tiling.ID(msg.ID), msg.Do)
+	case "page":
+		b.session().PageInfo(tiling.ID(msg.ID), msg.URL, msg.Title, msg.Loading)
+	case "side":
+		b.session().SideTab = core.ParseSideTab(msg.Tab)
+		b.session().Relayout()
+	case "cmd":
+		if action, ok := command(msg.Do); ok {
+			b.session().Act(action)
+		}
+	case "dragStart":
+		b.session().BeginDrag(tiling.ID(msg.ID), toDir(msg.Dir))
+	case "dragTo":
+		b.session().DragTo(msg.X, msg.Y)
+	case "dragEnd":
+		b.session().EndDrag()
+	}
+}
+
+// tile runs one of the per-tile commands the tile's own chrome offers.
+func (b *bridge) tile(msg inbound) {
+	s := b.session()
+	id := tiling.ID(msg.ID)
+	if s.Pane(id) == nil {
+		return
+	}
+	// Every one of these acts on the focused tile, and the tile you clicked is
+	// the one you meant.
+	s.SetFocus(id)
+	switch msg.Do {
+	case "close":
+		s.Act(core.Action{Kind: core.ActClose})
+	case "restart":
+		s.Act(core.Action{Kind: core.ActRestart})
+	case "mark":
+		s.Act(core.Action{Kind: core.ActMark})
+	case "zoom":
+		s.Act(core.Action{Kind: core.ActZoom})
+	case "rotate":
+		s.Act(core.Action{Kind: core.ActRotate})
+	case "even":
+		s.Act(core.Action{Kind: core.ActBalance})
+	case "splitBeside":
+		s.Act(core.Action{Kind: core.ActSplit, Axis: core.Beside})
+	case "splitBelow":
+		s.Act(core.Action{Kind: core.ActSplit, Axis: core.Below})
+	}
+	s.Dirty = true
+}
+
+// openAt opens a tile on a named side of another one, which is what dropping a
+// launcher on a tile's edge means.
+func (b *bridge) openAt(msg inbound) {
+	s := b.session()
+	target, dir := tiling.ID(msg.Target), toDir(msg.Dir)
+	var err error
+	switch {
+	case msg.URL != "":
+		_, err = s.OpenBrowserAt(msg.URL, target, dir)
+	case msg.Agent == core.BrowserAgent:
+		_, err = s.OpenBrowserAt("", target, dir)
+	case msg.Do == "preset":
+		err = s.OpenPreset(msg.Agent)
+	default:
+		var spec core.Spec
+		if spec, err = s.SpecFor(msg.Agent); err == nil {
+			_, err = s.OpenAt(spec, s.AgentAccent(msg.Agent), target, dir)
+		}
+	}
+	if err != nil {
+		s.Say(core.Error, "%v", err)
+	}
+}
+
+// command is the small set of session-wide actions the chrome can press.
+func command(name string) (core.Action, bool) {
+	switch name {
+	case "palette":
+		return core.Action{Kind: core.ActPalette}, true
+	case "help":
+		return core.Action{Kind: core.ActHelp}, true
+	case "prompt":
+		return core.Action{Kind: core.ActPrompt}, true
+	case "sidebar":
+		return core.Action{Kind: core.ActSidebar}, true
+	case "directory":
+		return core.Action{Kind: core.ActDirectory}, true
+	case "restartHere":
+		return core.Action{Kind: core.ActRestartHere}, true
+	case "browserHelp":
+		return core.Action{Kind: core.ActBrowserHelp}, true
+	case "browser":
+		return core.Action{Kind: core.ActBrowser}, true
+	case "layout":
+		return core.Action{Kind: core.ActCycleLayout}, true
+	case "even":
+		return core.Action{Kind: core.ActBalance}, true
+	case "markAll":
+		return core.Action{Kind: core.ActMarkAll}, true
+	case "welcome":
+		return core.Action{Kind: core.ActWelcome}, true
+	}
+	return core.Action{}, false
+}
+
+func toDir(name string) tiling.Dir {
+	switch name {
+	case "left":
+		return tiling.Left
+	case "up":
+		return tiling.Up
+	case "down":
+		return tiling.Down
+	default:
+		return tiling.Right
+	}
+}
+
+// resize turns the window's pixel size into a grid of cells, which is the only
+// unit the layout engine deals in.
+func (b *bridge) resize() {
+	b.metricsMu.Lock()
+	cellW, cellH := b.cellW, b.cellH
+	pixelW, pixelH := b.pixelW, b.pixelH
+	pad := b.session().Cfg.GUI.Padding
+	b.metricsMu.Unlock()
+
+	// A webview mid-transition can report a zero-sized window. Sizing the
+	// session to that collapses every pane to the minimum and costs them the
+	// scrollback they were holding, so wait for a real measurement instead.
+	if cellW <= 0 || cellH <= 0 || pixelW <= 0 || pixelH <= 0 {
+		return
+	}
+	cols := int(float64(pixelW-2*pad) / cellW)
+	rows := int(float64(pixelH-2*pad) / cellH)
+	// Every session, not only the one on screen: the others are still running
+	// programs that would be startled to find the window a different shape.
+	b.sessions.Resize(tiling.Rect(0, 0, max(cols, 8), max(rows, 4)))
+}
+
+// loop is the session goroutine: the only one that touches session state.
+func (b *bridge) loop() {
+	// Nothing can be sized until the page has measured a cell for us.
+	<-b.started
+	// The page has measured a cell, so the grid can be sized before anything is
+	// opened into it and no pty ever starts at the wrong size.
+	b.resize()
+	if err := b.seed(); err != nil {
+		// On screen for whoever is looking at the window, and on stderr for
+		// whoever started it from a console.
+		log.Printf("feather: %v", err)
+		b.emit("feather:fatal", err.Error())
+		return
+	}
+	b.push()
+
+	beat := time.NewTicker(time.Second)
+	defer beat.Stop()
+	throttle := time.NewTimer(time.Hour)
+	defer throttle.Stop()
+
+	lastPush := time.Now().Add(-frame)
+	for {
+		if b.sessions.Quitting() {
+			b.app.Quit()
+			return
+		}
+		if b.sessions.Dirty() || b.hasPending() {
+			if waited := time.Since(lastPush); waited >= frame {
+				b.push()
+				b.sessions.Clean()
+				lastPush = time.Now()
+			} else {
+				throttle.Reset(frame - waited)
+			}
+		}
+
+		var waking <-chan time.Time
+		if b.sessions.Dirty() || b.hasPending() {
+			waking = throttle.C
+		}
+
+		select {
+		case fn := <-b.commands:
+			fn()
+		case <-b.notifier.Wake:
+			b.sessions.Wake()
+		case info := <-b.notifier.Exits:
+			b.sessions.Exit(info)
+		case <-beat.C:
+			b.sessions.Tick()
+		case <-waking:
+		}
+
+		// Take whatever else is already waiting, so one push covers it all.
+	drain:
+		for {
+			select {
+			case fn := <-b.commands:
+				fn()
+			case <-b.notifier.Wake:
+				b.sessions.Wake()
+			case info := <-b.notifier.Exits:
+				b.sessions.Exit(info)
+			default:
+				break drain
+			}
+		}
+	}
+}
+
+func (b *bridge) hasPending() bool {
+	b.outMu.Lock()
+	defer b.outMu.Unlock()
+	return len(b.pending) > 0
+}
+
+func (b *bridge) emit(name string, data any) {
+	if b.app != nil {
+		b.app.Event.Emit(name, data)
+	}
+}
+
+// push sends the page everything it needs to draw one frame: the geometry
+// first, then the bytes that arrived under it.
+//
+// The order matters more than it looks. A resize happens here — Go tells the
+// pty about it — and ConPTY answers by redrawing the whole screen. If those
+// bytes reached the page before the state that carries the new size, the page
+// would paint a full-width redraw into a terminal still at the old width and
+// then reflow the result, which cost the pane most of its history every time
+// the window was resized.
+func (b *bridge) push() {
+	b.outMu.Lock()
+	pending := b.pending
+	generations := make(map[tiling.ID]uint64, len(b.generations))
+	for id, g := range b.generations {
+		generations[id] = g
+	}
+	b.pending = map[tiling.ID][]byte{}
+	b.outMu.Unlock()
+
+	b.emit("feather:state", b.state())
+	for id, data := range pending {
+		p := b.session().Pane(id)
+		if p == nil || p.Generation != generations[id] {
+			continue
+		}
+		b.emit("feather:data", dataOut{
+			ID: int(id), Generation: p.Generation,
+			Base64: base64.StdEncoding.EncodeToString(data),
+		})
+	}
+}
+
+type dataOut struct {
+	Generation uint64 `json:"generation"`
+	ID         int    `json:"id"`
+	Base64     string `json:"b64"`
+}
+
+// ---------------------------------------------------------------------------
+// Input translation
+// ---------------------------------------------------------------------------
+
+// namedKeys maps the browser's KeyboardEvent.key values onto ultraviolet's key
+// codes. Anything not here is a printable character and travels as its text.
+var namedKeys = map[string]rune{
+	"Enter":      uv.KeyEnter,
+	"Tab":        uv.KeyTab,
+	"Backspace":  uv.KeyBackspace,
+	"Escape":     uv.KeyEscape,
+	"Delete":     uv.KeyDelete,
+	"Insert":     uv.KeyInsert,
+	"Home":       uv.KeyHome,
+	"End":        uv.KeyEnd,
+	"PageUp":     uv.KeyPgUp,
+	"PageDown":   uv.KeyPgDown,
+	"ArrowUp":    uv.KeyUp,
+	"ArrowDown":  uv.KeyDown,
+	"ArrowLeft":  uv.KeyLeft,
+	"ArrowRight": uv.KeyRight,
+	" ":          uv.KeySpace,
+	"F1":         uv.KeyF1,
+	"F2":         uv.KeyF2,
+	"F3":         uv.KeyF3,
+	"F4":         uv.KeyF4,
+	"F5":         uv.KeyF5,
+	"F6":         uv.KeyF6,
+	"F7":         uv.KeyF7,
+	"F8":         uv.KeyF8,
+	"F9":         uv.KeyF9,
+	"F10":        uv.KeyF10,
+	"F11":        uv.KeyF11,
+	"F12":        uv.KeyF12,
+}
+
+// toKey rebuilds a key event the session can route. The shape has to match what
+// the terminal frontend produces exactly, because both end up in the same
+// keymap and then in the same emulator.
+func toKey(msg inbound) (uv.KeyPressEvent, bool) {
+	if msg.Key == "" {
+		return uv.KeyPressEvent{}, false
+	}
+	var mod uv.KeyMod
+	if msg.Ctrl {
+		mod |= uv.ModCtrl
+	}
+	if msg.Alt {
+		mod |= uv.ModAlt
+	}
+	if msg.Shift {
+		mod |= uv.ModShift
+	}
+	if msg.Meta {
+		mod |= uv.ModMeta
+	}
+
+	if code, ok := namedKeys[msg.Key]; ok {
+		key := uv.KeyPressEvent{Code: code, Mod: mod}
+		if code == uv.KeySpace && mod&^uv.ModShift == 0 {
+			key.Text = " "
+		}
+		return key, true
+	}
+
+	runes := []rune(msg.Key)
+	if len(runes) != 1 {
+		// A dead key, a modifier on its own, or something exotic. Nothing the
+		// session can do with it.
+		return uv.KeyPressEvent{}, false
+	}
+	r := runes[0]
+	key := uv.KeyPressEvent{Code: lowerRune(r), Mod: mod}
+	if r != lowerRune(r) {
+		key.ShiftedCode = r
+	}
+	// Text is what makes it printable; a control or alt chord is a command, not
+	// something to type.
+	if !msg.Ctrl && !msg.Alt && !msg.Meta {
+		key.Text = string(r)
+	}
+	return key, true
+}
+
+func lowerRune(r rune) rune {
+	if r >= 'A' && r <= 'Z' {
+		return r - 'A' + 'a'
+	}
+	return r
+}
+
+func toMouse(msg inbound) (uv.MouseEvent, bool) {
+	m := uv.Mouse{X: msg.X, Y: msg.Y}
+	if msg.Ctrl {
+		m.Mod |= uv.ModCtrl
+	}
+	if msg.Alt {
+		m.Mod |= uv.ModAlt
+	}
+	if msg.Shift {
+		m.Mod |= uv.ModShift
+	}
+
+	switch msg.Kind {
+	case "down", "up", "move":
+		switch msg.Button {
+		case 0:
+			m.Button = uv.MouseLeft
+		case 1:
+			m.Button = uv.MouseMiddle
+		case 2:
+			m.Button = uv.MouseRight
+		default:
+			m.Button = uv.MouseNone
+		}
+	}
+
+	switch msg.Kind {
+	case "down":
+		return uv.MouseClickEvent(m), true
+	case "up":
+		return uv.MouseReleaseEvent(m), true
+	case "move":
+		return uv.MouseMotionEvent(m), true
+	case "wheel":
+		m.Button = uv.MouseWheelDown
+		if msg.Wheel < 0 {
+			m.Button = uv.MouseWheelUp
+		}
+		return uv.MouseWheelEvent(m), true
+	}
+	return nil, false
+}
+
+// ---------------------------------------------------------------------------
+// Colours
+// ---------------------------------------------------------------------------
+
+func rgba(c color.RGBA) application.RGBA {
+	return application.RGBA{Red: c.R, Green: c.G, Blue: c.B, Alpha: 0xff}
+}
+
+// shade multiplies a colour toward black, for the tones the theme does not
+// name: the window behind the cards, and the hairline between them.
+func shade(c color.RGBA, factor float64) color.RGBA {
+	scale := func(v uint8) uint8 { return uint8(float64(v) * factor) }
+	return color.RGBA{R: scale(c.R), G: scale(c.G), B: scale(c.B), A: 0xff}
+}
+
+func hex(c color.Color) string { return config.Hex(c) }
+
+type browserJob struct {
+	Owner   string
+	Request browse.Request
+}
+
+func (b *bridge) browserLoop() {
+	for job := range b.browserQueue {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		value, err := b.session().Browser.Do(ctx, job.Owner, job.Request)
+		cancel()
+		b.emit("feather:browser", map[string]any{"owner": job.Owner, "action": job.Request.Action, "value": value, "error": fmtError(err)})
+		b.notifier.Wakeup()
+	}
+}
+func fmtError(err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return ""
+}

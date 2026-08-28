@@ -1,0 +1,345 @@
+# feather
+
+A tiling harness for coding agents. Run Claude Code, Codex, opencode, Gemini,
+aider — or anything else with a command line — side by side in one tiled
+workspace, in your terminal or in a window of its own.
+
+Four things it does that a terminal multiplexer does not:
+
+- **Prompt several agents at once.** Mark the panes you want, type once, and the
+  same question goes to all of them. Watch them work in parallel, compare the
+  answers.
+- **Keep several sessions in one window.** A session is a layout, its panes and
+  its own working directory. They all keep running whether or not you are
+  looking at them; the rail down the left says which are busy, and switching is
+  a change of what is on screen rather than a restart.
+- **Give agents a sidebar browser.** `ctrl+b b` opens the focused agent's
+  isolated tab. Agents can navigate, inspect, click, type, evaluate JavaScript
+  and capture screenshots through the bundled helper.
+- **Show what the agents are actually doing.** The panel down the right lists
+  every tile, the last line it printed, the processes it has spawned, how long
+  it has been at it, and the shape of its recent output. A full-screen agent
+  tells you none of that; this does.
+
+
+## Start here
+
+On Windows, **double-click `run.bat`**. It builds if it needs to, then opens the
+window. Go builds the app. Chrome, Chromium, or Edge is also needed for browser tabs.
+
+The first time it runs, feather introduces itself: what it is for, which agents
+it can actually find on your PATH, and the four keys worth knowing. Press
+`enter` there to write a starter config, or `esc` to skip. You can bring it back
+any time from the palette — `ctrl+b p`, then type *getting started*.
+
+Keep `run.bat` on your PATH and call it from whatever you are working on; panes
+start in the directory you ran it from.
+
+```bat
+run.bat                    :: build if needed, open the window
+run.bat --tui              :: stay in this console
+run.bat claude codex       :: two agents, side by side
+```
+
+## Build
+
+Needs Go 1.24 or newer. There is no frontend build step — the window mode's
+assets are embedded in the binary.
+
+```bash
+go build -o bin/feather ./cmd/feather
+```
+
+Window mode uses the system webview (WebView2 on Windows, WebKit on macOS and
+Linux), so there is no bundled browser to ship.
+
+## Use
+
+```bash
+feather                          # one shell, or whatever default_preset says
+feather claude codex             # two agents, side by side
+feather -l grid claude codex gemini aider
+feather run cockpit              # a named layout from your config
+feather -- npm run dev           # any command at all
+feather --gui claude codex       # the same thing, in its own window
+feather ls                       # what is configured, and what is on PATH
+feather init                     # write a starter config
+```
+
+Naming several agents on one command line gives them equal space — columns for
+two or three, a grid for four or more. Splitting by hand halves whichever pane
+you split from, the way a multiplexer does.
+
+## Keys
+
+Everything is under a leader key, `ctrl+b` by default. Press it, then:
+
+| | |
+|---|---|
+| `p` | command palette (fuzzy: agents, pages, presets, commands) |
+| `c` `o` `u` `g` `a` `s` | launch the agent bound to that key |
+| `b` | open focused agent browser in sidebar |
+| `d` | change workspace directory for future launches |
+| `D` | restart focused agent in a directory, with confirmation |
+| `S` | new session · `,` `.` previous / next |
+| `w` | show or hide the sidebar (`W` cycles its four views) |
+| `\` or `\|` | split beside |
+| `-` or `_` | split below |
+| `h` `j` `k` `l` | focus left / down / up / right |
+| `tab` | next pane (`shift+tab` for previous) |
+| `1`…`9` | focus by number |
+| `<` `>` | move this pane in the layout |
+| `H` `J` `K` `L` | grow toward that side |
+| `space` | cycle columns → rows → grid → main-stack |
+| `z` | zoom |
+| `r` | rotate the surrounding split |
+| `=` | even out every split |
+| `m` | mark this pane |
+| `M` | mark or unmark all |
+| `enter` | **prompt every marked pane at once** |
+| `alt+enter` | send the prompt without pressing return |
+| `[` | read scrollback |
+| `x` | close · `R` restart a finished pane |
+| `?` | the same list, on screen |
+| `q` | quit |
+| `ctrl+b` | send the leader key itself to the pane |
+
+Panes stay on screen after their program exits, showing the exit code, so you
+can read whatever went wrong. `R` runs it again.
+
+The mouse works too, and in window mode it does the whole of the tiling:
+
+- **Drag a tile by its header** onto another tile's edge to move it there. The
+  side edges put it beside; the top and bottom edges open a row, which is how a
+  column of tiles becomes a grid and back again.
+- **Drag an opener** out of the sidebar onto an edge to open a new tile exactly
+  there — the shortest path from "I want another agent" to having one.
+- **Drag the handle in the gap** between two tiles to resize them. Double-click
+  it to even everything out.
+- Click to focus, wheel to scroll back. A program that has asked for the mouse
+  gets it; hold shift to reach past one that has.
+
+## Sessions
+
+A session is one tiled workspace: a layout, the panes in it, and a working
+directory of its own. `ctrl+b S` opens another, `,` and `.` walk between them,
+and the palette lists them by name.
+
+The rail down the left appears as soon as there are two, and goes again when
+there is one. Each row is a session: its name, one bar per tile coloured by
+what that tile is doing, and how many there are. Nothing stops when you switch
+away — a session you are not looking at is still running, still filling its
+scrollback, and still counted in the rail.
+
+In the terminal there is no room for a rail, so the status bar names the
+session and says which of how many it is. The keys are the same in both.
+
+## The sidebar
+
+`ctrl+b w`. It has four views, and `W` cycles them.
+
+**Tiles** is the session: how many tiles, how many are working, how many are
+marked, how long it has been open, and a row per tile. Each row carries what the
+tile is doing — *working*, *idle*, *exited* — **the last line it printed**, a
+sparkline of the last minute of its output, and a count of the processes it has
+running underneath it. Open a row and you get the tree: the greps, the language
+servers, the sub-agents, and the buttons to mark, zoom, restart — here or
+somewhere else — and close it. That is the part a full-screen agent cannot show
+you, and the reason the panel exists.
+
+Under it is a row of openers: one click puts an agent beside the focused tile,
+one drag puts it exactly where you drop it. Agents you have configured but not
+installed are listed separately rather than mixed in and greyed. The last few
+things that happened are at the foot of the view, with the whole log one tab
+away.
+
+**Activity** is the log — what opened, what exited, what rang the bell, where a
+page went — so the message that just faded out of the status bar is still there.
+
+**Keys** is the keymap, without covering the screen to read it.
+
+**Browser** contains the running agents' isolated tabs and browser guide. Its
+window viewport remains mounted while other sidebar views refresh.
+
+Tiles, Activity and Keys give way when the terminal is too narrow. Opening the
+Browser view keeps a compact sidebar available instead of silently hiding it.
+In window mode its edge can be dragged to change the width. In terminal mode
+the browser view shows metadata and helper commands rather than a web viewport.
+
+## The browser
+
+Browser pages live in the sidebar, outside the terminal layout. Each running
+agent gets one isolated browser context, opened lazily when needed. Switching
+sidebar tabs does not reload pages. Closing a browser tab releases its context;
+the same agent can reopen it. Agent exit, restart, or close revokes its browser
+credential and disposes its context.
+
+Use `ctrl+b b`, the Browser sidebar tab, or the browser command in the palette.
+The window shows live screenshots of the actual Chromium target and forwards
+pointer, wheel, keyboard and paste events. Drag the sidebar edge to resize it.
+Terminal mode shows tab metadata and the same helper instructions.
+
+```sh
+feather --gui claude codex browser
+feather browser --help
+feather browser open https://example.com
+feather browser inspect
+feather browser click '#submit'
+feather browser type '#query' 'search text'
+feather browser eval 'document.title'
+feather browser screenshot page.png
+```
+
+Run the helper inside the agent terminal. Feather supplies
+`FEATHER_BROWSER_URL`, `FEATHER_BROWSER_TOKEN`, `FEATHER_BROWSER_HELPER` (the
+absolute executable), and `FEATHER_BROWSER_GUIDE` (a readable instruction file).
+The helper reads credentials automatically; never put tokens in prompts or
+URLs. If the executable was renamed, invoke the absolute helper path instead
+of `feather`. No agent configuration files are changed. Claude launches receive
+an appended instruction; other/custom launchers get the same environment and
+helper. The sidebar offers **Agent guide**, **Copy guide**, and **Paste guide**.
+Paste guide does not press Enter or submit a prompt.
+
+`feather browser request JSON` exposes structured scroll, pointer, text, key,
+resize and dialog actions; `feather browser guide` prints examples. Selectors
+are ordinary CSS. Requests return JSON, and screenshots can be saved to a file.
+
+The browser runs in a temporary profile with private inherited CDP pipes, no
+remote debugging TCP port. The loopback helper checks the owner credential,
+Host and Origin, caps request sizes/concurrency and expires calls. Each token
+controls only its own agent target. Web content is never embedded in the app's
+origin: no framing proxy, CSP stripping, or disabled browser security.
+Navigation accepts HTTP, HTTPS and `about:blank`. Cookies/profile data are
+removed at session shutdown. A missing browser produces a visible error and
+does not block terminal launch.
+
+The current viewer is a screenshot stream, not video/audio playback. Browser
+extensions, downloads, native file pickers and additional popup targets are not
+yet exposed. Agents can use ordinary links, forms, DOM inspection and JavaScript
+in their owned page. This is process-level ownership, not an operating-system
+sandbox between coding agents sharing the same user account.
+
+## Working directories
+
+In the Tiles sidebar choose **Workspace directory** for future launches, or
+**Restart here** to stop and restart the focused process in another directory.
+The latter has a clearly labelled confirmation button. In either frontend,
+`ctrl+b d` edits the workspace and `ctrl+b D` edits the focused agent's restart
+directory; Enter validates it, and `y` confirms a restart. Escape cancels.
+
+Absolute paths, paths relative to the selected workspace, and `~` are accepted.
+The precedence is explicit launch directory, configured `agent.dir`, then
+workspace directory. Configured relative paths resolve against the workspace.
+Missing paths and files are rejected before stopping the old process. Feather
+does not type `cd` into a coding agent. A restart begins a fresh process and
+browser credential; old output/exit events cannot affect the replacement.
+
+Both frontends use the same terminal foreground, background, cursor and ANSI
+palette. Per-agent headers, directory information and controls share the same
+session state. Explicit application colours and third-party CLI layouts remain
+under those applications' control.
+
+## Configure
+
+The palette (`ctrl+b p`) also carries *getting started*, *write a starter
+config*, and everything else, so nothing here is a dead end.
+
+`feather init` writes a commented starter config to your platform's config
+directory (`%AppData%\feather\config.toml` on Windows, `~/.config/feather/` on
+Linux, `~/Library/Application Support/feather/` on macOS). Everything in it is
+optional. Point `FEATHER_CONFIG` somewhere else to override the location.
+
+```toml
+leader = "ctrl+b"
+gap = 1                 # cells of space between tiles
+border = "rounded"      # rounded | plain | thick | none
+scrollback = 5000
+
+[sidebar]
+open = true
+width = 38              # columns
+
+[browser]
+home = ""               # empty opens a blank start page
+tint = "#a78bfa"
+bookmarks = ["http://localhost:3000", "https://pkg.go.dev"]
+
+[[agent]]
+name = "api"
+cmd = ["claude", "--resume"]
+dir = "~/src/api"
+icon = "✳"
+key = "1"
+env = { CLAUDE_CODE_MAX_OUTPUT_TOKENS = "8192" }
+
+[[preset]]
+name = "cockpit"
+layout = "main-stack"
+panes = ["claude", "shell", "shell"]
+```
+
+Anything runnable can be an agent. Redefining a built-in one (`claude`, `codex`,
+`opencode`, `gemini`, `aider`, `shell`) replaces it rather than adding a
+duplicate. A broken config never costs you a session: feather falls back to the
+defaults and says so in the status bar.
+
+## How it fits together
+
+```
+cmd/feather        the command line
+internal/tiling    the layout tree — splits, weights, geometry, moves
+internal/config    TOML, agents, presets, theme
+internal/core      panes (a pty, or a page), the sessions, the keymap, the sidebar
+internal/proc      the process table, for the tree under each pane
+internal/browse    addresses, and the proxy that makes a page frameable
+internal/tui       draws a session into a terminal
+internal/gui       draws a session into a window
+```
+
+`internal/core` holds all the behaviour and knows nothing about drawing. Both
+frontends feed it the same key events and render what comes back, so the two
+modes cannot drift apart: one keymap, one layout engine, one command palette,
+one list of sessions.
+
+A window holds a `core.Sessions`: several `core.Session`s and the index of the
+one on screen. Pane identifiers are unique across all of them, because exits
+arrive on a notifier they share and an ambiguous one would kill the wrong pane.
+Resizing sizes every session, not only the visible one — the others are still
+running programs that would be startled to find the window a different shape.
+
+In window mode the page draws and nothing else. Every keystroke goes to Go
+untouched, is routed by the same session code the terminal uses, and comes back
+as bytes for the terminals to display. The geometry goes out before the bytes
+do: a resize makes the pty redraw its whole screen, and a redraw applied at the
+old width would cost the pane most of its history.
+
+Two things there are more than drawing, and both are the same exception: a
+sidebar browser viewport, and the pointer gestures over the tiles. Neither can be
+expressed in cells, so the page measures them in pixels and reports what it
+found — which tile was dropped on which edge, where a divider was dragged to.
+The decision is still Go's every time.
+
+Each pane owns a pseudo-terminal and a VT emulator. Keys are encoded against the
+emulator's *own* current modes — application cursor keys, bracketed paste, mouse
+reporting — so a program running inside feather cannot tell it is not running
+alone.
+
+## Test
+
+```bash
+go test -race ./...
+```
+
+The tests spawn real processes on real pseudo-terminals and assert on what ends
+up on screen, so they cover the parts that are easy to get subtly wrong: key
+encoding, resize, scrollback, and the layout engine under sizes far too small to
+fit anything. Session tests cover unique pane identifiers, exit routing, closing
+the last session, and the rail giving way when the tiles need the room. Real Chrome tests use local fixtures to exercise owner isolation,
+navigation, inspection, click/type, screenshots, authentication, revocation,
+timeouts and tab lifecycle. Directory tests cover validation, precedence,
+cancellation and restart generations. Frontend tests include syntax and
+selection stability under background frame updates.
+
+## Licence
+
+MIT. Bundles [xterm.js](https://xtermjs.org) (MIT) for window mode.
