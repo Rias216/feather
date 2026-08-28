@@ -148,6 +148,27 @@ func TestBridgeOutputReachesHiddenSessions(t *testing.T) {
 	}
 }
 
+func TestOverviewSelectFindsOwnerAndRevealsZoomedTile(t *testing.T) {
+	b := benchmarkBridge(t)
+	first := b.session()
+	first.Cfg.Shell = []string{filepath.Join(t.TempDir(), "missing-shell")}
+	first.Zoom = true
+	first.Relayout()
+	second := b.sessions.New()
+	b.apply(inbound{T: "overviewSelect", ID: 1002})
+	if b.session() != first || first.Focus != 1002 || !first.Zoom || len(first.Geom) != 1 || first.Geom[0].Pane != 1002 {
+		t.Fatalf("cross-session selection failed: focus %d, geometry %+v", first.Focus, first.Geom)
+	}
+	b.apply(inbound{T: "overviewSelect", ID: 1003})
+	if first.Focus != 1003 || len(first.Geom) != 1 || first.Geom[0].Pane != 1003 {
+		t.Fatal("active zoom-hidden tile was not revealed")
+	}
+	b.apply(inbound{T: "overviewSelect", ID: -1})
+	if b.session() != first || first.Focus != 1003 || second == first {
+		t.Fatal("stale destination changed session")
+	}
+}
+
 func TestBridgeMetadataAndOutputHaveSeparateCadence(t *testing.T) {
 	b := benchmarkBridge(t)
 	b.lastState = time.Now()

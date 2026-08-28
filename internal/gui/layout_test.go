@@ -5,11 +5,51 @@ import (
 	"image"
 	"math"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/Rias216/feather/internal/core"
 	"github.com/Rias216/feather/internal/tiling"
 )
+
+func TestOverviewGeometryPreservesSessions(t *testing.T) {
+	b := benchmarkBridge(t)
+	first := b.session()
+	first.Cfg.Shell = []string{filepath.Join(t.TempDir(), "missing-shell")}
+	second := b.sessions.New()
+	second.Area = first.Area
+	second.Panes = []*core.Pane{{ID: 2001, Generation: 1, Spec: core.Spec{Label: "other"}}}
+	second.Root = tiling.Leaf(2001)
+	second.Focus = 2001
+	second.Relayout()
+	b.sessions.Select(0)
+	first.Zoom = true
+	first.Relayout()
+	first.Pane(1002).Marked = true
+	geometry := append([]tiling.Tile(nil), first.Geom...)
+	weights := append([]float64(nil), first.Root.Weights...)
+	before := b.state()
+	for range 3 {
+		out := b.state()
+		if len(out.Panes) != 1 || len(out.Overview) != 2 || len(out.Overview[0].Panes) != 4 || len(out.Overview[1].Panes) != 1 {
+			t.Fatalf("overview omitted tiles: %+v", out.Overview)
+		}
+		if !reflect.DeepEqual(out.Terminals, before.Terminals) || !reflect.DeepEqual(first.Geom, geometry) || !reflect.DeepEqual(first.Root.Weights, weights) {
+			t.Fatal("snapshot changed terminal dimensions or layout")
+		}
+		if !first.Zoom || first.Focus != 1001 || !first.Pane(1002).Marked || b.sessions.Index() != 0 || second.Focus != 2001 {
+			t.Fatal("snapshot changed session state")
+		}
+		for i, session := range b.sessions.All() {
+			want := session.Root.Geometry(session.TilesArea(), session.Cfg.Gap)
+			for j, pane := range out.Overview[i].Panes {
+				if pane.ID != int(want[j].Pane) || image.Rect(pane.X, pane.Y, pane.X+pane.W, pane.Y+pane.H) != want[j].Rect {
+					t.Fatalf("overview geometry = %+v, want %+v", pane, want[j])
+				}
+			}
+		}
+	}
+}
 
 func TestBridgeChromeMetricsReserveGridAndCardSpace(t *testing.T) {
 	b := benchmarkBridge(t)

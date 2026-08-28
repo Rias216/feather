@@ -210,6 +210,57 @@ body.dragging { cursor: grabbing; }
 #sidebar-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 #stage { position: absolute; }
+
+/* Overview */
+#overview-toggle { display: inline-flex; height: 32px; flex: 0 0 auto; align-items: center; gap: 7px; padding: 0 10px; border: 1px solid var(--line-soft); border-radius: 8px; color: var(--ink); background: var(--surface); font: 500 12px var(--ui); cursor: pointer; --wails-draggable: no-drag; }
+#overview-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.2; }
+#overview-toggle:hover, #overview-toggle[aria-expanded="true"] { color: var(--text); border-color: var(--line); background: var(--raise); }
+#overview-toggle:disabled { opacity: .4; cursor: default; }
+#overview-toggle:focus-visible, .overview-toolbar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+/* The overview is a dome. The canvas underneath paints the ground -- one plate
+ * for the workspace, one per session, and a dot grid that bends with them --
+ * while every card is placed by its own 3D transform so it lies flat against
+ * the same curve. The vignette is what sells it: the surface has to fall away
+ * into black at the edges or the curvature reads as a mistake. */
+#overview { position: absolute; z-index: 24; inset: var(--app-h) 0 0; overflow: hidden; isolation: isolate; outline: none; touch-action: none; cursor: grab; background: #030405; }
+#overview-surface { position: absolute; z-index: 0; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#overview::after { content: ""; position: absolute; z-index: 2; inset: 0; pointer-events: none; background: radial-gradient(118% 112% at 50% 47%, #03040500 24%, #030405a8 56%, #030405ee 78%, #030405 92%); }
+#overview.panning { cursor: grabbing; }
+#overview-world { position: absolute; z-index: 1; inset: 0; perspective: var(--dome-depth, 3840px); perspective-origin: 50% 50%; }
+#overview-world #cards, #overview-groups { position: absolute; inset: 0; transform-style: preserve-3d; }
+#overview-groups { pointer-events: none; }
+#overview-world .card { left: 0; top: 0; transform-origin: 0 0; backface-visibility: hidden; cursor: pointer; border-color: var(--line-bright); background: color-mix(in srgb, var(--bg) 62%, #04060a); box-shadow: 0 30px 60px -22px #000000cc, 0 1px 0 #ffffff0f inset; animation: none; transition: none; }
+#overview-world .card .term { transform-origin: 0 0; }
+#overview-world .card.overview-selected { border-color: var(--text); box-shadow: 0 36px 76px -22px #000000d9, 0 1px 0 #ffffff1f inset; }
+#overview-world .card .title { background: color-mix(in srgb, var(--surface) 40%, transparent); }
+#overview-world .card .title .tools { display: none; }
+.overview-group { position: absolute; left: 0; top: 0; width: max-content; transform-origin: 0 0; backface-visibility: hidden; text-align: center; pointer-events: none; }
+.overview-group h2 { display: flex; align-items: center; gap: 16px; margin: 0; height: 44px; color: var(--ink); font: 550 30px var(--ui); letter-spacing: -.02em; }
+.overview-group.current h2 { color: var(--text); }
+.overview-group h2 span { color: var(--dim); font: 400 19px var(--ui); }
+.overview-group.current h2::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.overview-empty { margin: 0; color: var(--dim); font: 20px var(--ui); padding-top: 26px; }
+.overview-heading { position: absolute; z-index: 4; top: 27px; left: 32px; pointer-events: none; }
+.overview-heading h1 { margin: 0 0 8px; color: var(--text); font: 550 23px var(--ui); letter-spacing: -.03em; }
+.overview-heading p { margin: 0; color: var(--dim); font: 12px var(--ui); }
+.overview-toolbar { position: absolute; z-index: 5; bottom: 44px; left: 50%; display: flex; align-items: center; gap: 4px; transform: translateX(-50%); padding: 7px; border: 1px solid #ffffff1a; border-radius: 12px; background: color-mix(in srgb, var(--surface) 92%, transparent); box-shadow: 0 10px 40px #0005, 0 1px 0 #ffffff08 inset; backdrop-filter: blur(18px); cursor: default; }
+.overview-toolbar button { border: 0; border-radius: 6px; padding: 8px 11px; color: var(--text); background: transparent; font: 500 12px var(--ui); white-space: nowrap; cursor: pointer; }
+.overview-toolbar button:hover { background: var(--surface-hi); }
+.overview-toolbar output { min-width: 42px; color: var(--dim); text-align: center; font: 11px var(--ui); font-variant-numeric: tabular-nums; }
+.overview-toolbar kbd { margin-left: 8px; padding: 2px 4px; border: 1px solid var(--line-soft); border-radius: 4px; color: var(--dim); font: 10px var(--ui); }
+.overview-separator { width: 1px; height: 16px; margin: 0 3px; background: var(--line-soft); }
+.overview-hint { position: absolute; z-index: 4; bottom: 14px; left: 50%; margin: 0; transform: translateX(-50%); color: var(--dim); font: 11px var(--ui); white-space: nowrap; pointer-events: none; }
+#overview-map { position: absolute; z-index: 4; right: 24px; bottom: 24px; width: 166px; height: 105px; padding: 8px; border: 1px solid #ffffff18; border-radius: 9px; background: #111519bd; box-shadow: 0 8px 25px #0003; pointer-events: none; }
+#overview-map svg { width: 100%; height: 100%; overflow: hidden; }
+.map-tile { fill: #ffffff14; stroke: #ffffff38; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.map-tile.selected { fill: #dce5ed40; stroke: #dce5ed; }
+.map-viewport { fill: #afcadb0b; stroke: #dce5ed; stroke-width: 1; vector-effect: non-scaling-stroke; }
+body.overview-open :is(#stage, #rail, #sidebar, #composer, #status) { visibility: hidden; pointer-events: none; }
+body.overview-open #app-context { opacity: .4; }
+body.overview-open #sidebar-toggle { opacity: .3; }
+@media (max-width: 850px) { #overview-map { width: 108px; height: 72px; right: 16px; bottom: 126px; } .overview-heading { left: 22px; } }
+@media (max-width: 600px) { #overview-toggle span { display: none; } .overview-hint { font-size: 9px; } .overview-toolbar { gap: 0; } .overview-toolbar button { padding: 8px; } }
+@media (prefers-reduced-motion: no-preference) { #overview { animation: overviewIn 200ms ease-out; } @keyframes overviewIn { from { opacity: 0; } to { opacity: 1; } } }
 #cards { position: absolute; inset: 0; }
 #dividers { position: absolute; inset: 0; pointer-events: none; z-index: 30; }
 #dividers.resizing { pointer-events: auto; }

@@ -310,6 +310,22 @@ func (b *bridge) apply(msg inbound) {
 		b.session().OnPaste(msg.Text)
 	case "focus":
 		b.session().SetFocus(tiling.ID(msg.ID))
+	case "overviewSelect":
+		id := tiling.ID(msg.ID)
+		owner := b.sessions.Owner(id)
+		if owner == nil || owner.Pane(id) == nil {
+			return
+		}
+		owner.SetFocus(id)
+		if owner == b.session() && owner.Zoom {
+			owner.Relayout()
+		}
+		for index, session := range b.sessions.All() {
+			if session == owner {
+				b.sessions.Select(index)
+				break
+			}
+		}
 	case "pick":
 		b.session().PickIndex(msg.Index)
 	case "mouse":

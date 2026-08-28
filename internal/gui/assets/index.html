@@ -20,6 +20,7 @@
       <span>feather</span>
     </div>
     <div id="app-context" aria-label="Current workspace"></div>
+    <button id="overview-toggle" aria-controls="overview" aria-expanded="false" title="Overview · Ctrl+Shift+O / Cmd+Shift+O"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="11" y="2" width="5" height="4" rx="1"/><rect x="2" y="11" width="6" height="5" rx="1"/><rect x="11" y="9" width="5" height="7" rx="1"/></svg><span>Overview</span></button>
     <button id="sidebar-toggle" data-cmd="sidebar" aria-label="Show sidebar" aria-controls="sidebar" aria-expanded="false" title="Show sidebar">Sidebar</button>
     <div class="window-controls">
       <button class="window-control" data-window="minimise" aria-label="Minimize window" title="Minimize"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
@@ -33,6 +34,22 @@
     <div id="dividers"></div>
     <div id="drops"></div>
   </main>
+  <section id="overview" aria-label="Session overview" tabindex="-1" hidden>
+    <canvas id="overview-surface" aria-hidden="true"></canvas>
+    <div id="overview-world"><div id="overview-groups"></div></div>
+    <header class="overview-heading"><h1>All sessions</h1><p id="overview-count"></p></header>
+    <div class="overview-toolbar" role="toolbar" aria-label="Overview controls">
+      <button id="overview-fit" title="Fit all · 0">Fit all</button>
+      <span class="overview-separator"></span>
+      <button id="overview-out" aria-label="Zoom out">−</button>
+      <output id="overview-zoom" aria-label="Zoom">100%</output>
+      <button id="overview-in" aria-label="Zoom in">+</button>
+      <span class="overview-separator"></span>
+      <button id="overview-close" title="Return · Escape">Return <kbd>Esc</kbd></button>
+    </div>
+    <p class="overview-hint">Scroll to zoom · Drag to explore · Select a tile to open</p>
+    <div id="overview-map" aria-hidden="true"></div>
+  </section>
   <aside id="rail" aria-label="Sessions" hidden></aside>
   <aside id="sidebar" aria-label="Workspace panel" hidden></aside>
   <div id="composer" role="region" aria-label="Shared prompt" hidden></div>

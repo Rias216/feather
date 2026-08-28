@@ -8,7 +8,7 @@ const source = fs.readFileSync(process.argv[2], "utf8")
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/git\.js";/m, "")
   .replace('hello().catch((err) => report("startup failed: " + (err?.stack || err)));', "");
 
-function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false, realGit = false } = {}) {
+function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false, realGit = false, clipboardReader = async () => "" } = {}) {
   const counts = { html: 0, styles: 0, layout: 0, focus: 0, blur: 0, resize: 0, src: 0 };
   const events = new Map();
   const windowEvents = new Map();
@@ -107,6 +107,21 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     get textContent() { return this._text + this.children.map((child) => child.textContent).join(""); }
     set src(value) { counts.src++; this.attributes.src = value; }
     get src() { return this.attributes.src || ""; }
+    // Canvas stub: the overview paints its dome on one, and the tests care that
+    // it is driven without NaNs, not what it looks like.
+    getContext() {
+      if (this.tagName !== "CANVAS") return null;
+      this.canvasCalls ??= [];
+      const record = (name) => (...args) => { this.canvasCalls.push([name, ...args]); };
+      return {
+        setTransform: record("setTransform"), clearRect: record("clearRect"), beginPath: record("beginPath"),
+        moveTo: record("moveTo"), lineTo: record("lineTo"), closePath: record("closePath"), rect: record("rect"),
+        fill: record("fill"), stroke: record("stroke"), fillRect: record("fillRect"), clip: record("clip"),
+        save: record("save"), restore: record("restore"),
+        createRadialGradient: () => ({ addColorStop() {} }),
+        set fillStyle(value) {}, set strokeStyle(value) {}, set lineWidth(value) {},
+      };
+    }
     getAttribute(name) { return this.attributes[name] ?? null; }
     setAttribute(name, value) { this.attributes[name] = String(value); }
     removeAttribute(name) { delete this.attributes[name]; }
@@ -228,6 +243,14 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
   document.getElementById("tile-menu").hidden = true;
   const page = fs.readFileSync(path.join(__dirname, "..", "assets", "index.html"), "utf8");
   document.getElementById("appbar").innerHTML = page.match(/<header id="appbar">([\s\S]*?)<\/header>/)?.[1] || "";
+  const overviewHost = new Element("section");
+  overviewHost.id = "overview";
+  overviewHost.hidden = true;
+  overviewHost.rect = { left: 0, top: 54, width: 1400, height: 846 };
+  overviewHost.innerHTML = page.match(/<section id="overview"[^>]*>([\s\S]*?)<\/section>/)?.[1] || "";
+  document.body.appendChild(overviewHost);
+  const workspace = document.getElementById("stage");
+  for (const id of ["cards", "dividers", "drops"]) workspace.appendChild(document.getElementById(id));
 
   class Terminal {
     constructor(options) {
@@ -344,7 +367,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       "--font": '"JetBrains Mono", monospace', "--font-size": "14px", "--term-line-height": "1.25",
     })[name] || "" }),
     atob: (value) => Buffer.from(value, "base64").toString("binary"),
-    navigator: {},
+    navigator: { clipboard: { readText: clipboardReader } },
     console,
   });
   if (realGit) {
@@ -354,7 +377,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
   vm.runInContext(source + `
 measuredFont = fontIdentity({ family: "monospace", size: 14 });
 globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, browserFrames, gitPanel,
-  hello, measureCell, loadTerminalFont, syncConfiguredFont, get state() { return state; } };`, context);
+  hello, measureCell, loadTerminalFont, syncConfiguredFont, overview, openOverview, closeOverview, fitOverview, zoomOverview, overviewKey, selectOverview, pasteClipboard, get state() { return state; } };`, context);
   const advance = (duration) => {
     const target = clock + duration;
     for (let i = 0; i < 1000; i++) {
@@ -450,6 +473,148 @@ const openMenu = (app, id = 1) => {
 };
 const press = (app, key) => app.dispatch(app.document, "keydown", { key, preventDefault() {}, stopPropagation() {} });
 const test = (name, run) => { run(); console.log(`PASS ${name}`); };
+
+function overviewState() {
+  const first = pane(1), hidden = pane(2), other = pane(3);
+  first.scroll = 7;
+  hidden.x = 82;
+  const snapshot = state([first]);
+  snapshot.alive = [1, 2, 3];
+  snapshot.terminals.push(...[hidden, other].map((p) => ({ id: p.id, generation: 1, cols: p.iw, rows: p.ih })));
+  snapshot.status.zoom = true;
+  snapshot.overview = [
+    { index: 0, name: "Work", active: true, area: { x: 20, y: 0, w: 124, h: 40 }, panes: [first, hidden] },
+    { index: 1, name: "Research", active: false, area: { x: 20, y: 0, w: 124, h: 40 }, panes: [other] },
+  ];
+  return snapshot;
+}
+
+test("overview keeps live terminals and restores focus without resizing", () => {
+  const app = runtime(), snapshot = overviewState();
+  app.apply(snapshot);
+  const originals = [...app.panes.values()].map((p) => p.term);
+  const before = originals.map((t) => [t.cols, t.rows, t.buffer.active.viewportY]);
+  app.resetCounts();
+  app.sent.length = 0;
+  app.openOverview();
+  assert.equal(app.overview.active, true);
+  assert.equal(byID(app, "cards").parentNode.id, "overview-world");
+  assert.equal(app.panes.get(2).card.hidden, false);
+  assert.equal(app.panes.get(3).card.hidden, false);
+  assert.equal(byID(app, "sidebar").inert, true);
+  app.write(3, bytes("still running"), 1);
+  const camera = [app.overview.x, app.overview.y, app.overview.scale];
+  app.apply(structuredClone(snapshot));
+  assert.deepEqual([app.overview.x, app.overview.y, app.overview.scale], camera);
+  assert.match(originals[2].writes.at(-1).bytes.toString(), /still running/);
+  assert.equal(app.counts.resize, 0);
+  app.closeOverview();
+  assert.equal(byID(app, "cards").parentNode.id, "stage");
+  assert.equal(byID(app, "sidebar").inert, false);
+  assert.equal(app.document.activeElement, originals[0].textarea);
+  assert.equal(app.panes.get(2).card.hidden, true);
+  assert.equal(app.panes.get(3).card.hidden, true);
+  assert.deepEqual(originals.map((t) => [t.cols, t.rows, t.buffer.active.viewportY]), before);
+  assert.ok(originals.every((term, index) => term === app.panes.get(index + 1).term && !term.disposed));
+  assert.equal(app.counts.resize, 0);
+  assert.deepEqual(app.sent, []);
+});
+
+test("overview isolates input and supports keyboard selection", () => {
+  const app = runtime();
+  app.apply(overviewState());
+  app.sent.length = 0;
+  app.dispatch(app.document, "keydown", { key: "O", ctrlKey: true, shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.overview.active, true);
+  for (const key of ["x", "b", "v"]) press(app, key);
+  app.dispatch(app.document, "paste", { clipboardData: { getData: () => "blocked" }, preventDefault() {}, stopPropagation() {} });
+  const event = { target: app.panes.get(1).termEl, key: "x", preventDefault() {}, stopPropagation() {} };
+  for (const kind of ["mousedown", "pointerdown", "wheel", "click"]) app.dispatch(byID(app, "cards"), kind, event);
+  assert.deepEqual(app.sent, []);
+  press(app, "ArrowRight");
+  assert.equal(app.overview.selected, 2);
+  press(app, "Tab");
+  assert.equal(app.document.activeElement, byID(app, "overview-toggle"));
+  press(app, "Enter");
+  assert.deepEqual(app.sent, [{ t: "overviewSelect", id: 2 }]);
+  assert.equal(app.overview.active, false);
+});
+
+test("overview distinguishes pan from click and keeps camera finite", () => {
+  const app = runtime();
+  app.apply(overviewState());
+  app.openOverview();
+  app.sent.length = 0;
+  const viewport = byID(app, "overview");
+  const tile = app.overview.tiles[0];
+  // Tiles sit on a dome, so a tile's pixels are wherever its projected corners
+  // ended up -- not where multiplying its world position by the scale lands.
+  const at = (box) => ({
+    target: viewport, pointerId: 1, button: 0, preventDefault() {}, stopPropagation() {},
+    clientX: box.quad.reduce((sum, [x]) => sum + x, 0) / 4,
+    clientY: 54 + box.quad.reduce((sum, [, y]) => sum + y, 0) / 4,
+  });
+  assert.ok(tile.quad.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)));
+  const pointer = at(tile);
+  const previousX = app.overview.x;
+  app.dispatch(viewport, "pointerdown", pointer);
+  app.dispatch(viewport, "pointermove", { ...pointer, clientX: pointer.clientX + 50 });
+  app.dispatch(viewport, "pointerup", { ...pointer, clientX: pointer.clientX + 50 });
+  assert.equal(app.overview.active, true);
+  assert.equal(app.overview.x, previousX + 50);
+  assert.deepEqual(app.sent, []);
+  const before = app.overview.scale;
+  app.dispatch(viewport, "wheel", { ...pointer, deltaY: -150, deltaMode: 0 });
+  assert.ok(app.overview.scale > before);
+  app.zoomOverview(1e50);
+  app.zoomOverview(1e-50);
+  const retainedCamera = [app.overview.x, app.overview.y, app.overview.scale];
+  viewport.rect.width = 1;
+  viewport.rect.height = 1;
+  app.dispatchWindow("resize");
+  assert.deepEqual([app.overview.x, app.overview.y, app.overview.scale], retainedCamera);
+  app.fitOverview();
+  assert.ok([app.overview.x, app.overview.y, app.overview.scale].every(Number.isFinite));
+  assert.doesNotMatch(byID(app, "overview-map").innerHTML, /NaN|Infinity/);
+  viewport.rect.width = 1400;
+  viewport.rect.height = 846;
+  app.fitOverview();
+  const click = at(tile);
+  app.dispatch(viewport, "pointerdown", click);
+  app.dispatch(viewport, "pointerup", click);
+  assert.deepEqual(app.sent, [{ t: "overviewSelect", id: 1 }]);
+  // A point on the flat camera plane is not the same point on the dome once it
+  // is away from the centre: the projection has to be inverted, not divided.
+  const off = app.overview.tiles.at(-1);
+  assert.notDeepEqual(
+    [Math.round(at(off).clientX), Math.round(at(off).clientY)],
+    [Math.round(app.overview.x + (off.x + off.w / 2) * app.overview.scale), Math.round(54 + app.overview.y + (off.y + off.h / 2) * app.overview.scale)]);
+  app.sent.length = 0;
+  app.openOverview();
+  const far = at(app.overview.tiles.at(-1));
+  app.dispatch(viewport, "pointerdown", far);
+  app.dispatch(viewport, "pointerup", far);
+  assert.deepEqual(app.sent, [{ t: "overviewSelect", id: off.id }]);
+});
+
+test("overview respects modal state and removes closed terminals", () => {
+  const app = runtime(), snapshot = overviewState();
+  app.apply({ ...snapshot, prompt: { head: "draft", tail: "", targets: [] } });
+  app.openOverview();
+  assert.equal(app.overview.active, false);
+  app.apply(snapshot);
+  const field = byID(app, "directory-dialog").querySelector("input");
+  field.focus();
+  app.openOverview();
+  const removed = app.panes.get(3).term;
+  snapshot.alive = [1, 2];
+  snapshot.terminals.pop();
+  snapshot.overview.pop();
+  app.apply(snapshot);
+  assert.equal(removed.disposed, true);
+  app.closeOverview();
+  assert.equal(app.document.activeElement, field);
+});
 
 if (process.argv.includes("--benchmark")) {
   const app = runtime();
@@ -1926,6 +2091,17 @@ test("bundled xterm resynchronizes its scrollbar after a hidden resize", () => {
 });
 
 async function typographyChecks() {
+  let releaseClipboard;
+  const pasteApp = runtime({ clipboardReader: () => new Promise((resolve) => { releaseClipboard = resolve; }) });
+  pasteApp.apply(overviewState());
+  pasteApp.sent.length = 0;
+  const pendingPaste = pasteApp.pasteClipboard();
+  pasteApp.openOverview();
+  pasteApp.closeOverview();
+  releaseClipboard("delayed paste");
+  await pendingPaste;
+  assert.deepEqual(pasteApp.sent, []);
+  console.log("PASS overview cancels clipboard reads across entry and return");
   const microtasks = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
   const frames = async (app, count = 40) => {
     for (let i = 0; i < count; i++) {
@@ -2037,6 +2213,30 @@ async function typographyChecks() {
 async function realTerminalChecks() {
   global.self = globalThis;
   const { Terminal } = require(path.join(__dirname, "..", "assets", "vendor", "xterm.js"));
+  const overviewApp = runtime({ TerminalEngine: Terminal });
+  const overviewSnapshot = overviewState();
+  overviewApp.apply(overviewSnapshot);
+  const retained = [...overviewApp.panes.values()].map((p) => p.term);
+  for (let index = 0; index < retained.length; index++) {
+    overviewApp.write(index + 1, bytes(Array.from({ length: 90 }, (_, line) => `session ${index + 1} line ${line + 1}\r\n`).join("")), 1);
+    await retained[index].settle();
+  }
+  overviewApp.apply(overviewSnapshot);
+  const retainedBefore = retained.map((term) => ({
+    cols: term.cols, rows: term.rows, viewport: term.buffer.active.viewportY,
+    history: term.buffer.active.getLine(0).translateToString(true),
+  }));
+  overviewApp.openOverview();
+  overviewApp.zoomOverview(2);
+  overviewApp.write(3, bytes("hidden live output\r\n"), 1);
+  await retained[2].settle();
+  overviewApp.apply(overviewSnapshot);
+  overviewApp.closeOverview();
+  assert.deepEqual(retained.map((term) => ({ cols: term.cols, rows: term.rows, viewport: term.buffer.active.viewportY, history: term.buffer.active.getLine(0).translateToString(true) })), retainedBefore.map((before, index) => ({ ...before, viewport: before.viewport + (index === 2 ? 1 : 0) })));
+  assert.ok(retained.every((term, index) => term === overviewApp.panes.get(index + 1).term && !term.disposed));
+  assert.match(retained[2].buffer.active.getLine(retained[2].buffer.active.length - 2).translateToString(true), /hidden live output/);
+  for (const terminal of retained) terminal.dispose();
+  console.log("PASS bundled xterm overview preserves history, scroll and live hidden output");
   const app = runtime({ TerminalEngine: Terminal });
   const visible = pane();
   visible.iw = 82;

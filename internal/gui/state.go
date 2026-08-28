@@ -28,9 +28,10 @@ type stateOut struct {
 	ContentPadding int     `json:"contentPadding"`
 	TileArea       rectOut `json:"tileArea"`
 
-	Theme themeOut  `json:"theme"`
-	Font  fontOut   `json:"font"`
-	Panes []paneOut `json:"panes"`
+	Theme    themeOut             `json:"theme"`
+	Font     fontOut              `json:"font"`
+	Panes    []paneOut            `json:"panes"`
+	Overview []overviewSessionOut `json:"overview"`
 	// Alive is every pane in the window, including the ones belonging to
 	// sessions that are not on screen. The page keeps a terminal per pane and
 	// has to know the difference between a pane that has gone and a pane that
@@ -60,6 +61,14 @@ type terminalOut struct {
 	Generation uint64 `json:"generation"`
 	Cols       int    `json:"cols"`
 	Rows       int    `json:"rows"`
+}
+
+type overviewSessionOut struct {
+	Index  int       `json:"index"`
+	Name   string    `json:"name"`
+	Active bool      `json:"active"`
+	Area   rectOut   `json:"area"`
+	Panes  []paneOut `json:"panes"`
 }
 
 // welcomeOut is the first-run introduction: what feather is for, what it can
@@ -566,7 +575,28 @@ func (b *bridge) state() stateOut {
 		out.Help = helpRows(s.Cfg.Leader)
 	}
 
-	for _, other := range b.sessions.All() {
+	for index, other := range b.sessions.All() {
+		area := other.TilesArea()
+		group := overviewSessionOut{
+			Index: index, Name: other.Name, Active: other == s,
+			Area: rectOut{X: area.Min.X, Y: area.Min.Y, W: area.Dx(), H: area.Dy()},
+		}
+		for _, tile := range other.Root.Geometry(area, other.Cfg.Gap) {
+			if p := other.Pane(tile.Pane); p != nil {
+				inner := other.Inner(tile.Rect)
+				_, code, _ := p.Status()
+				group.Panes = append(group.Panes, paneOut{
+					Kind: p.Spec.Kind.String(), Generation: p.Generation, Dir: p.WorkDir(),
+					ID: int(p.ID), Number: other.Number(p.ID),
+					X: tile.Rect.Min.X, Y: tile.Rect.Min.Y, W: tile.Rect.Dx(), H: tile.Rect.Dy(),
+					IX: inner.Min.X, IY: inner.Min.Y, IW: inner.Dx(), IH: inner.Dy(),
+					Label: p.Spec.Label, Icon: p.Spec.Icon, Title: p.DisplayName(), Accent: hex(p.Accent),
+					Focused: p.ID == other.Focus, Marked: p.Marked, Activity: p.Activity,
+					Bell: p.Bell, Exited: !p.Running(), ExitCode: code, Scroll: p.Scroll(), WantMouse: p.WantsMouse(),
+				})
+			}
+		}
+		out.Overview = append(out.Overview, group)
 		for _, p := range other.Panes {
 			out.Alive = append(out.Alive, int(p.ID))
 			if p.Spec.Kind == core.KindTerm {

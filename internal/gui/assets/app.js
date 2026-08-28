@@ -29,6 +29,13 @@ const appbar = document.getElementById("appbar");
 const appContext = document.getElementById("app-context");
 const sidebarToggle = document.getElementById("sidebar-toggle");
 const tileMenu = document.getElementById("tile-menu");
+const overviewViewport = document.getElementById("overview");
+const overviewWorld = document.getElementById("overview-world");
+const overviewGroups = document.getElementById("overview-groups");
+const overviewToggle = document.getElementById("overview-toggle");
+const overviewMap = document.getElementById("overview-map");
+const overviewSurface = document.getElementById("overview-surface");
+const overview = { active: false, inputEpoch: 0, selected: null, x: 0, y: 0, scale: 1, intro: 1, width: 1, height: 1, tiles: [], groups: [], pointer: null, focus: null };
 
 // The panel is built once and then updated a region at a time. Rebuilding it
 // whole would be simpler, but the browser view holds a live viewport that must
@@ -112,6 +119,11 @@ const gitPanel = createGitPanel({ send, icon: chromeIcon });
 const report = (what) => window.__featherLog?.(what);
 
 appbar.addEventListener("click", (event) => {
+  if (event.target.closest("#overview-toggle")) {
+    toggleOverview();
+    return;
+  }
+  if (overview.active && !event.target.closest("[data-window]")) return;
   const git = event.target.closest("[data-app-git]");
   if (git) {
     gitPanel.openBranches();
@@ -328,6 +340,8 @@ function apply(s) {
   }
   drawStatus(s);
   drawOverlay(s);
+  overviewToggle.disabled = overviewBlocked(s);
+  if (overview.active && overviewBlocked(s)) closeOverview();
 }
 
 function applyTheme(s) {
@@ -455,6 +469,570 @@ function showSidebarFace(face) {
 
 const px = (v) => v + "px";
 
+// Overview
+// The overview is a dome, not a corkboard. World coordinates are flattened by
+// the camera, wrapped onto the inside of a sphere, then pushed through the same
+// perspective the browser applies to the cards. Cards, session plates, the dot
+// grid and hit testing all run through domeWrap, so the whole thing reads as
+// one curved surface instead of a flat sheet with decoration painted on it.
+const dome = { radius: 1200, depth: 3840, limit: 1.05 };
+
+function domeShape(size) {
+  dome.radius = Math.max(320, Math.hypot(size.w, size.h) * .43);
+  dome.depth = dome.radius * 2.8;
+  // Past the fold angle the perspective divide starts pulling points back
+  // towards the centre and the surface turns inside out. Stop well short of it;
+  // anything that reaches the clamp is faded away rather than drawn.
+  dome.limit = Math.min(1.05, Math.acos(1 / (dome.depth / dome.radius + 1)) * .84);
+}
+
+// domeWrap takes an offset from the viewport centre on the flat camera plane
+// and says where it sits in the browser's 3D space: the point itself, the tilt
+// that keeps a tile flat against the surface there, and where perspective puts
+// it on screen.
+function domeWrap(u, v) {
+  const distance = Math.hypot(u, v);
+  const raw = distance / dome.radius;
+  const angle = Math.min(dome.limit, raw);
+  const spread = distance < 1e-6 ? 1 : dome.radius * Math.sin(angle) / distance;
+  const z = dome.radius * (Math.cos(angle) - 1);
+  const k = dome.depth / (dome.depth - z);
+  const x = u * spread, y = v * spread;
+  const axis = distance < 1e-6 ? [0, 1] : [-v / distance, u / distance];
+  return { x, y, z, angle, raw, axis, screenX: x * k, screenY: y * k };
+}
+
+// domeUnwrap answers the opposite question -- which flat offset is under this
+// pixel -- which zooming needs so the point under the cursor stays put. The
+// mapping is radial and monotonic below the fold, so bisect the radius.
+function domeUnwrap(x, y) {
+  const distance = Math.hypot(x, y);
+  if (distance < 1e-6) return { u: 0, v: 0 };
+  let low = 0, high = dome.limit * dome.radius;
+  for (let i = 0; i < 26; i++) {
+    const mid = (low + high) / 2;
+    if (domeWrap(mid, 0).screenX < distance) low = mid;
+    else high = mid;
+  }
+  const reach = (low + high) / 2 / distance;
+  return { u: x * reach, v: y * reach };
+}
+
+// overviewCamera bundles one frame's projection so the cards, the canvas and
+// the hit test cannot drift apart.
+function overviewCamera(size) {
+  domeShape(size);
+  const cx = size.w / 2, cy = size.h / 2;
+  // The opening pull-back rides on top of the stored camera instead of inside
+  // it, so panning and zooming stay exact while it is still running.
+  const zoom = overview.intro;
+  const scale = overview.scale * zoom;
+  const originX = cx - (cx - overview.x) * zoom, originY = cy - (cy - overview.y) * zoom;
+  const flat = (wx, wy) => domeWrap(originX + wx * scale - cx, originY + wy * scale - cy);
+  const project = (wx, wy) => {
+    const point = flat(wx, wy);
+    return [cx + point.screenX, cy + point.screenY];
+  };
+  // place builds the CSS transform for a box of world size w by h hung from the
+  // world point (wx, wy). Pass a size to hang it from its centre -- tiles want
+  // that -- or zero to hang it from its own top-left corner.
+  const place = (wx, wy, w, h) => {
+    const point = flat(wx, wy);
+    return `translate3d(${cx + point.x}px, ${cy + point.y}px, ${point.z}px)` +
+      ` rotate3d(${point.axis[0]}, ${point.axis[1]}, 0, ${point.angle}rad) scale(${scale})` +
+      (w || h ? ` translate(${-w / 2}px, ${-h / 2}px)` : "");
+  };
+  // reach reports how far past the dome's usable arc a point has run: 0 while
+  // it is still projected faithfully, 1 once it has been clamped onto the rim.
+  // Past the clamp a tile keeps its size but loses its angle, so it smears
+  // across the rim edge-on. Fade those out rather than let them pile up.
+  const reach = (wx, wy) => Math.max(0, (flat(wx, wy).raw / dome.limit - .85) / .15);
+  // corners says where a tile's four corners actually land. A tile is a flat
+  // quad glued to the dome at its centre, so its corners ride that tangent
+  // plane -- project() would put them somewhere else, slightly wrong.
+  const corners = (box) => {
+    const point = flat(box.x + box.w / 2, box.y + box.h / 2);
+    const [ax, ay] = point.axis;
+    const cos = Math.cos(point.angle), sin = Math.sin(point.angle), rest = 1 - cos;
+    const right = [cos + ax * ax * rest, ax * ay * rest, -ay * sin];
+    const down = [ax * ay * rest, cos + ay * ay * rest, ax * sin];
+    return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+      const dx = sx * box.w / 2 * scale, dy = sy * box.h / 2 * scale;
+      const z = point.z + dx * right[2] + dy * down[2];
+      const k = dome.depth / (dome.depth - z);
+      return [cx + (point.x + dx * right[0] + dy * down[0]) * k, cy + (point.y + dx * right[1] + dy * down[1]) * k];
+    });
+  };
+  return { size, cx, cy, scale, x: originX, y: originY, flat, project, place, corners, reach };
+}
+
+// insideQuad is a point-in-convex-polygon test: the point is inside when it
+// stays on the same side of every edge.
+function insideQuad(quad, x, y) {
+  let side = 0;
+  for (let i = 0; i < quad.length; i++) {
+    const [ax, ay] = quad[i], [bx, by] = quad[(i + 1) % quad.length];
+    const cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+    if (!cross) continue;
+    const sign = cross > 0 ? 1 : -1;
+    if (side && sign !== side) return false;
+    side = sign;
+  }
+  return side !== 0;
+}
+
+// plateOutline walks a world-space rounded rectangle in short steps. Straight
+// edges have to be subdivided or they cut chords across the dome instead of
+// bending with it.
+function plateOutline(box, radius) {
+  const r = Math.max(0, Math.min(radius, box.w / 2, box.h / 2));
+  const x0 = box.x, y0 = box.y, x1 = box.x + box.w, y1 = box.y + box.h;
+  const points = [[x0 + r, y0]];
+  const edge = (ax, ay, bx, by) => {
+    for (let i = 1; i <= 10; i++) points.push([ax + (bx - ax) * i / 10, ay + (by - ay) * i / 10]);
+  };
+  const arc = (ax, ay, from) => {
+    for (let i = 1; i <= 5; i++) {
+      const a = from + i / 5 * Math.PI / 2;
+      points.push([ax + Math.cos(a) * r, ay + Math.sin(a) * r]);
+    }
+  };
+  edge(x0 + r, y0, x1 - r, y0);
+  arc(x1 - r, y0 + r, -Math.PI / 2);
+  edge(x1, y0 + r, x1, y1 - r);
+  arc(x1 - r, y1 - r, 0);
+  edge(x1 - r, y1, x0 + r, y1);
+  arc(x0 + r, y1 - r, Math.PI / 2);
+  edge(x0, y1 - r, x0, y0 + r);
+  arc(x0 + r, y0 + r, Math.PI);
+  return points;
+}
+
+function overviewBlocked(s) {
+  return !s || !!(s.palette || s.prompt || s.welcome || s.help?.length || directoryDialog.open || document.querySelector(".git-dialog-backdrop"));
+}
+
+function toggleOverview() {
+  if (overview.active) closeOverview();
+  else openOverview();
+}
+
+function openOverview() {
+  if (overview.active || overviewBlocked(state) || dividerLayer.classList.contains("resizing") || sideResize.classList.contains("dragging")) return;
+  overview.focus = document.activeElement;
+  closeTileMenu();
+  cancelDrag();
+  dragging = false;
+  overview.active = true;
+  overview.inputEpoch++;
+  overview.selected = state.panes?.find((p) => p.focused)?.id ?? null;
+  for (const pane of panes.values()) pane.term.blur();
+  for (const node of [rail, sidebar, composer, statusBar, appContext, sidebarToggle, stage]) node.inert = true;
+  document.body.classList.add("overview-open");
+  overviewToggle.setAttribute("aria-expanded", "true");
+  setHidden(overviewViewport, false);
+  overviewWorld.appendChild(cards);
+  cards.inert = true;
+  drawOverview(state);
+  fitOverview();
+  startOverviewIntro();
+  overviewViewport.focus({ preventScroll: true });
+}
+
+function closeOverview(restore = true) {
+  if (!overview.active) return;
+  overviewIntro = null;
+  overview.intro = 1;
+  overview.pointer = null;
+  overview.active = false;
+  overviewViewport.classList.remove("panning");
+  cards.inert = false;
+  // The dome placed every card with a transform; the stage places them with
+  // left and top, so hand them back untransformed.
+  for (const pane of panes.values()) {
+    setStyle(pane.card, "transform", "none");
+    setStyle(pane.card, "opacity", "");
+    setStyle(pane.card, "visibility", "");
+  }
+  stage.insertBefore(cards, dividerLayer);
+  for (const node of [rail, sidebar, composer, statusBar, appContext, sidebarToggle, stage]) node.inert = false;
+  document.body.classList.remove("overview-open");
+  overviewToggle.setAttribute("aria-expanded", "false");
+  setHidden(overviewViewport, true);
+  if (restore && overview.focus?.isConnected) overview.focus.focus({ preventScroll: true });
+  if (state) syncPanes(state);
+  overview.focus = null;
+}
+
+function selectOverview(id = overview.selected) {
+  if (!overview.tiles.some((tile) => tile.id === id)) return;
+  closeOverview(false);
+  send({ t: "overviewSelect", id });
+}
+
+function drawOverview(s) {
+  const groups = s.overview || [];
+  const columns = Math.max(1, Math.ceil(Math.sqrt(groups.length)));
+  const groupW = Math.max(840, ...groups.map((group) => group.area.w * cell.w));
+  const groupH = Math.max(480, ...groups.map((group) => group.area.h * cell.h));
+  // The header band has to clear the tiles' top corners, which ride above the
+  // dome surface where the session sits off to one side.
+  const gap = 120, header = 94;
+  overview.tiles = [];
+  overview.groups = [];
+  const visible = new Set();
+  const html = groups.map((group, index) => {
+    const x = index % columns * (groupW + gap);
+    const y = Math.floor(index / columns) * (groupH + header + gap);
+    overview.groups.push({ x, y, w: groupW, h: groupH + header });
+    const sx = groupW / Math.max(1, group.area.w * cell.w);
+    const sy = groupH / Math.max(1, group.area.h * cell.h);
+    for (const p of group.panes || []) {
+      visible.add(p.id);
+      const pane = ensurePane(p, s);
+      const box = {
+        id: p.id, x: x + (p.x - group.area.x) * cell.w * sx,
+        y: y + header + (p.y - group.area.y) * cell.h * sy,
+        w: Math.max(1, p.w * cell.w * sx), h: Math.max(1, p.h * cell.h * sy),
+      };
+      overview.tiles.push(box);
+      const { card, termEl, term } = pane;
+      const revealed = card.hidden;
+      setHidden(card, false);
+      // The dome transform carries the position, so the card sits at the
+      // container origin and drawOverviewCamera moves it from there.
+      setStyle(card, "left", "0px");
+      setStyle(card, "top", "0px");
+      setStyle(card, "width", px(box.w));
+      setStyle(card, "height", px(box.h));
+      setStyle(card, "--card-accent", p.accent);
+      card.classList.toggle("focused", group.active && p.focused);
+      card.classList.toggle("marked", p.marked);
+      card.classList.toggle("exited", p.exited);
+      card.setAttribute("aria-label", `${group.name} · ${p.title || p.label}`);
+      drawTitle(pane, p);
+      const contentW = Math.max(1, pane.cols * cell.w);
+      const contentH = Math.max(1, pane.rows * cell.h);
+      const top = s.titleHeight || 48, padding = s.contentPadding || 14;
+      const scale = Math.max(.001, Math.min((box.w - padding * 2) / contentW, (box.h - top - padding * 2) / contentH, 1));
+      setStyle(termEl, "width", px(contentW));
+      setStyle(termEl, "height", px(contentH));
+      setStyle(termEl, "left", px(Math.max(padding, (box.w - contentW * scale) / 2)));
+      setStyle(termEl, "top", px(top + padding));
+      setStyle(termEl, "transform", `scale(${scale})`);
+      if (revealed) term.refresh(0, term.rows - 1);
+    }
+    return `<section class="overview-group${group.active ? " current" : ""}">` +
+      `<h2>${esc(group.name)} <span>${(group.panes || []).length} ${(group.panes || []).length === 1 ? "tile" : "tiles"}${group.active ? " · Current session" : ""}</span></h2>` +
+      (!(group.panes || []).length ? `<p class="overview-empty">No tiles in this session</p>` : "") + `</section>`;
+  }).join("");
+  for (const [id, pane] of panes) if (!visible.has(id)) setHidden(pane.card, true);
+  if (!visible.has(overview.selected)) overview.selected = overview.tiles[0]?.id ?? null;
+  overview.width = Math.max(1, ...overview.groups.map((group) => group.x + group.w));
+  overview.height = Math.max(1, ...overview.groups.map((group) => group.y + group.h));
+  paint(overviewGroups, html);
+  document.getElementById("overview-count").textContent = `${groups.length} ${groups.length === 1 ? "session" : "sessions"} · ${visible.size} ${visible.size === 1 ? "tile" : "tiles"}`;
+  drawOverviewCamera();
+}
+
+// The dome only reads as one curved surface once you have seen it move, so
+// opening the overview is a step back from the desk rather than a cut. The
+// animation lives in overview.intro and any input snaps it to its end.
+let overviewIntro = null;
+
+function startOverviewIntro() {
+  overviewIntro = null;
+  overview.intro = 1;
+  if (motionPreference?.matches) return;
+  const token = {};
+  overviewIntro = token;
+  overview.intro = 1.42;
+  const began = Date.now();
+  const step = () => {
+    if (!overview.active || overviewIntro !== token) return;
+    const t = Math.min(1, (Date.now() - began) / 460);
+    overview.intro = 1 + .42 * Math.pow(1 - t, 3);
+    drawOverviewCamera();
+    if (t < 1) requestAnimationFrame(step);
+    else overviewIntro = null;
+  };
+  requestAnimationFrame(step);
+  drawOverviewCamera();
+}
+
+function settleOverviewIntro() {
+  if (overview.intro === 1) return;
+  overviewIntro = null;
+  overview.intro = 1;
+  drawOverviewCamera();
+}
+
+function overviewSize() {
+  const rect = overviewViewport.getBoundingClientRect();
+  return { w: Math.max(1, rect.width), h: Math.max(1, rect.height), left: rect.left, top: rect.top };
+}
+
+function fitOverview() {
+  overviewIntro = null;
+  overview.intro = 1;
+  const size = overviewSize();
+  // Leave the dome room to curve around the sessions: filling the frame edge to
+  // edge flattens the whole effect back into a wall of tiles.
+  overview.scale = Math.max(.01, Math.min(1, Math.max(1, size.w * .76) / overview.width, Math.max(1, size.h * .70) / overview.height));
+  overview.x = (size.w - overview.width * overview.scale) / 2;
+  overview.y = 72 + (Math.max(1, size.h - 190) - overview.height * overview.scale) / 2;
+  drawOverviewCamera();
+}
+
+function zoomOverview(factor, x, y) {
+  settleOverviewIntro();
+  const size = overviewSize();
+  domeShape(size);
+  // Anchor the zoom on the flat point under the cursor, not the pixel: on a
+  // curved surface those are different places once you leave the centre.
+  const anchor = domeUnwrap((x ?? size.w / 2) - size.w / 2, (y ?? size.h / 2) - size.h / 2);
+  const flatX = anchor.u + size.w / 2, flatY = anchor.v + size.h / 2;
+  const scale = Math.max(.01, Math.min(2.5, overview.scale * factor));
+  const ratio = scale / overview.scale;
+  overview.x = flatX - (flatX - overview.x) * ratio;
+  overview.y = flatY - (flatY - overview.y) * ratio;
+  overview.scale = scale;
+  drawOverviewCamera();
+}
+
+function drawOverviewCamera() {
+  const size = overviewSize();
+  const camera = overviewCamera(size);
+  setStyle(overviewWorld, "--dome-depth", px(dome.depth));
+  const sections = overviewGroups.children || [];
+  // Session labels hang from the top centre of their plate. Out at the corner
+  // the tangent plane is steep enough that the text reads as a glitch, and it
+  // fights the first tile's raised corner for the same pixels.
+  overview.groups.forEach((group, index) => {
+    if (!sections[index]) return;
+    const gone = camera.reach(group.x + group.w / 2, group.y + 14);
+    setStyle(sections[index], "opacity", gone ? String(Math.max(0, 1 - gone).toFixed(3)) : "");
+    setStyle(sections[index], "visibility", gone < 1 ? "" : "hidden");
+    if (gone < 1) setStyle(sections[index], "transform", camera.place(group.x + group.w / 2, group.y + 14, 0, 0) + " translate(-50%, 0)");
+  });
+  for (const tile of overview.tiles) {
+    const gone = camera.reach(tile.x + tile.w / 2, tile.y + tile.h / 2);
+    tile.quad = gone < 1 ? camera.corners(tile) : null;
+    const pane = panes.get(tile.id);
+    if (!pane) continue;
+    setStyle(pane.card, "opacity", gone ? String(Math.max(0, 1 - gone).toFixed(3)) : "");
+    setStyle(pane.card, "visibility", gone < 1 ? "" : "hidden");
+    if (gone < 1) setStyle(pane.card, "transform", camera.place(tile.x + tile.w / 2, tile.y + tile.h / 2, tile.w, tile.h));
+  }
+  drawOverviewSurface(camera);
+  document.getElementById("overview-zoom").textContent = `${Math.round(overview.scale * 100)}%`;
+  for (const [id, pane] of panes) pane.card.classList.toggle("overview-selected", id === overview.selected);
+  const margin = 50;
+  // The dome shows more world than a flat camera would, so ask it how far the
+  // screen edges actually reach rather than dividing by the scale.
+  const vw = 2 * Math.abs(domeUnwrap(size.w / 2, 0).u) / overview.scale;
+  const vh = 2 * Math.abs(domeUnwrap(0, size.h / 2).v) / overview.scale;
+  const vx = (size.w / 2 - overview.x) / overview.scale - vw / 2;
+  const vy = (size.h / 2 - overview.y) / overview.scale - vh / 2;
+  paint(overviewMap, `<svg viewBox="${-margin} ${-margin} ${overview.width + margin * 2} ${overview.height + margin * 2}" preserveAspectRatio="xMidYMid meet">` +
+    overview.tiles.map((tile) => `<rect class="map-tile${tile.id === overview.selected ? " selected" : ""}" x="${tile.x}" y="${tile.y}" width="${tile.w}" height="${tile.h}" rx="8"/>`).join("") +
+    `<rect class="map-viewport" x="${vx}" y="${vy}" width="${vw}" height="${vh}"/></svg>`);
+}
+
+// drawOverviewSurface paints the ground the sessions rest on: one bounded plate
+// for the whole workspace, a session plate per group, and a dot grid that bends
+// with them. Canvas rather than CSS because every dot needs its own projection.
+function drawOverviewSurface(camera) {
+  const ctx = overviewSurface?.getContext?.("2d");
+  if (!ctx) return;
+  const size = camera.size;
+  const ratio = Math.min(2, window.devicePixelRatio || 1);
+  const width = Math.max(1, Math.round(size.w * ratio)), height = Math.max(1, Math.round(size.h * ratio));
+  if (overviewSurface.width !== width) overviewSurface.width = width;
+  if (overviewSurface.height !== height) overviewSurface.height = height;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, size.w, size.h);
+  if (!overview.groups.length) return;
+  const trace = (box, radius) => {
+    ctx.beginPath();
+    const points = plateOutline(box, radius);
+    for (let i = 0; i < points.length; i++) {
+      const [x, y] = camera.project(points[i][0], points[i][1]);
+      if (i) ctx.lineTo(x, y);
+      else ctx.moveTo(x, y);
+    }
+    ctx.closePath();
+  };
+  const pad = 230;
+  const field = { x: -pad, y: -pad, w: overview.width + pad * 2, h: overview.height + pad * 2 };
+  ctx.lineWidth = 1;
+  trace(field, 90);
+  ctx.fillStyle = "#111314";
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  // A soft lift under the middle of the dome. The vignette darkens the rim in
+  // screen space; this is the other half of the same gradient, and without it
+  // the surface reads as flat paper with a shadow drawn on it.
+  const lift = ctx.createRadialGradient(camera.cx, camera.cy * .92, 0, camera.cx, camera.cy * .92, Math.hypot(size.w, size.h) * .5);
+  lift.addColorStop(0, "#2b2e32d6");
+  lift.addColorStop(.55, "#1d1f228c");
+  lift.addColorStop(1, "#11131400");
+  ctx.fillStyle = lift;
+  ctx.fillRect(0, 0, size.w, size.h);
+  // Keep the dots roughly a constant distance apart on screen by doubling the
+  // world step as the camera pulls back; otherwise they fuse into a haze.
+  let step = 26;
+  while (step * camera.scale < 15) step *= 2;
+  while (step * camera.scale > 46) step /= 2;
+  const reach = dome.radius * dome.limit;
+  const minX = Math.max(field.x, (camera.cx - reach - camera.x) / camera.scale);
+  const maxX = Math.min(field.x + field.w, (camera.cx + reach - camera.x) / camera.scale);
+  const minY = Math.max(field.y, (camera.cy - reach - camera.y) / camera.scale);
+  const maxY = Math.min(field.y + field.h, (camera.cy + reach - camera.y) / camera.scale);
+  ctx.fillStyle = "#9aa0a64a";
+  for (let wy = Math.ceil(minY / step) * step; wy <= maxY; wy += step) {
+    for (let wx = Math.ceil(minX / step) * step; wx <= maxX; wx += step) {
+      const [x, y] = camera.project(wx, wy);
+      if (x < -2 || y < -2 || x > size.w + 2 || y > size.h + 2) continue;
+      ctx.fillRect(x - .7, y - .7, 1.4, 1.4);
+    }
+  }
+  ctx.restore();
+  ctx.strokeStyle = "#ffffff10";
+  trace(field, 90);
+  ctx.stroke();
+  if (overview.groups.length > 1) for (const group of overview.groups) {
+    trace({ x: group.x - 34, y: group.y - 26, w: group.w + 68, h: group.h + 52 }, 28);
+    ctx.fillStyle = group.active ? "#ffffff09" : "#ffffff04";
+    ctx.fill();
+    ctx.strokeStyle = group.active ? "#ffffff26" : "#ffffff12";
+    ctx.stroke();
+  }
+  // Anything further out than the dome's arc gets clamped onto the rim, where a
+  // long straight edge collapses into a hard circle. Dissolve the last stretch
+  // so the surface curves away into black instead of ending on a drawn line.
+  const rim = dome.radius * Math.sin(dome.limit) * dome.depth / (dome.depth - dome.radius * (Math.cos(dome.limit) - 1));
+  const edge = ctx.createRadialGradient(camera.cx, camera.cy, rim * .9, camera.cx, camera.cy, rim);
+  edge.addColorStop(0, "#00000000");
+  edge.addColorStop(1, "#000000ff");
+  ctx.globalCompositeOperation = "destination-out";
+  ctx.fillStyle = edge;
+  ctx.fillRect(0, 0, size.w, size.h);
+  ctx.globalCompositeOperation = "source-over";
+}
+
+function overviewHit(e) {
+  const size = overviewSize();
+  const x = e.clientX - size.left, y = e.clientY - size.top;
+  // Tiles are quads on a curved surface, so test the projected corners instead
+  // of inverting the projection. Later tiles paint over earlier ones.
+  for (let i = overview.tiles.length - 1; i >= 0; i--) {
+    const tile = overview.tiles[i];
+    if (tile.quad && insideQuad(tile.quad, x, y)) return tile;
+  }
+  return null;
+}
+
+function overviewKey(e) {
+  const shortcut = (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "o";
+  if (!overview.active && !shortcut) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  if (shortcut) { if (!e.repeat) toggleOverview(); return true; }
+  if (e.key === "Escape") closeOverview();
+  else if (e.key === "0") fitOverview();
+  else if (e.key === "+" || e.key === "=") zoomOverview(1.2);
+  else if (e.key === "-") zoomOverview(1 / 1.2);
+  else if (e.key === "Enter" || e.key === " ") {
+    if (e.target?.closest?.(".overview-toolbar button,#overview-toggle,[data-window]")) { if (!e.repeat) e.target.closest("button").click(); }
+    else selectOverview();
+  } else if (e.key === "Tab") {
+    const controls = [overviewToggle, ...overviewViewport.querySelectorAll("button")];
+    const index = controls.indexOf(document.activeElement);
+    controls[(index + (e.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
+  } else if (e.key.startsWith("Arrow")) {
+    const from = overview.tiles.find((tile) => tile.id === overview.selected);
+    if (from) {
+      const horizontal = e.key === "ArrowLeft" || e.key === "ArrowRight";
+      const direction = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
+      const candidates = overview.tiles.filter((tile) => tile.id !== from.id).map((tile) => {
+        const dx = tile.x + tile.w / 2 - from.x - from.w / 2;
+        const dy = tile.y + tile.h / 2 - from.y - from.h / 2;
+        return { tile, forward: (horizontal ? dx : dy) * direction, cross: Math.abs(horizontal ? dy : dx) };
+      }).filter((item) => item.forward > 0).sort((a, b) => a.forward + a.cross * 2 - b.forward - b.cross * 2);
+      if (candidates.length) {
+        const tile = candidates[0].tile;
+        overview.selected = tile.id;
+        const size = overviewSize();
+        overview.x = size.w / 2 - (tile.x + tile.w / 2) * overview.scale;
+        overview.y = size.h / 2 - (tile.y + tile.h / 2) * overview.scale;
+        drawOverviewCamera();
+      }
+    }
+  }
+  return true;
+}
+
+overviewViewport.addEventListener("wheel", (e) => {
+  if (!overview.active) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const size = overviewSize();
+  const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? size.h : 1);
+  zoomOverview(Math.exp(-Math.max(-300, Math.min(300, delta)) * .002), e.clientX - size.left, e.clientY - size.top);
+}, { passive: false, capture: true });
+
+overviewViewport.addEventListener("pointerdown", (e) => {
+  if (!overview.active || e.button !== 0 || e.target.closest(".overview-toolbar")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  overviewViewport.focus({ preventScroll: true });
+  overviewViewport.setPointerCapture(e.pointerId);
+  // Read the hit against what is on screen right now, then land the opening
+  // animation: settling first would move the tiles out from under the press.
+  const hit = overviewHit(e)?.id;
+  settleOverviewIntro();
+  overview.pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, cameraX: overview.x, cameraY: overview.y, tile: hit, moved: false };
+}, true);
+
+overviewViewport.addEventListener("pointermove", (e) => {
+  const pointer = overview.pointer;
+  if (!pointer || pointer.id !== e.pointerId) return;
+  const dx = e.clientX - pointer.x, dy = e.clientY - pointer.y;
+  if (!pointer.moved && Math.hypot(dx, dy) < 6) return;
+  pointer.moved = true;
+  overviewViewport.classList.add("panning");
+  overview.x = pointer.cameraX + dx;
+  overview.y = pointer.cameraY + dy;
+  drawOverviewCamera();
+});
+
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  overviewViewport.addEventListener(type, (e) => {
+    const pointer = overview.pointer;
+    if (!pointer || pointer.id !== e.pointerId) return;
+    overview.pointer = null;
+    overviewViewport.classList.remove("panning");
+    if (overviewViewport.hasPointerCapture(e.pointerId)) overviewViewport.releasePointerCapture(e.pointerId);
+    if (type === "pointerup" && !pointer.moved && pointer.tile != null) selectOverview(pointer.tile);
+  });
+}
+
+for (const type of ["mousedown", "click", "dblclick", "contextmenu"]) {
+  overviewViewport.addEventListener(type, (e) => {
+    if (!overview.active || e.target.closest(".overview-toolbar")) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+}
+
+document.getElementById("overview-fit").addEventListener("click", fitOverview);
+document.getElementById("overview-in").addEventListener("click", () => zoomOverview(1.2));
+document.getElementById("overview-out").addEventListener("click", () => zoomOverview(1 / 1.2));
+document.getElementById("overview-close").addEventListener("click", () => closeOverview());
+window.addEventListener("resize", () => { if (overview.active) drawOverviewCamera(); });
+
 // cellsToPixels converts a rectangle Go described in cells, taking the outer
 // padding into account. Positions inside the stage are relative to it, so the
 // padding is already gone.
@@ -481,6 +1059,13 @@ function syncPanes(s) {
     resizeTerm(pane, terminal.cols, terminal.rows);
   }
 
+  if (overview.active) {
+    const alive = new Set(s.alive || []);
+    for (const id of panes.keys()) if (!alive.has(id)) disposePane(id);
+    drawOverview(s);
+    return;
+  }
+
   for (const p of s.panes || []) {
     seen.add(p.id);
     const pane = ensurePane(p, s);
@@ -489,6 +1074,8 @@ function syncPanes(s) {
     const { card } = pane;
     const revealed = card.hidden;
     setHidden(card, false);
+    card.classList.remove("overview-selected");
+    card.removeAttribute("aria-label");
     setStyle(card, "left", px(box.left));
     setStyle(card, "top", px(box.top));
     setStyle(card, "width", px(box.width));
@@ -544,6 +1131,7 @@ function disposePane(id) {
 
 function syncTerm(pane, p, revealed) {
   const { termEl, term } = pane;
+  setStyle(termEl, "transform", "none");
   // Content insets
   setStyle(termEl, "left", px((p.ix - p.x) * cell.w));
   setStyle(termEl, "top", px((p.iy - p.y) * cell.h));
@@ -1024,6 +1612,7 @@ function hideGhost() {
 // A tile is picked up by its header. The buttons in the header are not part of
 // the grip, or every click on one would start a drag first.
 cards.addEventListener("pointerdown", (e) => {
+  if (overview.active) return;
   const grip = e.target.closest?.(".grip");
   if (!grip || e.button !== 0) return;
   const id = Number(grip.dataset.grip);
@@ -1033,6 +1622,7 @@ cards.addEventListener("pointerdown", (e) => {
 });
 
 cards.addEventListener("mousedown", (e) => {
+  if (overview.active) return;
   const button = e.target.closest?.(".tool");
   if (!button) return;
   e.preventDefault();
@@ -1890,14 +2480,15 @@ function typingInChrome() {
   // silently swallowed every key the moment a pane produced output.
   if (!at || at.classList?.contains("xterm-helper-textarea")) return false;
   if (at.closest?.("#browser-host") && !(state?.sidebar?.open && state.sidebar.tab === "browser")) return false;
-  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger,[data-git-ui],#app-context,#sidebar-toggle,#side-head button,button[data-tab],[data-window],[data-row]");
+  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,button[data-tab],[data-window],[data-row]");
 }
 
 document.addEventListener(
   "keydown",
   (e) => {
+    if (overviewKey(e)) return;
     if (e.target?.closest?.("[data-git-ui]")) return;
-    const navigation = e.target?.closest?.("#sidebar-toggle,.web-back,button[data-tab],#side-head [data-cmd]");
+    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,button[data-tab],#side-head [data-cmd]");
     if (navigation && (e.key === "Enter" || e.key === " ") && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       e.stopPropagation();
@@ -1979,9 +2570,10 @@ async function copySelection() {
 }
 
 async function pasteClipboard() {
+  const epoch = overview.inputEpoch;
   try {
     const text = await navigator.clipboard.readText();
-    if (text) send({ t: "paste", text });
+    if (text && !overview.active && epoch === overview.inputEpoch) send({ t: "paste", text });
   } catch {
     /* Same. */
   }
@@ -1990,6 +2582,11 @@ async function pasteClipboard() {
 // A paste that arrives as a DOM event (some webviews deliver it this way even
 // when the shortcut was handled) still reaches the pane.
 document.addEventListener("paste", (e) => {
+  if (overview.active) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
   if (typingInChrome()) return;
   const text = e.clipboardData?.getData("text");
   if (text) {
@@ -2036,6 +2633,7 @@ let dragging = false;
 cards.addEventListener(
   "mousedown",
   (e) => {
+    if (overview.active) return;
     if (e.target.closest(".tool, .web-bar, .web-start, .grip")) return;
     const at = toCell(e);
     const pane = paneAt(e);
@@ -2067,6 +2665,7 @@ window.addEventListener("mouseup", (e) => {
 cards.addEventListener(
   "wheel",
   (e) => {
+    if (overview.active) return;
     if (e.target.closest(".web-view, .web-bar")) return;
     const at = toCell(e);
     // Go owns the scroll position either way, so that leader-[ and the wheel
@@ -2421,6 +3020,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 cards.addEventListener("click", (event) => {
+  if (overview.active) return;
   if (event.detail !== 0) return;
   const trigger = event.target.closest(".tile-menu-trigger");
   if (trigger) openTileMenu(Number(trigger.dataset.menu), trigger);
