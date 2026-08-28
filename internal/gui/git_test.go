@@ -225,3 +225,48 @@ func TestRepoSerializationPreservesPartialChangesAndHead(t *testing.T) {
 		t.Fatalf("serialized status = %+v", status)
 	}
 }
+
+func TestHiddenSidebarKeepsWorkspaceAndGitContext(t *testing.T) {
+	b, root, _ := gitBridge(t)
+	s := b.session()
+	s.Sidebar = false
+	s.SetRepoStatus(repo.Read(root))
+	context := b.sidebar()
+	if context.Open || context.Space.Path != root || context.Space.Name != s.Name || context.Space.Branch != "main" {
+		t.Fatalf("hidden workspace = %+v", context)
+	}
+	if !context.Repo.Git || context.Repo.Root != root || context.Repo.Session != b.gitSessionID(s) ||
+		context.Repo.Branch != "main" {
+		t.Fatalf("hidden repository = %+v", context.Repo)
+	}
+	if len(context.Items) != 0 || len(context.Events) != 0 || len(context.Openers) != 0 {
+		t.Fatal("hidden sidebar populated detailed sections")
+	}
+}
+
+func TestInitiallyHiddenGUIReadsRepositoryContext(t *testing.T) {
+	b, root, _ := gitBridge(t)
+	s := b.session()
+	s.Sidebar = false
+	s.ViewLayout = &core.ViewLayout{}
+	if b.sidebar().Repo.Git {
+		t.Fatal("fixture already had repository status")
+	}
+	b.sessions.Tick()
+	timeout := time.After(5 * time.Second)
+	for {
+		context := b.sidebar()
+		if context.Repo.Git {
+			if context.Open || context.Repo.Root != root || context.Repo.Branch != "main" ||
+				context.Repo.Session != b.gitSessionID(s) {
+				t.Fatalf("initial hidden repository = %+v", context.Repo)
+			}
+			return
+		}
+		select {
+		case <-b.notifier.Wake:
+		case <-timeout:
+			t.Fatal("hidden GUI did not read repository status")
+		}
+	}
+}

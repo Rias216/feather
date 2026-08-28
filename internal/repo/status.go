@@ -209,6 +209,27 @@ func Parse(out *Status, data []byte) {
 			out.Files = append(out.Files, File{Path: rec[2:], Code: "?", Unstaged: true, WorktreeCode: "?"})
 		}
 	}
+	byPath := make(map[string]int, len(out.Files))
+	files := out.Files[:0]
+	for _, file := range out.Files {
+		if index, exists := byPath[file.Path]; exists {
+			previous := &files[index]
+			previous.Staged = previous.Staged || file.Staged
+			previous.Unstaged = previous.Unstaged || file.Unstaged
+			if file.Staged {
+				previous.Code, previous.IndexCode = file.Code, file.IndexCode
+				previous.OriginalPath = file.OriginalPath
+			}
+			if file.Unstaged {
+				previous.WorktreeCode = file.WorktreeCode
+			}
+			continue
+		}
+		byPath[file.Path] = len(files)
+		files = append(files, file)
+	}
+	out.Files = files
+	out.total = len(files)
 }
 
 func branchLine(out *Status, rest string) {

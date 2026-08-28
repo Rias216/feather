@@ -84,6 +84,21 @@ func TestParseKeepsPathsWithSpacesWhole(t *testing.T) {
 	}
 }
 
+func TestParseCombinesStagedDeletionAndUntrackedReplacement(t *testing.T) {
+	var status Status
+	Parse(&status, rec(
+		"1 D. N... 100644 000000 000000 aaa bbb replaced.txt",
+		"? replaced.txt",
+	))
+	if status.Staged != 1 || status.Untracked != 1 || status.Total() != 1 || len(status.Files) != 1 {
+		t.Fatalf("replacement status = %+v", status)
+	}
+	file := status.Files[0]
+	if !file.Staged || !file.Unstaged || file.IndexCode != "D" || file.WorktreeCode != "?" {
+		t.Fatalf("replacement file = %+v", file)
+	}
+}
+
 func TestParseNamesADetachedHeadAfterItsCommit(t *testing.T) {
 	var s Status
 	Parse(&s, rec(

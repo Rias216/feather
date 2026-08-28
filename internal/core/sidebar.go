@@ -250,14 +250,14 @@ const (
 // readTree refreshes the git status behind the panel, on a goroutine, at a rate
 // that depends on whether anything is likely to be changing.
 func (s *Session) readTree() {
-	if !s.Sidebar {
+	if !s.Sidebar && s.ViewLayout == nil && !s.SelectWithMouse {
 		return
 	}
 	dir := s.Workspace().Path
 	root, _ := repo.Root(dir)
 	every := treeQuiet
 	for _, p := range s.Panes {
-		if w := s.Work(p.ID); w == "working" || w == "running" {
+		if w := s.Work(p.ID); s.Sidebar && (w == "working" || w == "running") {
 			every = treeBusy
 			break
 		}

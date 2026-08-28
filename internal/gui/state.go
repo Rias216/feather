@@ -723,10 +723,6 @@ func (b *bridge) sidebar() sidebarOut {
 		W:    rect.Dx(),
 		Tab:  s.SideTab.String(), BrowserTabs: s.Browser.Tabs(), BrowserOwner: s.BrowserOwner, Guide: browse.Guide, GuidePath: s.Browser.GuidePath,
 	}
-	if !out.Open {
-		return out
-	}
-
 	space := s.Workspace()
 	name := s.Name
 	if name == "" {
@@ -744,6 +740,11 @@ func (b *bridge) sidebar() sidebarOut {
 	}
 	if s.LayoutHint != nil {
 		out.Space.Layout = s.LayoutHint.String()
+	}
+	out.Repo = tree(s)
+	out.Repo.Session = b.gitSessionID(s)
+	if !out.Open {
+		return out
 	}
 
 	for i, id := range s.Order() {
@@ -810,8 +811,6 @@ func (b *bridge) sidebar() sidebarOut {
 		out.Bookmarks = append(out.Bookmarks, linkOut{URL: url, Label: core.PrettyURL(url)})
 	}
 
-	out.Repo = tree(s)
-	out.Repo.Session = b.gitSessionID(s)
 	if id, ok := s.Attention(); ok {
 		if p := s.Pane(id); p != nil {
 			out.Attention = &attentionOut{
