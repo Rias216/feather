@@ -35,7 +35,7 @@ const overviewGroups = document.getElementById("overview-groups");
 const overviewToggle = document.getElementById("overview-toggle");
 const overviewMap = document.getElementById("overview-map");
 const overviewSurface = document.getElementById("overview-surface");
-const overview = { active: false, inputEpoch: 0, selected: null, x: 0, y: 0, scale: 1, intro: 1, width: 1, height: 1, tiles: [], groups: [], pointer: null, focus: null };
+const overview = { active: false, inputEpoch: 0, selected: null, x: 0, y: 0, scale: 1, fit: 1, intro: 1, width: 1, height: 1, tiles: [], groups: [], pointer: null, focus: null };
 
 // The panel is built once and then updated a region at a time. Rebuilding it
 // whole would be simpler, but the browser view holds a live viewport that must
@@ -365,6 +365,7 @@ function applyTheme(s) {
   if (s.contentPadding) setStyle(root, "--card-pad", s.contentPadding + "px");
   if (s.font?.family) setStyle(root, "--font", s.font.family);
   if (s.font?.size) setStyle(root, "--font-size", s.font.size + "px");
+  shadeGround(t);
 }
 
 // layoutStage keeps the two halves of the window exactly where Go put them:
@@ -475,15 +476,53 @@ const px = (v) => v + "px";
 // perspective the browser applies to the cards. Cards, session plates, the dot
 // grid and hit testing all run through domeWrap, so the whole thing reads as
 // one curved surface instead of a flat sheet with decoration painted on it.
-const dome = { radius: 1200, depth: 3840, limit: 1.05 };
+const dome = { radius: 1600, depth: 5760, limit: 1.13, lean: 0 };
+
+// The ground is painted on a canvas, which cannot read the stylesheet's tokens,
+// so the planes it needs are mixed here from the same nine configured colours.
+// Keep these in step with --plane-sunk and --plane-void.
+const ground = { void: "#0d0e0f", plate: "#111213", lift: "rgba(255,255,255,.03)", dot: "rgba(140,145,150,.3)", edge: "rgba(255,255,255,.06)", plateEdge: "rgba(255,255,255,.09)" };
+
+function readInk(value) {
+  const hex = String(value || "").trim().replace(/^#/, "");
+  const full = hex.length === 3 ? [...hex].map((c) => c + c).join("") : hex;
+  const n = parseInt(full.slice(0, 6), 16);
+  return full.length >= 6 && Number.isFinite(n) ? [n >> 16 & 255, n >> 8 & 255, n & 255] : [22, 23, 24];
+}
+
+const mixInk = (a, b, amount) => a.map((v, i) => Math.round(v + (b[i] - v) * amount));
+const ink = (rgb, alpha = 1) => `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+
+function shadeGround(theme) {
+  const bg = readInk(theme?.background), surface = readInk(theme?.surface), dim = readInk(theme?.dim);
+  ground.void = ink(mixInk(bg, [0, 0, 0], .62));
+  ground.plate = ink(mixInk(bg, [0, 0, 0], .38));
+  // Two steps of value across the ground -- lit in the middle, falling back to
+  // the sunk plane at the rim, with the void below both. Same logic as the
+  // rail's well, laid on its side.
+  ground.lift = ink(mixInk(bg, readInk(theme?.surfaceHi), .55), .62);
+  ground.dot = ink(dim, .3);
+  ground.edge = ink(dim, .14);
+  ground.plateEdge = ink(dim, .24);
+}
 
 function domeShape(size) {
-  dome.radius = Math.max(320, Math.hypot(size.w, size.h) * .43);
-  dome.depth = dome.radius * 2.8;
+  // A wide dome: the arc that matters is the one the viewport sits on, and at
+  // this radius the corners bow by about a fifth while the middle stays flat
+  // enough to read. Anything tighter and the tiles start looking like a lens
+  // effect rather than a surface.
+  //
+  // The bow belongs to standing back. Lean in past the fitted view and it eases
+  // open until the ground is flat: a tile you are reading close up should not
+  // be sitting on a slope, and one wider than the window would otherwise pivot
+  // around a centre far off screen and show you nothing but its steep edge.
+  dome.lean = Math.min(1, Math.max(0, (overview.scale / (overview.fit || 1) - 1) / 2.2));
+  dome.radius = Math.max(560, Math.hypot(size.w, size.h) * .68) * (1 + dome.lean * dome.lean * 11);
+  dome.depth = dome.radius * 4;
   // Past the fold angle the perspective divide starts pulling points back
   // towards the centre and the surface turns inside out. Stop well short of it;
   // anything that reaches the clamp is faded away rather than drawn.
-  dome.limit = Math.min(1.05, Math.acos(1 / (dome.depth / dome.radius + 1)) * .84);
+  dome.limit = Math.min(1.2, Math.acos(1 / (dome.depth / dome.radius + 1)) * .84);
 }
 
 // domeWrap takes an offset from the viewport centre on the flat camera plane
@@ -731,6 +770,7 @@ function drawOverview(s) {
   overview.width = Math.max(1, ...overview.groups.map((group) => group.x + group.w));
   overview.height = Math.max(1, ...overview.groups.map((group) => group.y + group.h));
   paint(overviewGroups, html);
+  overview.fit = overviewFitScale(overviewSize());
   document.getElementById("overview-count").textContent = `${groups.length} ${groups.length === 1 ? "session" : "sessions"} · ${visible.size} ${visible.size === 1 ? "tile" : "tiles"}`;
   drawOverviewCamera();
 }
@@ -746,12 +786,12 @@ function startOverviewIntro() {
   if (motionPreference?.matches) return;
   const token = {};
   overviewIntro = token;
-  overview.intro = 1.42;
+  overview.intro = 1.16;
   const began = Date.now();
   const step = () => {
     if (!overview.active || overviewIntro !== token) return;
-    const t = Math.min(1, (Date.now() - began) / 460);
-    overview.intro = 1 + .42 * Math.pow(1 - t, 3);
+    const t = Math.min(1, (Date.now() - began) / 520);
+    overview.intro = 1 + .16 * Math.pow(1 - t, 3);
     drawOverviewCamera();
     if (t < 1) requestAnimationFrame(step);
     else overviewIntro = null;
@@ -772,13 +812,20 @@ function overviewSize() {
   return { w: Math.max(1, rect.width), h: Math.max(1, rect.height), left: rect.left, top: rect.top };
 }
 
+// overviewFitScale is the zoom that frames every session with room to spare:
+// filling the window edge to edge flattens the dome back into a wall of tiles.
+// It also anchors the zoom range, so pulling back cannot strand the workspace
+// as a speck in an empty void.
+function overviewFitScale(size) {
+  return Math.max(.01, Math.min(1, Math.max(1, size.w * .76) / overview.width, Math.max(1, size.h * .70) / overview.height));
+}
+
 function fitOverview() {
   overviewIntro = null;
   overview.intro = 1;
   const size = overviewSize();
-  // Leave the dome room to curve around the sessions: filling the frame edge to
-  // edge flattens the whole effect back into a wall of tiles.
-  overview.scale = Math.max(.01, Math.min(1, Math.max(1, size.w * .76) / overview.width, Math.max(1, size.h * .70) / overview.height));
+  overview.fit = overviewFitScale(size);
+  overview.scale = overview.fit;
   overview.x = (size.w - overview.width * overview.scale) / 2;
   overview.y = 72 + (Math.max(1, size.h - 190) - overview.height * overview.scale) / 2;
   drawOverviewCamera();
@@ -792,7 +839,10 @@ function zoomOverview(factor, x, y) {
   // curved surface those are different places once you leave the centre.
   const anchor = domeUnwrap((x ?? size.w / 2) - size.w / 2, (y ?? size.h / 2) - size.h / 2);
   const flatX = anchor.u + size.w / 2, flatY = anchor.v + size.h / 2;
-  const scale = Math.max(.01, Math.min(2.5, overview.scale * factor));
+  // Pulling back past half the fitted view strands the workspace as a speck in
+  // an empty void, and there is nothing out there to go and look at.
+  const floor = overviewFitScale(size) * .5;
+  const scale = Math.max(floor, Math.min(2.5, overview.scale * factor));
   const ratio = scale / overview.scale;
   overview.x = flatX - (flatX - overview.x) * ratio;
   overview.y = flatY - (flatY - overview.y) * ratio;
@@ -824,6 +874,9 @@ function drawOverviewCamera() {
     setStyle(pane.card, "visibility", gone < 1 ? "" : "hidden");
     if (gone < 1) setStyle(pane.card, "transform", camera.place(tile.x + tile.w / 2, tile.y + tile.h / 2, tile.w, tile.h));
   }
+  // The ground is scenery for finding your way around. Lean in far enough to
+  // read a terminal and it steps back out of the way with the curve.
+  setStyle(overviewSurface, "opacity", (1 - dome.lean * .6).toFixed(3));
   drawOverviewSurface(camera);
   document.getElementById("overview-zoom").textContent = `${Math.round(overview.scale * 100)}%`;
   for (const [id, pane] of panes) pane.card.classList.toggle("overview-selected", id === overview.selected);
@@ -863,21 +916,20 @@ function drawOverviewSurface(camera) {
     }
     ctx.closePath();
   };
-  const pad = 230;
+  const pad = 170;
   const field = { x: -pad, y: -pad, w: overview.width + pad * 2, h: overview.height + pad * 2 };
   ctx.lineWidth = 1;
   trace(field, 90);
-  ctx.fillStyle = "#111314";
+  ctx.fillStyle = ground.plate;
   ctx.fill();
   ctx.save();
   ctx.clip();
   // A soft lift under the middle of the dome. The vignette darkens the rim in
   // screen space; this is the other half of the same gradient, and without it
   // the surface reads as flat paper with a shadow drawn on it.
-  const lift = ctx.createRadialGradient(camera.cx, camera.cy * .92, 0, camera.cx, camera.cy * .92, Math.hypot(size.w, size.h) * .5);
-  lift.addColorStop(0, "#2b2e32d6");
-  lift.addColorStop(.55, "#1d1f228c");
-  lift.addColorStop(1, "#11131400");
+  const lift = ctx.createRadialGradient(camera.cx, camera.cy * .9, 0, camera.cx, camera.cy * .9, Math.hypot(size.w, size.h) * .58);
+  lift.addColorStop(0, ground.lift);
+  lift.addColorStop(1, "rgba(0, 0, 0, 0)");
   ctx.fillStyle = lift;
   ctx.fillRect(0, 0, size.w, size.h);
   // Keep the dots roughly a constant distance apart on screen by doubling the
@@ -890,7 +942,7 @@ function drawOverviewSurface(camera) {
   const maxX = Math.min(field.x + field.w, (camera.cx + reach - camera.x) / camera.scale);
   const minY = Math.max(field.y, (camera.cy - reach - camera.y) / camera.scale);
   const maxY = Math.min(field.y + field.h, (camera.cy + reach - camera.y) / camera.scale);
-  ctx.fillStyle = "#9aa0a64a";
+  ctx.fillStyle = ground.dot;
   for (let wy = Math.ceil(minY / step) * step; wy <= maxY; wy += step) {
     for (let wx = Math.ceil(minX / step) * step; wx <= maxX; wx += step) {
       const [x, y] = camera.project(wx, wy);
@@ -899,14 +951,14 @@ function drawOverviewSurface(camera) {
     }
   }
   ctx.restore();
-  ctx.strokeStyle = "#ffffff10";
+  ctx.strokeStyle = ground.edge;
   trace(field, 90);
   ctx.stroke();
   if (overview.groups.length > 1) for (const group of overview.groups) {
     trace({ x: group.x - 34, y: group.y - 26, w: group.w + 68, h: group.h + 52 }, 28);
-    ctx.fillStyle = group.active ? "#ffffff09" : "#ffffff04";
+    ctx.fillStyle = ground.lift;
     ctx.fill();
-    ctx.strokeStyle = group.active ? "#ffffff26" : "#ffffff12";
+    ctx.strokeStyle = group.active ? ground.plateEdge : ground.edge;
     ctx.stroke();
   }
   // Anything further out than the dome's arc gets clamped onto the rim, where a

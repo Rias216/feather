@@ -561,7 +561,9 @@ test("overview distinguishes pan from click and keeps camera finite", () => {
   app.dispatch(viewport, "pointermove", { ...pointer, clientX: pointer.clientX + 50 });
   app.dispatch(viewport, "pointerup", { ...pointer, clientX: pointer.clientX + 50 });
   assert.equal(app.overview.active, true);
-  assert.equal(app.overview.x, previousX + 50);
+  // The press lands on a projected float, so the drag arrives back through
+  // one subtraction of it -- exact to a rounding error, not to the bit.
+  assert.ok(Math.abs(app.overview.x - (previousX + 50)) < 1e-9);
   assert.deepEqual(app.sent, []);
   const before = app.overview.scale;
   app.dispatch(viewport, "wheel", { ...pointer, deltaY: -150, deltaMode: 0 });
