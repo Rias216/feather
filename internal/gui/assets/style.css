@@ -220,23 +220,30 @@ body.dragging { cursor: grabbing; }
 #overview-toggle:focus-visible, .overview-toolbar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 /* The overview is a dome, and it is built out of the same three planes as the
  * rest of the window: the void it floats in, the ground the sessions rest on,
- * and the tiles standing on that ground. The canvas underneath paints the
- * ground -- one plate for the workspace, one per session, and a dot grid that
- * bends with them -- while every card is placed by its own 3D transform so it
- * lies flat against the curve. The bow is meant to be felt rather than looked
- * at: enough that the ground reads as a surface receding, not so much that the
+ * and the tiles standing on that ground. It is stacked in the order light
+ * arrives: the canvas underneath paints the ground -- one plate for the
+ * workspace, one per session, a dot grid that bends with them, and the shadows
+ * the tiles drop -- then the cards, each placed by its own 3D transform so it
+ * lies flat against the curve, then a second canvas over the top carrying the
+ * light that falls on them. The bow is meant to be felt rather than looked at:
+ * enough that the ground reads as a surface receding, not so much that the
  * tiles stop looking like tiles. */
 #overview { position: absolute; z-index: 24; inset: var(--app-h) 0 0; overflow: hidden; isolation: isolate; outline: none; touch-action: none; cursor: grab; background: var(--plane-void); }
 #overview-surface { position: absolute; z-index: 0; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-#overview::after { content: ""; position: absolute; z-index: 2; inset: 0; pointer-events: none; background: radial-gradient(124% 116% at 50% 46%, transparent 32%, color-mix(in srgb, var(--plane-void) 70%, transparent) 68%, var(--plane-void) 96%); }
+#overview-light { position: absolute; z-index: 2; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#overview::after { content: ""; position: absolute; z-index: 3; inset: 0; pointer-events: none; background: radial-gradient(126% 118% at 50% 45%, transparent 42%, color-mix(in srgb, var(--plane-void) 54%, transparent) 74%, var(--plane-void) 99%); }
 #overview.panning { cursor: grabbing; }
+#overview.over-tile { cursor: pointer; }
 #overview-world { position: absolute; z-index: 1; inset: 0; perspective: var(--dome-depth, 5000px); perspective-origin: 50% 50%; }
 #overview-world #cards, #overview-groups { position: absolute; inset: 0; transform-style: preserve-3d; }
 #overview-groups { pointer-events: none; }
 /* The tiles keep the stage's own material -- same grain, same fill, same
  * hairline. Only their placement and the depth of their shadow change. */
-#overview-world .card { left: 0; top: 0; transform-origin: 0 0; backface-visibility: hidden; cursor: pointer; box-shadow: var(--sheen), var(--lift-3); animation: none; transition: border-color var(--quick); }
-#overview-world .card:hover { border-color: var(--line-bright); }
+#overview-world .card { left: 0; top: 0; transform-origin: 0 0; backface-visibility: hidden; cursor: pointer; box-shadow: var(--sheen), var(--lift-1); animation: none; transition: border-color var(--quick), box-shadow 160ms var(--out); }
+/* The tile the pointer has picked up: the ground canvas walks its shadow out
+ * from under it and the light canvas lets it back up into the light, so all
+ * the card itself has to do is sharpen its own edge. */
+#overview-world .card.overview-lifted { border-color: var(--line-bright); box-shadow: var(--sheen), var(--lift-2); }
 #overview-world .card .term { transform-origin: 0 0; }
 #overview-world .card.overview-selected { border-color: var(--ink-quiet); }
 #overview-world .card .title .tools { display: none; }
@@ -259,6 +266,7 @@ body.dragging { cursor: grabbing; }
 #overview-map { position: absolute; z-index: 4; right: 24px; bottom: 24px; width: 166px; height: 105px; padding: 8px; border: 1px solid var(--line-soft); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--plane-raised) 88%, transparent); box-shadow: var(--sheen), var(--lift-2); backdrop-filter: blur(18px); pointer-events: none; }
 #overview-map svg { width: 100%; height: 100%; overflow: hidden; }
 .map-tile { fill: color-mix(in srgb, var(--dim) 16%, transparent); stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.map-tile.hovered { fill: color-mix(in srgb, var(--dim) 34%, transparent); }
 .map-tile.selected { fill: color-mix(in srgb, var(--ink) 26%, transparent); stroke: var(--ink-quiet); }
 .map-viewport { fill: none; stroke: var(--ink-quiet); stroke-width: 1; vector-effect: non-scaling-stroke; }
 body.overview-open :is(#stage, #rail, #sidebar, #composer, #status) { visibility: hidden; pointer-events: none; }

@@ -119,7 +119,9 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
         fill: record("fill"), stroke: record("stroke"), fillRect: record("fillRect"), clip: record("clip"),
         save: record("save"), restore: record("restore"),
         createRadialGradient: () => ({ addColorStop() {} }),
+        createLinearGradient: () => ({ addColorStop() {} }),
         set fillStyle(value) {}, set strokeStyle(value) {}, set lineWidth(value) {},
+        set filter(value) {}, set globalAlpha(value) {}, set globalCompositeOperation(value) {},
       };
     }
     getAttribute(name) { return this.attributes[name] ?? null; }

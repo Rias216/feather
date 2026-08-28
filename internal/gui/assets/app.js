@@ -35,7 +35,16 @@ const overviewGroups = document.getElementById("overview-groups");
 const overviewToggle = document.getElementById("overview-toggle");
 const overviewMap = document.getElementById("overview-map");
 const overviewSurface = document.getElementById("overview-surface");
-const overview = { active: false, inputEpoch: 0, selected: null, x: 0, y: 0, scale: 1, fit: 1, intro: 1, width: 1, height: 1, tiles: [], groups: [], pointer: null, focus: null };
+const overviewLight = document.getElementById("overview-light");
+const overview = {
+  active: false, inputEpoch: 0, selected: null, hover: null, x: 0, y: 0, scale: 1, fit: 1,
+  width: 1, height: 1, tiles: [], groups: [], pointer: null, focus: null,
+  // Everything the animation loop owns: the opening lens, a glide in
+  // progress, the drift left by a flick, where the eye is leaning, and how
+  // far each tile has risen towards the pointer.
+  intro: 1, introAt: 0, last: 0, glide: null, drift: null,
+  eyeX: 0, eyeY: 0, eyeAimX: 0, eyeAimY: 0, lifts: new Map(),
+};
 
 // The panel is built once and then updated a region at a time. Rebuilding it
 // whole would be simpler, but the browser view holds a live viewport that must
@@ -478,10 +487,24 @@ const px = (v) => v + "px";
 // one curved surface instead of a flat sheet with decoration painted on it.
 const dome = { radius: 1600, depth: 5760, limit: 1.13, lean: 0 };
 
+// One lamp for the whole scene, hung above and in front of the viewer. Every
+// piece of shading below comes off this single vector -- the wash across a
+// tile's face, the shadow it drops on the ground -- so the dome reads as a
+// surface under a light rather than a pile of separately decorated rectangles.
+const light = [0, -Math.sin(.44), Math.cos(.44)];
+
+// How far a tile rises off the surface under the pointer, in screen pixels
+// along its own normal: far enough to part it from the ground and let its
+// shadow open up, not so far that it stops belonging to the dome. The selected
+// tile stands proud by a fraction of it, so keyboard navigation has the same
+// spatial answer the pointer gets.
+const hoverLift = 46;
+const selectedLift = .34;
+
 // The ground is painted on a canvas, which cannot read the stylesheet's tokens,
 // so the planes it needs are mixed here from the same nine configured colours.
 // Keep these in step with --plane-sunk and --plane-void.
-const ground = { void: "#0d0e0f", plate: "#111213", lift: "rgba(255,255,255,.03)", dot: "rgba(140,145,150,.3)", edge: "rgba(255,255,255,.06)", plateEdge: "rgba(255,255,255,.09)" };
+const ground = { void: "#0d0e0f", plate: "#111213", lift: "rgba(255,255,255,.03)", dot: "rgba(140,145,150,.3)", edge: "rgba(255,255,255,.06)", plateEdge: "rgba(255,255,255,.09)", pad: "rgba(255,255,255,.05)", padHi: "rgba(255,255,255,.08)", sheen: "rgba(255,255,255,.1)", shadow: "rgba(0,0,0,.5)" };
 
 function readInk(value) {
   const hex = String(value || "").trim().replace(/^#/, "");
@@ -494,16 +517,31 @@ const mixInk = (a, b, amount) => a.map((v, i) => Math.round(v + (b[i] - v) * amo
 const ink = (rgb, alpha = 1) => `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
 
 function shadeGround(theme) {
-  const bg = readInk(theme?.background), surface = readInk(theme?.surface), dim = readInk(theme?.dim);
-  ground.void = ink(mixInk(bg, [0, 0, 0], .62));
-  ground.plate = ink(mixInk(bg, [0, 0, 0], .38));
-  // Two steps of value across the ground -- lit in the middle, falling back to
-  // the sunk plane at the rim, with the void below both. Same logic as the
-  // rail's well, laid on its side.
-  ground.lift = ink(mixInk(bg, readInk(theme?.surfaceHi), .55), .62);
-  ground.dot = ink(dim, .3);
-  ground.edge = ink(dim, .14);
-  ground.plateEdge = ink(dim, .24);
+  const bg = readInk(theme?.background), dim = readInk(theme?.dim);
+  ground.void = ink(mixInk(bg, [0, 0, 0], .68));
+  // The ground has to sit clearly above the void or the dome has no silhouette
+  // and the whole frame collapses into one dark field. The vignette takes the
+  // rim back down towards the void, so this is the value at the middle, where
+  // the light is.
+  ground.plate = ink(mixInk(bg, [0, 0, 0], .3));
+  // Four steps of value from the void up to a tile: the dark it all floats in,
+  // the workspace ground, the pad a session sits on, and the tile standing on
+  // that. Each one has to be a visible step or a shadow has nothing to fall
+  // onto. The pads stay slightly transparent so the grid still reads under
+  // them.
+  ground.pad = ink(mixInk(bg, readInk(theme?.surfaceHi), .18), .85);
+  ground.padHi = ink(mixInk(bg, readInk(theme?.surfaceHi), .55), .9);
+  // A soft lift under the middle of the dome, where the lamp is pointing.
+  ground.lift = ink(mixInk(bg, readInk(theme?.surfaceHi), .6), .5);
+  ground.dot = ink(dim, .4);
+  ground.edge = ink(dim, .2);
+  ground.plateEdge = ink(dim, .34);
+  // The same hairline of light along the top edge that every panel in the
+  // window gets, bent around the dome.
+  ground.sheen = ink(mixInk(bg, [255, 255, 255], .92), .11);
+  // A shadow is an absence of light, so it is the void showing through the
+  // ground rather than a grey laid on top of it.
+  ground.shadow = ink(mixInk(bg, [0, 0, 0], .92), .72);
 }
 
 function domeShape(size) {
@@ -527,34 +565,52 @@ function domeShape(size) {
 
 // domeWrap takes an offset from the viewport centre on the flat camera plane
 // and says where it sits in the browser's 3D space: the point itself, the tilt
-// that keeps a tile flat against the surface there, and where perspective puts
-// it on screen.
+// that keeps a tile flat against the surface there, and the direction that
+// patch of surface faces.
 function domeWrap(u, v) {
   const distance = Math.hypot(u, v);
   const raw = distance / dome.radius;
   const angle = Math.min(dome.limit, raw);
   const spread = distance < 1e-6 ? 1 : dome.radius * Math.sin(angle) / distance;
   const z = dome.radius * (Math.cos(angle) - 1);
-  const k = dome.depth / (dome.depth - z);
   const x = u * spread, y = v * spread;
   const axis = distance < 1e-6 ? [0, 1] : [-v / distance, u / distance];
-  return { x, y, z, angle, raw, axis, screenX: x * k, screenY: y * k };
+  // On a sphere the normal is the radius through the point, so the direction
+  // the surface faces falls out of the position for free.
+  const normal = [x / dome.radius, y / dome.radius, (z + dome.radius) / dome.radius];
+  return { x, y, z, angle, raw, axis, normal };
 }
 
 // domeUnwrap answers the opposite question -- which flat offset is under this
-// pixel -- which zooming needs so the point under the cursor stays put. The
-// mapping is radial and monotonic below the fold, so bisect the radius.
-function domeUnwrap(x, y) {
-  const distance = Math.hypot(x, y);
-  if (distance < 1e-6) return { u: 0, v: 0 };
-  let low = 0, high = dome.limit * dome.radius;
-  for (let i = 0; i < 26; i++) {
-    const mid = (low + high) / 2;
-    if (domeWrap(mid, 0).screenX < distance) low = mid;
-    else high = mid;
-  }
-  const reach = (low + high) / 2 / distance;
-  return { u: x * reach, v: y * reach };
+// pixel -- which zooming needs so the point under the cursor stays put. The eye
+// sits at (ex, ey, depth) and the screen at z = 0, so this is one ray fired
+// back through the pixel until it meets the sphere.
+function domeUnwrap(x, y, ex = 0, ey = 0) {
+  const radius = dome.radius, depth = dome.depth;
+  const dx = x - ex, dy = y - ey, dz = -depth;
+  // The eye measured from the sphere's centre, which sits one radius behind the
+  // apex.
+  const ax = ex, ay = ey, az = depth + radius;
+  const along = ax * dx + ay * dy + az * dz;
+  const span = dx * dx + dy * dy + dz * dz;
+  const outside = ax * ax + ay * ay + az * az - radius * radius;
+  // A pixel beyond the dome's silhouette never crosses the sphere. Its closest
+  // approach is the rim, which is where it would have been clamped anyway.
+  const step = (-along - Math.sqrt(Math.max(0, along * along - span * outside))) / span;
+  const px = ex + step * dx, py = ey + step * dy, pz = depth + step * dz;
+  const flat = Math.hypot(px, py);
+  if (flat < 1e-6) return { u: 0, v: 0 };
+  const angle = Math.min(dome.limit, Math.acos(Math.max(-1, Math.min(1, (pz + radius) / radius))));
+  const reach = angle * radius / flat;
+  return { u: px * reach, v: py * reach };
+}
+
+// A face turned away from the lamp loses value. That is the whole lighting
+// model: no colour, no highlight, just how much light a plane at this angle
+// still catches.
+function tileShade(normal) {
+  const facing = normal[0] * light[0] + normal[1] * light[1] + normal[2] * light[2];
+  return Math.max(0, Math.min(.24, (1 - facing) * .46));
 }
 
 // overviewCamera bundles one frame's projection so the cards, the canvas and
@@ -567,18 +623,30 @@ function overviewCamera(size) {
   const zoom = overview.intro;
   const scale = overview.scale * zoom;
   const originX = cx - (cx - overview.x) * zoom, originY = cy - (cy - overview.y) * zoom;
+  // The eye leans with the pointer. Nothing rotates and nothing at the apex
+  // moves; the rim swings by a few pixels, which is the whole difference
+  // between a picture of a curve and a surface you are standing in front of.
+  // CSS is handed the same eye, so the cards and the canvas stay glued
+  // together while it moves.
+  const ex = overview.eyeX, ey = overview.eyeY;
   const flat = (wx, wy) => domeWrap(originX + wx * scale - cx, originY + wy * scale - cy);
+  const screen = (x, y, z) => {
+    const k = dome.depth / (dome.depth - z);
+    return [cx + ex + (x - ex) * k, cy + ey + (y - ey) * k];
+  };
   const project = (wx, wy) => {
     const point = flat(wx, wy);
-    return [cx + point.screenX, cy + point.screenY];
+    return screen(point.x, point.y, point.z);
   };
   // place builds the CSS transform for a box of world size w by h hung from the
   // world point (wx, wy). Pass a size to hang it from its centre -- tiles want
-  // that -- or zero to hang it from its own top-left corner.
-  const place = (wx, wy, w, h) => {
+  // that -- or zero to hang it from its own top-left corner. lift pushes it off
+  // the surface along the normal, which is what the pointer does to a tile.
+  const place = (wx, wy, w, h, lift = 0) => {
     const point = flat(wx, wy);
     return `translate3d(${cx + point.x}px, ${cy + point.y}px, ${point.z}px)` +
-      ` rotate3d(${point.axis[0]}, ${point.axis[1]}, 0, ${point.angle}rad) scale(${scale})` +
+      ` rotate3d(${point.axis[0]}, ${point.axis[1]}, 0, ${point.angle}rad)` +
+      (lift ? ` translateZ(${lift}px)` : "") + ` scale(${scale})` +
       (w || h ? ` translate(${-w / 2}px, ${-h / 2}px)` : "");
   };
   // reach reports how far past the dome's usable arc a point has run: 0 while
@@ -586,23 +654,44 @@ function overviewCamera(size) {
   // Past the clamp a tile keeps its size but loses its angle, so it smears
   // across the rim edge-on. Fade those out rather than let them pile up.
   const reach = (wx, wy) => Math.max(0, (flat(wx, wy).raw / dome.limit - .85) / .15);
-  // corners says where a tile's four corners actually land. A tile is a flat
-  // quad glued to the dome at its centre, so its corners ride that tangent
-  // plane -- project() would put them somewhere else, slightly wrong.
-  const corners = (box) => {
+  // A tile is a flat quad glued to the dome at its centre, so everything that
+  // belongs to it rides the tangent plane there rather than the curve itself:
+  // its corners, the wash of shade across its face, the shadow it drops. plane
+  // works that frame out once and the transform, the hit test, the light and
+  // the shadow all read it back, rather than each deriving it again slightly
+  // differently.
+  const plane = (box, lift = 0) => {
     const point = flat(box.x + box.w / 2, box.y + box.h / 2);
     const [ax, ay] = point.axis;
     const cos = Math.cos(point.angle), sin = Math.sin(point.angle), rest = 1 - cos;
     const right = [cos + ax * ax * rest, ax * ay * rest, -ay * sin];
     const down = [ax * ay * rest, cos + ay * ay * rest, ax * sin];
-    return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
-      const dx = sx * box.w / 2 * scale, dy = sy * box.h / 2 * scale;
-      const z = point.z + dx * right[2] + dy * down[2];
-      const k = dome.depth / (dome.depth - z);
-      return [cx + (point.x + dx * right[0] + dy * down[0]) * k, cy + (point.y + dx * right[1] + dy * down[1]) * k];
-    });
+    const normal = point.normal;
+    const ox = point.x + normal[0] * lift, oy = point.y + normal[1] * lift, oz = point.z + normal[2] * lift;
+    // at maps an offset from the tile's centre, in the tile's own unscaled
+    // pixels, to the pixel it lands on.
+    const at = (dx, dy) => {
+      const sx = dx * scale, sy = dy * scale;
+      return screen(ox + sx * right[0] + sy * down[0], oy + sx * right[1] + sy * down[1], oz + sx * right[2] + sy * down[2]);
+    };
+    // How squarely this face meets the lamp, and which way is uphill towards it
+    // across the face. Between them they give the depth of the shade and the
+    // direction the shadow falls.
+    const facing = normal[0] * light[0] + normal[1] * light[1] + normal[2] * light[2];
+    const slope = [
+      light[0] * right[0] + light[1] * right[1] + light[2] * right[2],
+      light[0] * down[0] + light[1] * down[1] + light[2] * down[2],
+    ];
+    const corners = () => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => at(sx * box.w / 2, sy * box.h / 2));
+    // The tile's own rounded outline, optionally grown and shoved sideways --
+    // which is all a dropped shadow is. Its edges are straight lines on a flat
+    // plane, so only the corners need subdividing.
+    const outline = (radius, grow = 0, offX = 0, offY = 0) =>
+      plateOutline({ x: -box.w / 2 - grow, y: -box.h / 2 - grow, w: box.w + grow * 2, h: box.h + grow * 2 }, radius + grow, 1)
+        .map(([dx, dy]) => at(dx + offX, dy + offY));
+    return { at, right, down, normal, facing, slope, corners, outline, shade: tileShade(normal) };
   };
-  return { size, cx, cy, scale, x: originX, y: originY, flat, project, place, corners, reach };
+  return { size, cx, cy, scale, eyeX: ex, eyeY: ey, x: originX, y: originY, flat, screen, project, place, plane, reach };
 }
 
 // insideQuad is a point-in-convex-polygon test: the point is inside when it
@@ -620,15 +709,16 @@ function insideQuad(quad, x, y) {
   return side !== 0;
 }
 
-// plateOutline walks a world-space rounded rectangle in short steps. Straight
-// edges have to be subdivided or they cut chords across the dome instead of
-// bending with it.
-function plateOutline(box, radius) {
+// plateOutline walks a rounded rectangle in short steps. On the ground the
+// straight edges have to be subdivided or they cut chords across the dome
+// instead of bending with it; on a tile's own flat plane they are straight
+// lines and one step is exact.
+function plateOutline(box, radius, steps = 10) {
   const r = Math.max(0, Math.min(radius, box.w / 2, box.h / 2));
   const x0 = box.x, y0 = box.y, x1 = box.x + box.w, y1 = box.y + box.h;
   const points = [[x0 + r, y0]];
   const edge = (ax, ay, bx, by) => {
-    for (let i = 1; i <= 10; i++) points.push([ax + (bx - ax) * i / 10, ay + (by - ay) * i / 10]);
+    for (let i = 1; i <= steps; i++) points.push([ax + (bx - ax) * i / steps, ay + (by - ay) * i / steps]);
   };
   const arc = (ax, ay, from) => {
     for (let i = 1; i <= 5; i++) {
@@ -675,20 +765,22 @@ function openOverview() {
   drawOverview(state);
   fitOverview();
   startOverviewIntro();
+  // The selected tile has to rise even when the opening animation is off.
+  overviewAnimate();
   overviewViewport.focus({ preventScroll: true });
 }
 
 function closeOverview(restore = true) {
   if (!overview.active) return;
-  overviewIntro = null;
-  overview.intro = 1;
+  stopOverviewMotion();
   overview.pointer = null;
   overview.active = false;
-  overviewViewport.classList.remove("panning");
+  overviewViewport.classList.remove("panning", "over-tile");
   cards.inert = false;
   // The dome placed every card with a transform; the stage places them with
   // left and top, so hand them back untransformed.
   for (const pane of panes.values()) {
+    pane.card.classList.remove("overview-lifted");
     setStyle(pane.card, "transform", "none");
     setStyle(pane.card, "opacity", "");
     setStyle(pane.card, "visibility", "");
@@ -723,14 +815,14 @@ function drawOverview(s) {
   const html = groups.map((group, index) => {
     const x = index % columns * (groupW + gap);
     const y = Math.floor(index / columns) * (groupH + header + gap);
-    overview.groups.push({ x, y, w: groupW, h: groupH + header });
+    overview.groups.push({ x, y, w: groupW, h: groupH + header, active: !!group.active });
     const sx = groupW / Math.max(1, group.area.w * cell.w);
     const sy = groupH / Math.max(1, group.area.h * cell.h);
     for (const p of group.panes || []) {
       visible.add(p.id);
       const pane = ensurePane(p, s);
       const box = {
-        id: p.id, x: x + (p.x - group.area.x) * cell.w * sx,
+        id: p.id, group: index, x: x + (p.x - group.area.x) * cell.w * sx,
         y: y + header + (p.y - group.area.y) * cell.h * sy,
         w: Math.max(1, p.w * cell.w * sx), h: Math.max(1, p.h * cell.h * sy),
       };
@@ -778,33 +870,147 @@ function drawOverview(s) {
 // The dome only reads as one curved surface once you have seen it move, so
 // opening the overview is a step back from the desk rather than a cut. The
 // animation lives in overview.intro and any input snaps it to its end.
-let overviewIntro = null;
-
 function startOverviewIntro() {
-  overviewIntro = null;
   overview.intro = 1;
+  overview.introAt = 0;
   if (motionPreference?.matches) return;
-  const token = {};
-  overviewIntro = token;
   overview.intro = 1.16;
-  const began = Date.now();
-  const step = () => {
-    if (!overview.active || overviewIntro !== token) return;
-    const t = Math.min(1, (Date.now() - began) / 520);
-    overview.intro = 1 + .16 * Math.pow(1 - t, 3);
-    drawOverviewCamera();
-    if (t < 1) requestAnimationFrame(step);
-    else overviewIntro = null;
-  };
-  requestAnimationFrame(step);
+  overview.introAt = Date.now();
+  overviewAnimate();
   drawOverviewCamera();
 }
 
 function settleOverviewIntro() {
-  if (overview.intro === 1) return;
-  overviewIntro = null;
+  if (!overview.introAt && overview.intro === 1) return;
   overview.intro = 1;
+  overview.introAt = 0;
   drawOverviewCamera();
+}
+
+function advanceIntro(now) {
+  if (!overview.introAt) return false;
+  const t = Math.min(1, (now - overview.introAt) / 520);
+  overview.intro = 1 + .16 * Math.pow(1 - t, 3);
+  if (t < 1) return true;
+  overview.intro = 1;
+  overview.introAt = 0;
+  return false;
+}
+
+// One loop drives everything that moves in here: the opening step back, the eye
+// leaning after the pointer, a tile rising under it, a glide between two
+// framings, and the drift left behind by a flick. They share a frame, so the
+// dome is redrawn once however many of them happen to be running.
+let overviewLoop = null;
+
+function overviewAnimate() {
+  if (overviewLoop || !overview.active) return;
+  const token = overviewLoop = {};
+  overview.last = Date.now();
+  const step = () => {
+    if (overviewLoop !== token || !overview.active) return;
+    const now = Date.now();
+    const dt = Math.max(1, Math.min(64, now - overview.last));
+    overview.last = now;
+    const running = [advanceIntro(now), advanceGlide(now), advanceDrift(dt), advanceEye(dt), advanceLift(dt)].some(Boolean);
+    drawOverviewCamera();
+    if (running) requestAnimationFrame(step);
+    else overviewLoop = null;
+  };
+  requestAnimationFrame(step);
+}
+
+function stopOverviewMotion() {
+  overviewLoop = null;
+  overview.glide = null;
+  overview.drift = null;
+  overview.hover = null;
+  overview.lifts.clear();
+  overview.intro = 1;
+  overview.introAt = 0;
+  overview.eyeX = overview.eyeY = overview.eyeAimX = overview.eyeAimY = 0;
+}
+
+// glideOverview eases the camera to a framing instead of cutting to it.
+// Anything the hand is driving directly stays direct -- a drag and a wheel have
+// to answer it exactly -- but a command with no position behind it, fit or the
+// zoom buttons or arrowing onto an off-screen tile, travels there instead of
+// teleporting and leaving you to work out what moved.
+function glideOverview(to, span = 340) {
+  overview.drift = null;
+  if (motionPreference?.matches) {
+    overview.glide = null;
+    overview.x = to.x;
+    overview.y = to.y;
+    overview.scale = to.scale;
+    drawOverviewCamera();
+    return;
+  }
+  overview.glide = { ...to, fromX: overview.x, fromY: overview.y, fromScale: overview.scale, at: Date.now(), span };
+  overviewAnimate();
+}
+
+function advanceGlide(now) {
+  const glide = overview.glide;
+  if (!glide) return false;
+  const t = Math.min(1, (now - glide.at) / glide.span);
+  const eased = 1 - Math.pow(1 - t, 3);
+  overview.x = glide.fromX + (glide.x - glide.fromX) * eased;
+  overview.y = glide.fromY + (glide.y - glide.fromY) * eased;
+  // Zoom is multiplicative, so it has to be interpolated that way or the first
+  // half of the glide covers most of the distance.
+  overview.scale = glide.fromScale * Math.pow(glide.scale / glide.fromScale, eased);
+  if (t < 1) return true;
+  overview.scale = glide.scale;
+  overview.glide = null;
+  return false;
+}
+
+// A flick keeps going. Friction is high enough that the dome comes to rest
+// inside a second: this is a workspace with a few sessions on it, not a map to
+// be thrown across the room.
+function advanceDrift(dt) {
+  const drift = overview.drift;
+  if (!drift) return false;
+  overview.x += drift.vx * dt;
+  overview.y += drift.vy * dt;
+  const decay = Math.exp(-dt / 190);
+  drift.vx *= decay;
+  drift.vy *= decay;
+  if (Math.hypot(drift.vx, drift.vy) > .015) return true;
+  overview.drift = null;
+  return false;
+}
+
+// The eye trails the pointer rather than tracking it, so crossing the window
+// leans the dome around slowly. Tracking exactly would tie the parallax to the
+// hand and make the surface feel like it was stuck to the cursor.
+function advanceEye(dt) {
+  const dx = overview.eyeAimX - overview.eyeX, dy = overview.eyeAimY - overview.eyeY;
+  if (Math.hypot(dx, dy) < .25) {
+    overview.eyeX = overview.eyeAimX;
+    overview.eyeY = overview.eyeAimY;
+    return false;
+  }
+  const k = 1 - Math.exp(-dt / 110);
+  overview.eyeX += dx * k;
+  overview.eyeY += dy * k;
+  return true;
+}
+
+function advanceLift(dt) {
+  let running = false;
+  const rise = motionPreference?.matches ? 1 : dt / 165, fall = motionPreference?.matches ? 1 : dt / 220;
+  for (const tile of overview.tiles) {
+    const to = tile.id === overview.hover ? 1 : tile.id === overview.selected ? selectedLift : 0;
+    const from = overview.lifts.get(tile.id) || 0;
+    if (from === to) continue;
+    const next = to > from ? Math.min(to, from + rise) : Math.max(to, from - fall);
+    if (next) overview.lifts.set(tile.id, next);
+    else overview.lifts.delete(tile.id);
+    if (next !== to) running = true;
+  }
+  return running;
 }
 
 function overviewSize() {
@@ -817,36 +1023,50 @@ function overviewSize() {
 // It also anchors the zoom range, so pulling back cannot strand the workspace
 // as a speck in an empty void.
 function overviewFitScale(size) {
-  return Math.max(.01, Math.min(1, Math.max(1, size.w * .76) / overview.width, Math.max(1, size.h * .70) / overview.height));
+  return Math.max(.01, Math.min(1, Math.max(1, size.w * .84) / overview.width, Math.max(1, size.h * .78) / overview.height));
 }
 
-function fitOverview() {
-  overviewIntro = null;
-  overview.intro = 1;
+function fitOverview(animate = false) {
+  settleOverviewIntro();
   const size = overviewSize();
   overview.fit = overviewFitScale(size);
-  overview.scale = overview.fit;
-  overview.x = (size.w - overview.width * overview.scale) / 2;
-  overview.y = 72 + (Math.max(1, size.h - 190) - overview.height * overview.scale) / 2;
+  const to = { scale: overview.fit };
+  to.x = (size.w - overview.width * to.scale) / 2;
+  to.y = 72 + (Math.max(1, size.h - 190) - overview.height * to.scale) / 2;
+  if (animate) return glideOverview(to);
+  overview.glide = null;
+  overview.drift = null;
+  overview.x = to.x;
+  overview.y = to.y;
+  overview.scale = to.scale;
   drawOverviewCamera();
 }
 
-function zoomOverview(factor, x, y) {
+function zoomOverview(factor, x, y, animate = false) {
   settleOverviewIntro();
+  overview.drift = null;
   const size = overviewSize();
   domeShape(size);
   // Anchor the zoom on the flat point under the cursor, not the pixel: on a
   // curved surface those are different places once you leave the centre.
-  const anchor = domeUnwrap((x ?? size.w / 2) - size.w / 2, (y ?? size.h / 2) - size.h / 2);
+  const anchor = domeUnwrap((x ?? size.w / 2) - size.w / 2, (y ?? size.h / 2) - size.h / 2, overview.eyeX, overview.eyeY);
   const flatX = anchor.u + size.w / 2, flatY = anchor.v + size.h / 2;
   // Pulling back past half the fitted view strands the workspace as a speck in
   // an empty void, and there is nothing out there to go and look at.
   const floor = overviewFitScale(size) * .5;
-  const scale = Math.max(floor, Math.min(2.5, overview.scale * factor));
-  const ratio = scale / overview.scale;
-  overview.x = flatX - (flatX - overview.x) * ratio;
-  overview.y = flatY - (flatY - overview.y) * ratio;
-  overview.scale = scale;
+  // Tapping the zoom button twice should step twice, so a glide already under
+  // way is measured from where it is going rather than from where it is.
+  const glide = overview.glide;
+  const fromScale = glide?.scale ?? overview.scale;
+  const fromX = glide?.x ?? overview.x, fromY = glide?.y ?? overview.y;
+  const scale = Math.max(floor, Math.min(2.5, fromScale * factor));
+  const ratio = scale / fromScale;
+  const to = { scale, x: flatX - (flatX - fromX) * ratio, y: flatY - (flatY - fromY) * ratio };
+  if (animate) return glideOverview(to, 260);
+  overview.glide = null;
+  overview.x = to.x;
+  overview.y = to.y;
+  overview.scale = to.scale;
   drawOverviewCamera();
 }
 
@@ -854,6 +1074,9 @@ function drawOverviewCamera() {
   const size = overviewSize();
   const camera = overviewCamera(size);
   setStyle(overviewWorld, "--dome-depth", px(dome.depth));
+  // The browser has to be told where the eye is, or the cards keep looking
+  // straight ahead while the canvas leans.
+  setStyle(overviewWorld, "perspective-origin", `${(camera.cx + camera.eyeX).toFixed(2)}px ${(camera.cy + camera.eyeY).toFixed(2)}px`);
   const sections = overviewGroups.children || [];
   // Session labels hang from the top centre of their plate. Out at the corner
   // the tangent plane is steep enough that the text reads as a glitch, and it
@@ -867,17 +1090,25 @@ function drawOverviewCamera() {
   });
   for (const tile of overview.tiles) {
     const gone = camera.reach(tile.x + tile.w / 2, tile.y + tile.h / 2);
-    tile.quad = gone < 1 ? camera.corners(tile) : null;
+    const raised = overview.lifts.get(tile.id) || 0;
+    tile.lift = raised * hoverLift;
+    tile.fade = Math.max(0, 1 - gone);
+    // One frame per tile per draw, shared by the transform below, the hit test,
+    // the light over it and the shadow under it.
+    tile.frame = gone < 1 ? camera.plane(tile, tile.lift) : null;
+    tile.quad = tile.frame ? tile.frame.corners() : null;
     const pane = panes.get(tile.id);
     if (!pane) continue;
-    setStyle(pane.card, "opacity", gone ? String(Math.max(0, 1 - gone).toFixed(3)) : "");
+    setStyle(pane.card, "opacity", gone ? String(tile.fade.toFixed(3)) : "");
     setStyle(pane.card, "visibility", gone < 1 ? "" : "hidden");
-    if (gone < 1) setStyle(pane.card, "transform", camera.place(tile.x + tile.w / 2, tile.y + tile.h / 2, tile.w, tile.h));
+    pane.card.classList.toggle("overview-lifted", raised > .5);
+    if (gone < 1) setStyle(pane.card, "transform", camera.place(tile.x + tile.w / 2, tile.y + tile.h / 2, tile.w, tile.h, tile.lift));
   }
   // The ground is scenery for finding your way around. Lean in far enough to
   // read a terminal and it steps back out of the way with the curve.
   setStyle(overviewSurface, "opacity", (1 - dome.lean * .6).toFixed(3));
   drawOverviewSurface(camera);
+  drawOverviewLight(camera);
   document.getElementById("overview-zoom").textContent = `${Math.round(overview.scale * 100)}%`;
   for (const [id, pane] of panes) pane.card.classList.toggle("overview-selected", id === overview.selected);
   const margin = 50;
@@ -888,33 +1119,58 @@ function drawOverviewCamera() {
   const vx = (size.w / 2 - overview.x) / overview.scale - vw / 2;
   const vy = (size.h / 2 - overview.y) / overview.scale - vh / 2;
   paint(overviewMap, `<svg viewBox="${-margin} ${-margin} ${overview.width + margin * 2} ${overview.height + margin * 2}" preserveAspectRatio="xMidYMid meet">` +
-    overview.tiles.map((tile) => `<rect class="map-tile${tile.id === overview.selected ? " selected" : ""}" x="${tile.x}" y="${tile.y}" width="${tile.w}" height="${tile.h}" rx="8"/>`).join("") +
+    overview.tiles.map((tile) => `<rect class="map-tile${tile.id === overview.selected ? " selected" : ""}${tile.id === overview.hover ? " hovered" : ""}" x="${tile.x}" y="${tile.y}" width="${tile.w}" height="${tile.h}" rx="8"/>`).join("") +
     `<rect class="map-viewport" x="${vx}" y="${vy}" width="${vw}" height="${vh}"/></svg>`);
 }
 
-// drawOverviewSurface paints the ground the sessions rest on: one bounded plate
-// for the whole workspace, a session plate per group, and a dot grid that bends
-// with them. Canvas rather than CSS because every dot needs its own projection.
-function drawOverviewSurface(camera) {
-  const ctx = overviewSurface?.getContext?.("2d");
-  if (!ctx) return;
-  const size = camera.size;
+// Both canvases cover the viewport at device resolution: the ground under the
+// cards and the light over them.
+function fitCanvas(canvas, size) {
+  const ctx = canvas?.getContext?.("2d");
+  if (!ctx) return null;
   const ratio = Math.min(2, window.devicePixelRatio || 1);
   const width = Math.max(1, Math.round(size.w * ratio)), height = Math.max(1, Math.round(size.h * ratio));
-  if (overviewSurface.width !== width) overviewSurface.width = width;
-  if (overviewSurface.height !== height) overviewSurface.height = height;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, size.w, size.h);
-  if (!overview.groups.length) return;
+  return ctx;
+}
+
+// drawOverviewSurface paints the ground the sessions rest on: one bounded plate
+// for the whole workspace, a session plate per group, a dot grid that bends
+// with them, and the shadows the tiles drop onto all of it. Canvas rather than
+// CSS because every dot needs its own projection.
+function drawOverviewSurface(camera) {
+  const ctx = fitCanvas(overviewSurface, camera.size);
+  if (!ctx || !overview.groups.length) return;
+  const size = camera.size;
   const trace = (box, radius) => {
     ctx.beginPath();
+    const drawn = [];
     const points = plateOutline(box, radius);
     for (let i = 0; i < points.length; i++) {
       const [x, y] = camera.project(points[i][0], points[i][1]);
+      drawn.push([x, y]);
       if (i) ctx.lineTo(x, y);
       else ctx.moveTo(x, y);
     }
     ctx.closePath();
+    return drawn;
+  };
+  // A hairline of light along the upper edge and nowhere else, which is how
+  // every other panel in the window is drawn. On a curve it is what tells you
+  // which way the surface is tipped.
+  const litEdge = (drawn) => {
+    let top = Infinity, bottom = -Infinity;
+    for (const [, y] of drawn) {
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+    const fade = ctx.createLinearGradient(0, top, 0, top + Math.max(1, bottom - top) * .42);
+    fade.addColorStop(0, ground.sheen);
+    fade.addColorStop(1, "rgba(0, 0, 0, 0)");
+    return fade;
   };
   const pad = 170;
   const field = { x: -pad, y: -pad, w: overview.width + pad * 2, h: overview.height + pad * 2 };
@@ -952,26 +1208,128 @@ function drawOverviewSurface(camera) {
   }
   ctx.restore();
   ctx.strokeStyle = ground.edge;
-  trace(field, 90);
+  const rim = trace(field, 90);
   ctx.stroke();
-  if (overview.groups.length > 1) for (const group of overview.groups) {
-    trace({ x: group.x - 34, y: group.y - 26, w: group.w + 68, h: group.h + 52 }, 28);
-    ctx.fillStyle = ground.lift;
+  ctx.strokeStyle = litEdge(rim);
+  ctx.stroke();
+  // The session a tile belongs to answers itself when you reach for the tile:
+  // its plate comes up a step in value under the whole group.
+  const near = overview.tiles.find((tile) => tile.id === overview.hover)?.group;
+  if (overview.groups.length > 1) overview.groups.forEach((group, index) => {
+    const plate = trace({ x: group.x - 34, y: group.y - 26, w: group.w + 68, h: group.h + 52 }, 28);
+    ctx.fillStyle = index === near ? ground.padHi : ground.pad;
     ctx.fill();
-    ctx.strokeStyle = group.active ? ground.plateEdge : ground.edge;
+    ctx.strokeStyle = group.active || index === near ? ground.plateEdge : ground.edge;
     ctx.stroke();
-  }
+    ctx.strokeStyle = litEdge(plate);
+    ctx.stroke();
+  });
+  trace(field, 90);
+  ctx.save();
+  ctx.clip();
+  drawOverviewShadows(ctx, camera);
+  ctx.restore();
   // Anything further out than the dome's arc gets clamped onto the rim, where a
   // long straight edge collapses into a hard circle. Dissolve the last stretch
   // so the surface curves away into black instead of ending on a drawn line.
-  const rim = dome.radius * Math.sin(dome.limit) * dome.depth / (dome.depth - dome.radius * (Math.cos(dome.limit) - 1));
-  const edge = ctx.createRadialGradient(camera.cx, camera.cy, rim * .9, camera.cx, camera.cy, rim);
+  const horizon = dome.radius * Math.sin(dome.limit) * dome.depth / (dome.depth - dome.radius * (Math.cos(dome.limit) - 1));
+  const edge = ctx.createRadialGradient(camera.cx, camera.cy, horizon * .9, camera.cx, camera.cy, horizon);
   edge.addColorStop(0, "#00000000");
   edge.addColorStop(1, "#000000ff");
   ctx.globalCompositeOperation = "destination-out";
   ctx.fillStyle = edge;
   ctx.fillRect(0, 0, size.w, size.h);
   ctx.globalCompositeOperation = "source-over";
+}
+
+// Every tile drops its shadow from the one lamp, which is what makes them read
+// as objects standing on the ground rather than pictures printed on it. The
+// offset is where a panel of that thickness would actually throw it, so a tile
+// picked up by the pointer walks its shadow out from under itself. Tiles at the
+// same height share a pass: the blur is the expensive part and there is no
+// reason to pay for it once per tile.
+function drawOverviewShadows(ctx, camera) {
+  const standing = overview.tiles.filter((tile) => tile.frame && tile.fade > .01);
+  if (!standing.length || !("filter" in ctx)) return;
+  const cast = (tiles, spread) => {
+    if (!tiles.length) return;
+    ctx.save();
+    ctx.filter = `blur(${Math.max(4, Math.min(30, spread)).toFixed(1)}px)`;
+    ctx.fillStyle = ground.shadow;
+    ctx.beginPath();
+    for (const tile of tiles) {
+      const frame = tile.frame;
+      // How far a panel standing this far off the surface throws its shadow:
+      // the lamp's direction across the face, over how squarely the face meets
+      // it. The lift arrives in screen pixels, so it comes back to the tile's
+      // own units before it can be added to the thickness.
+      const away = (17 + tile.lift / camera.scale) / Math.max(.35, frame.facing);
+      const points = frame.outline(10, 2, -frame.slope[0] * away, -frame.slope[1] * away);
+      for (let i = 0; i < points.length; i++) {
+        if (i) ctx.lineTo(points[i][0], points[i][1]);
+        else ctx.moveTo(points[i][0], points[i][1]);
+      }
+      ctx.closePath();
+    }
+    ctx.globalAlpha = Math.min(...tiles.map((tile) => tile.fade));
+    ctx.fill();
+    ctx.restore();
+  };
+  cast(standing.filter((tile) => !tile.lift), 5 + 9 * Math.min(1.4, camera.scale));
+  for (const tile of standing) if (tile.lift) cast([tile], 5 + 9 * Math.min(1.4, camera.scale) + tile.lift * .55);
+}
+
+// drawOverviewLight lays the lamp over the tiles. A face turned away from it
+// loses value across its whole width, and the edge tipped towards it catches a
+// hairline of light -- the same two things that happen to every other panel in
+// this window, except that here the angle is different for every tile and
+// changes as you move. Because the loss runs with the tilt rather than sitting
+// flat on top of it, a face reads as a plane leaning away instead of a
+// rectangle somebody dimmed. It is painted above the cards because it is light
+// falling on them, not a property of the card.
+function drawOverviewLight(camera) {
+  const ctx = fitCanvas(overviewLight, camera.size);
+  if (!ctx) return;
+  ctx.lineWidth = 1.2;
+  for (const tile of overview.tiles) {
+    const frame = tile.frame;
+    if (!frame) continue;
+    const raised = overview.lifts.get(tile.id) || 0;
+    // A tile the pointer has picked up comes up into the light.
+    const depth = frame.shade * tile.fade * (1 - raised * .8);
+    const points = frame.outline(10);
+    ctx.beginPath();
+    for (let i = 0; i < points.length; i++) {
+      if (i) ctx.lineTo(points[i][0], points[i][1]);
+      else ctx.moveTo(points[i][0], points[i][1]);
+    }
+    ctx.closePath();
+    // Uphill towards the lamp across this face, and the two points where that
+    // direction leaves the tile. Both the wash and the lit edge are measured
+    // between them.
+    const across = Math.hypot(frame.slope[0], frame.slope[1]);
+    const ux = across > .01 ? frame.slope[0] / across : 0, uy = across > .01 ? frame.slope[1] / across : -1;
+    const half = Math.abs(ux) * tile.w / 2 + Math.abs(uy) * tile.h / 2;
+    const [litX, litY] = frame.at(ux * half, uy * half);
+    const [darkX, darkY] = frame.at(-ux * half, -uy * half);
+    if (depth > .006) {
+      // The lamp is a place in the room, not a direction at infinity, so the far
+      // end of a tile this size is measurably deeper in shadow than the near
+      // end. That difference is what a wide panel under a light looks like, and
+      // it is what keeps a big tile from reading as flat paint.
+      const wash = ctx.createLinearGradient(litX, litY, darkX, darkY);
+      wash.addColorStop(0, `rgba(0, 0, 0, ${(depth * .45).toFixed(3)})`);
+      wash.addColorStop(1, `rgba(0, 0, 0, ${Math.min(.44, depth * 1.4).toFixed(3)})`);
+      ctx.fillStyle = wash;
+      ctx.fill();
+    }
+    const edge = (.09 + raised * .07) * tile.fade;
+    const rim = ctx.createLinearGradient(litX, litY, darkX, darkY);
+    rim.addColorStop(0, `rgba(255, 255, 255, ${edge.toFixed(3)})`);
+    rim.addColorStop(.5, "rgba(255, 255, 255, 0)");
+    ctx.strokeStyle = rim;
+    ctx.stroke();
+  }
 }
 
 function overviewHit(e) {
@@ -986,6 +1344,33 @@ function overviewHit(e) {
   return null;
 }
 
+// A pointer that is only moving around does two things: it picks up the tile
+// under it, and it leans the eye. Neither touches the camera, so panning stays
+// exactly as direct as it was.
+function overviewHover(e) {
+  if (!overview.active || overview.pointer) return;
+  const size = overviewSize();
+  const hit = overviewHit(e)?.id ?? null;
+  const lean = motionPreference?.matches ? 0 : .3;
+  const aimX = Math.max(-170, Math.min(170, (e.clientX - size.left - size.w / 2) * lean));
+  const aimY = Math.max(-170, Math.min(170, (e.clientY - size.top - size.h / 2) * lean));
+  overviewViewport.classList.toggle("over-tile", hit != null);
+  if (hit === overview.hover && Math.abs(aimX - overview.eyeAimX) < .5 && Math.abs(aimY - overview.eyeAimY) < .5) return;
+  overview.hover = hit;
+  overview.eyeAimX = aimX;
+  overview.eyeAimY = aimY;
+  overviewAnimate();
+}
+
+function overviewLeave() {
+  if (!overview.active) return;
+  overviewViewport.classList.remove("over-tile");
+  overview.hover = null;
+  overview.eyeAimX = 0;
+  overview.eyeAimY = 0;
+  overviewAnimate();
+}
+
 function overviewKey(e) {
   const shortcut = (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "o";
   if (!overview.active && !shortcut) return false;
@@ -993,9 +1378,9 @@ function overviewKey(e) {
   e.stopPropagation();
   if (shortcut) { if (!e.repeat) toggleOverview(); return true; }
   if (e.key === "Escape") closeOverview();
-  else if (e.key === "0") fitOverview();
-  else if (e.key === "+" || e.key === "=") zoomOverview(1.2);
-  else if (e.key === "-") zoomOverview(1 / 1.2);
+  else if (e.key === "0") fitOverview(true);
+  else if (e.key === "+" || e.key === "=") zoomOverview(1.2, undefined, undefined, true);
+  else if (e.key === "-") zoomOverview(1 / 1.2, undefined, undefined, true);
   else if (e.key === "Enter" || e.key === " ") {
     if (e.target?.closest?.(".overview-toolbar button,#overview-toggle,[data-window]")) { if (!e.repeat) e.target.closest("button").click(); }
     else selectOverview();
@@ -1017,9 +1402,13 @@ function overviewKey(e) {
         const tile = candidates[0].tile;
         overview.selected = tile.id;
         const size = overviewSize();
-        overview.x = size.w / 2 - (tile.x + tile.w / 2) * overview.scale;
-        overview.y = size.h / 2 - (tile.y + tile.h / 2) * overview.scale;
-        drawOverviewCamera();
+        // Arrowing onto a tile that is off screen has to take the camera with
+        // it, and travelling there is what says which way you just went.
+        glideOverview({
+          scale: overview.scale,
+          x: size.w / 2 - (tile.x + tile.w / 2) * overview.scale,
+          y: size.h / 2 - (tile.y + tile.h / 2) * overview.scale,
+        }, 300);
       }
     }
   }
@@ -1045,20 +1434,37 @@ overviewViewport.addEventListener("pointerdown", (e) => {
   // animation: settling first would move the tiles out from under the press.
   const hit = overviewHit(e)?.id;
   settleOverviewIntro();
-  overview.pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, cameraX: overview.x, cameraY: overview.y, tile: hit, moved: false };
+  overview.glide = null;
+  overview.drift = null;
+  overview.pointer = {
+    id: e.pointerId, x: e.clientX, y: e.clientY, cameraX: overview.x, cameraY: overview.y,
+    tile: hit, moved: false, moves: 0, at: Date.now(), lastX: e.clientX, lastY: e.clientY, vx: 0, vy: 0,
+  };
 }, true);
 
 overviewViewport.addEventListener("pointermove", (e) => {
   const pointer = overview.pointer;
-  if (!pointer || pointer.id !== e.pointerId) return;
+  if (!pointer || pointer.id !== e.pointerId) return overviewHover(e);
   const dx = e.clientX - pointer.x, dy = e.clientY - pointer.y;
   if (!pointer.moved && Math.hypot(dx, dy) < 6) return;
   pointer.moved = true;
   overviewViewport.classList.add("panning");
+  // Remember how fast the hand was going, smoothed over the last few moves, so
+  // letting go can hand that speed to the dome.
+  const now = Date.now();
+  const span = Math.max(1, now - pointer.at);
+  pointer.vx = pointer.vx * .55 + (e.clientX - pointer.lastX) / span * .45;
+  pointer.vy = pointer.vy * .55 + (e.clientY - pointer.lastY) / span * .45;
+  pointer.at = now;
+  pointer.lastX = e.clientX;
+  pointer.lastY = e.clientY;
+  pointer.moves++;
   overview.x = pointer.cameraX + dx;
   overview.y = pointer.cameraY + dy;
   drawOverviewCamera();
 });
+
+overviewViewport.addEventListener("pointerleave", overviewLeave);
 
 for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
   overviewViewport.addEventListener(type, (e) => {
@@ -1067,7 +1473,16 @@ for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
     overview.pointer = null;
     overviewViewport.classList.remove("panning");
     if (overviewViewport.hasPointerCapture(e.pointerId)) overviewViewport.releasePointerCapture(e.pointerId);
-    if (type === "pointerup" && !pointer.moved && pointer.tile != null) selectOverview(pointer.tile);
+    if (type === "pointerup" && !pointer.moved && pointer.tile != null) return selectOverview(pointer.tile);
+    // One sample is a position, not a speed. Two or more and the release can
+    // let go of the dome rather than nailing it down where the hand stopped.
+    const speed = Math.hypot(pointer.vx, pointer.vy);
+    if (pointer.moves > 1 && speed > .05) {
+      const cap = Math.min(1, 3.5 / speed);
+      overview.drift = { vx: pointer.vx * cap, vy: pointer.vy * cap };
+      overviewAnimate();
+    }
+    if (type === "pointerup") overviewHover(e);
   });
 }
 
@@ -1079,9 +1494,9 @@ for (const type of ["mousedown", "click", "dblclick", "contextmenu"]) {
   }, true);
 }
 
-document.getElementById("overview-fit").addEventListener("click", fitOverview);
-document.getElementById("overview-in").addEventListener("click", () => zoomOverview(1.2));
-document.getElementById("overview-out").addEventListener("click", () => zoomOverview(1 / 1.2));
+document.getElementById("overview-fit").addEventListener("click", () => fitOverview(true));
+document.getElementById("overview-in").addEventListener("click", () => zoomOverview(1.2, undefined, undefined, true));
+document.getElementById("overview-out").addEventListener("click", () => zoomOverview(1 / 1.2, undefined, undefined, true));
 document.getElementById("overview-close").addEventListener("click", () => closeOverview());
 window.addEventListener("resize", () => { if (overview.active) drawOverviewCamera(); });
 
