@@ -14,15 +14,18 @@ import (
 	"github.com/Rias216/feather/internal/tiling"
 )
 
-// stateOut is the whole picture, sent once per frame. It is small — a few panes
-// of metadata — and sending all of it every time means the page never has to
-// reason about what changed.
+// Render snapshot.
 type stateOut struct {
-	Cols  int     `json:"cols"`
-	Rows  int     `json:"rows"`
-	CellW float64 `json:"cellW"`
-	CellH float64 `json:"cellH"`
-	Pad   int     `json:"pad"`
+	Cols           int     `json:"cols"`
+	Rows           int     `json:"rows"`
+	CellW          float64 `json:"cellW"`
+	CellH          float64 `json:"cellH"`
+	Pad            int     `json:"pad"`
+	TopInset       int     `json:"topInset"`
+	BottomInset    int     `json:"bottomInset"`
+	TitleHeight    int     `json:"titleHeight"`
+	ContentPadding int     `json:"contentPadding"`
+	TileArea       rectOut `json:"tileArea"`
 
 	Theme themeOut  `json:"theme"`
 	Font  fontOut   `json:"font"`
@@ -32,15 +35,30 @@ type stateOut struct {
 	// has to know the difference between a pane that has gone and a pane that
 	// is merely somewhere else — one of those is worth throwing scrollback away
 	// for and the other very much is not.
-	Alive    []int        `json:"alive"`
-	Dividers []dividerOut `json:"dividers"`
-	Rail     railOut      `json:"rail"`
-	Sidebar  sidebarOut   `json:"sidebar"`
-	Status   statusOut    `json:"status"`
-	Prompt   *promptOut   `json:"prompt,omitempty"`
-	Palette  *paletteOut  `json:"palette,omitempty"`
-	Help     []helpOut    `json:"help,omitempty"`
-	Welcome  *welcomeOut  `json:"welcome,omitempty"`
+	Alive     []int         `json:"alive"`
+	Terminals []terminalOut `json:"terminals"`
+	Dividers  []dividerOut  `json:"dividers"`
+	Rail      railOut       `json:"rail"`
+	Sidebar   sidebarOut    `json:"sidebar"`
+	Status    statusOut     `json:"status"`
+	Prompt    *promptOut    `json:"prompt,omitempty"`
+	Palette   *paletteOut   `json:"palette,omitempty"`
+	Help      []helpOut     `json:"help,omitempty"`
+	Welcome   *welcomeOut   `json:"welcome,omitempty"`
+}
+
+type rectOut struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
+type terminalOut struct {
+	ID         int    `json:"id"`
+	Generation uint64 `json:"generation"`
+	Cols       int    `json:"cols"`
+	Rows       int    `json:"rows"`
 }
 
 // welcomeOut is the first-run introduction: what feather is for, what it can
@@ -381,17 +399,23 @@ func (b *bridge) state() stateOut {
 
 	b.metricsMu.Lock()
 	cellW, cellH := b.cellW, b.cellH
+	topInset, bottomInset := b.topInset, b.bottomInset
+	titleHeight, contentPadding := b.titleHeight, b.contentPadding
 	b.metricsMu.Unlock()
+	tileArea := s.TilesArea()
 
 	out := stateOut{
-		Cols:  s.Area.Dx(),
-		Rows:  s.Area.Dy(),
-		CellW: cellW,
-		CellH: cellH,
-		Pad:   s.Cfg.GUI.Padding,
-		Font:  fontOut{Family: s.Cfg.GUI.FontFamily, Size: s.Cfg.GUI.FontSize},
+		Cols:     s.Area.Dx(),
+		Rows:     s.Area.Dy(),
+		CellW:    cellW,
+		CellH:    cellH,
+		Pad:      s.Cfg.GUI.Padding,
+		TopInset: topInset, BottomInset: bottomInset,
+		TitleHeight: titleHeight, ContentPadding: contentPadding,
+		TileArea: rectOut{X: tileArea.Min.X, Y: tileArea.Min.Y, W: tileArea.Dx(), H: tileArea.Dy()},
+		Font:     fontOut{Family: s.Cfg.GUI.FontFamily, Size: s.Cfg.GUI.FontSize},
 		Theme: themeOut{
-			Background: hex(shade(theme.Surface, 0.55)),
+			Background: hex(shade(theme.Surface, 0.82)),
 			Surface:    hex(theme.Surface),
 			SurfaceHi:  hex(theme.SurfaceHi),
 			Text:       hex(theme.Text),
@@ -535,6 +559,12 @@ func (b *bridge) state() stateOut {
 	for _, other := range b.sessions.All() {
 		for _, p := range other.Panes {
 			out.Alive = append(out.Alive, int(p.ID))
+			if p.Spec.Kind == core.KindTerm {
+				cols, rows := p.Size()
+				out.Terminals = append(out.Terminals, terminalOut{
+					ID: int(p.ID), Generation: p.Generation, Cols: cols, Rows: rows,
+				})
+			}
 		}
 	}
 
@@ -752,7 +782,7 @@ func (b *bridge) sidebar() sidebarOut {
 	for i := len(s.Events) - 1; i >= 0 && len(out.Events) < 60; i-- {
 		e := s.Events[i]
 		out.Events = append(out.Events, eventOut{
-			At:    e.At.Format("15:04:05"),
+			At:    fmt.Sprintf("%d:%d:%d", e.At.Hour(), e.At.Minute(), e.At.Second()),
 			Pane:  int(e.Pane),
 			Level: levelName(e.Level),
 			Text:  e.Text,

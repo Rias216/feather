@@ -109,6 +109,10 @@ func (w *Sessions) New() *Session {
 	// directory is inherited quietly: it is where you already were, which is
 	// not news worth a line in the status bar.
 	s.Rail, s.Sidebar, s.SideTab = previous.Rail, previous.Sidebar, previous.SideTab
+	if previous.ViewLayout != nil {
+		view := *previous.ViewLayout
+		s.ViewLayout = &view
+	}
 	s.cwd = previous.Workspace().Path
 	if !w.area.Empty() {
 		s.OnResize(w.area)

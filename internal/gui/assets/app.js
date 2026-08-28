@@ -12,7 +12,7 @@
 // found — which tile was dropped on which edge, where a divider was dragged to.
 // The decision is still Go's every time.
 
-import { System, Events } from "/wails/runtime.js";
+import { System, Events, Window } from "/wails/runtime.js";
 
 // Read lazily: the terminal library is a classic script, and reaching for it at
 // module-evaluation time would tie startup to script ordering.
@@ -24,6 +24,8 @@ const dividerLayer = document.getElementById("dividers");
 const dropLayer = document.getElementById("drops");
 const rail = document.getElementById("rail");
 const sidebar = document.getElementById("sidebar");
+const appbar = document.getElementById("appbar");
+const tileMenu = document.getElementById("tile-menu");
 
 // The panel is built once and then updated a region at a time. Rebuilding it
 // whole would be simpler, but the browser view holds a live viewport that must
@@ -43,11 +45,26 @@ const sideFoot = sidebar.querySelector("#side-foot");
 
 // Writes html into node only when it actually differs, so the reader's scroll
 // position and any :hover survive a frame that changed nothing they can see.
+const painted = new WeakMap();
+const styled = new WeakMap();
+
 function paint(node, html) {
-  if (node.dataset.html === html) return false;
+  if (painted.get(node) === html) return false;
   node.innerHTML = html;
-  node.dataset.html = html;
+  painted.set(node, html);
   return true;
+}
+
+function setStyle(node, name, value) {
+  let values = styled.get(node);
+  if (!values) styled.set(node, (values = Object.create(null)));
+  if (values[name] === value) return;
+  node.style.setProperty(name, value);
+  values[name] = value;
+}
+
+function setHidden(node, hidden) {
+  if (node.hidden !== hidden) node.hidden = hidden;
 }
 const statusBar = document.getElementById("status");
 const composer = document.getElementById("composer");
@@ -58,17 +75,33 @@ const probeHost = document.getElementById("probe");
 const panes = new Map();
 /** Output that arrived before its terminal existed. */
 const early = new Map();
+const motionPreference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+motionPreference?.addEventListener?.("change", (event) => {
+  for (const pane of panes.values()) pane.term.options.cursorBlink = !event.matches;
+});
 /** Which sidebar rows the reader has opened. Purely local: Go does not care. */
 const expanded = new Set();
 
 let cell = { w: 8, h: 17 };
 let state = null;
+let menuPaneID = null;
+let terminalLineHeight = 1.25;
+let measuredFont = "";
+let fontMeasureVersion = 0;
 
 const send = (msg) => System.invoke(JSON.stringify(msg));
 
 // A webview that fails early fails silently, so anything that goes wrong goes
 // back to Go over a channel that does not depend on the runtime bridge working.
 const report = (what) => window.__featherLog?.(what);
+
+appbar.addEventListener("click", (event) => {
+  const control = event.target.closest("[data-window]");
+  if (!control) return;
+  const actions = { minimise: "Minimise", maximise: "ToggleMaximise", close: "Close" };
+  const action = actions[control.dataset.window];
+  if (action) Promise.resolve(Window[action]()).catch((error) => report(error));
+});
 
 // ---------------------------------------------------------------------------
 // Measuring
@@ -84,14 +117,18 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 16));
 // off-screen and measure what it produced. It takes a frame or two after open()
 // before the renderer has measured the font, hence the retries.
 async function measureCell(font) {
-  probeHost.innerHTML = "";
-  const term = new (Terminal())({ fontFamily: font.family, fontSize: font.size });
-  term.open(probeHost);
+  await loadTerminalFont(font);
+  const host = document.createElement("div");
+  host.style.width = "900px";
+  host.style.height = "600px";
+  probeHost.appendChild(host);
+  const term = new (Terminal())({ fontFamily: font.family, fontSize: font.size, lineHeight: terminalLineHeight });
+  term.open(host);
 
   let size = null;
   for (let attempt = 0; attempt < 30 && !size; attempt++) {
     await tick();
-    const screen = probeHost.querySelector(".xterm-screen");
+    const screen = host.querySelector(".xterm-screen");
     if (!screen || term.cols < 1 || term.rows < 1) continue;
     const box = screen.getBoundingClientRect();
     if (box.width > 0 && box.height > 0) {
@@ -99,14 +136,49 @@ async function measureCell(font) {
     }
   }
   term.dispose();
-  probeHost.innerHTML = "";
+  host.remove();
   return size;
+}
+
+async function loadTerminalFont(font) {
+  if (!document.fonts?.load) return;
+  try {
+    await Promise.all([
+      document.fonts.load(`${font.size}px ${font.family}`),
+      document.fonts.load(`700 ${font.size}px ${font.family}`),
+    ]);
+  } catch (error) {
+    report("font fallback: " + error);
+  }
+}
+
+function fontIdentity(font) {
+  return `${font.family}\n${font.size}\n${terminalLineHeight}`;
+}
+
+function syncConfiguredFont(s) {
+  if (!s.font?.family || !s.font?.size) return;
+  const identity = fontIdentity(s.font);
+  if (identity === measuredFont) return;
+  measuredFont = identity;
+  const version = ++fontMeasureVersion;
+  measureCell(s.font).then((measured) => {
+    if (!measured || version !== fontMeasureVersion) return;
+    cell = measured;
+    for (const pane of panes.values()) {
+      pane.term.options.fontFamily = s.font.family;
+      pane.term.options.fontSize = s.font.size;
+      pane.term.options.lineHeight = terminalLineHeight;
+    }
+    send({ t: "metrics", ...windowMetrics() });
+  }).catch((error) => report("font measurement: " + error));
 }
 
 async function hello() {
   const style = getComputedStyle(document.documentElement);
   const family = style.getPropertyValue("--font").trim();
   const size = parseFloat(style.getPropertyValue("--font-size"));
+  terminalLineHeight = parseFloat(style.getPropertyValue("--term-line-height")) || 1.25;
 
   const measured = await measureCell({ family, size });
   if (!measured) {
@@ -114,7 +186,23 @@ async function hello() {
   } else {
     cell = measured;
   }
-  send({ t: "hello", cellW: cell.w, cellH: cell.h, pixelW: window.innerWidth, pixelH: window.innerHeight });
+  measuredFont = fontIdentity({ family, size });
+  send({ t: "hello", ...windowMetrics() });
+}
+
+function windowMetrics() {
+  const style = getComputedStyle(document.documentElement);
+  const value = (name, fallback) => parseFloat(style.getPropertyValue(name)) || fallback;
+  return {
+    cellW: cell.w,
+    cellH: cell.h,
+    pixelW: window.innerWidth,
+    pixelH: window.innerHeight,
+    topInset: value("--app-h", 54),
+    bottomInset: value("--status-h", 44),
+    titleHeight: value("--title-h", 48),
+    contentPadding: value("--card-pad", 14),
+  };
 }
 
 let resizeTimer = null;
@@ -122,9 +210,10 @@ window.addEventListener("resize", () => {
   // Re-measuring on every pixel of a window drag would be wasteful; the cell
   // size cannot change without the font changing anyway.
   clearTimeout(resizeTimer);
+  closeTileMenu();
   document.body.classList.add("resizing");
   resizeTimer = setTimeout(() => {
-    send({ t: "metrics", cellW: cell.w, cellH: cell.h, pixelW: window.innerWidth, pixelH: window.innerHeight });
+    send({ t: "metrics", ...windowMetrics() });
     setTimeout(() => document.body.classList.remove("resizing"), 60);
   }, 40);
 });
@@ -152,16 +241,35 @@ Events.On("feather:fatal", (event) => {
 });
 
 function write(id, b64,generation) {
-  const bytes = decode(b64);
   const pane = panes.get(id);
-  if(pane?.generation>generation)return;
- if (!pane?.term || pane.generation!==generation) {
+  const pending = early.get(id);
+  if (pane?.generation > generation || pending?.generation > generation) return;
+  const bytes = decode(b64);
+  if (!pane?.term || pane.generation !== generation) {
     // The state message that creates this pane is on its way; hold the bytes
     // until it lands rather than losing the first thing a program prints.
-    const pending=early.get(id);early.set(id,{generation, chunks:pending?.generation===generation?pending.chunks.concat([bytes]):[bytes]});
+    if (pending?.generation === generation) pending.chunks.push(bytes);
+    else early.set(id, { generation, chunks: [bytes] });
     return;
   }
-  pane.term.write(bytes);
+  writePane(pane, bytes);
+}
+
+function writePane(pane, bytes) {
+  pane.pendingWrites++;
+  pane.term.write(bytes, () => { pane.pendingWrites--; });
+}
+
+function afterWrites(pane, action) {
+  if (!pane.pendingWrites) {
+    action();
+    return;
+  }
+  pane.pendingWrites++;
+  pane.term.write("", () => {
+    pane.pendingWrites--;
+    if (!pane.disposed) action();
+  });
 }
 
 function decode(b64) {
@@ -177,49 +285,51 @@ function apply(s) {
   cell = { w: s.cellW || cell.w, h: s.cellH || cell.h };
 
   applyTheme(s);
+  syncConfiguredFont(s);
   layoutStage(s);
   syncPanes(s);
   drawDividers(s);
   drawRail(s);
   drawSidebar(s);
+  if (menuPaneID !== null && (s.palette || s.prompt || s.welcome || s.help?.length || !(s.panes || []).some((p) => p.id === menuPaneID))) closeTileMenu();
 
-  // Switching sessions replaces everything on the stage at once. A short fade
-  // is the difference between the tiles having changed and the tiles having
-  // been swapped out from under you.
   const active = s.rail?.active ?? 0;
   if (cards.dataset.session !== String(active)) {
     cards.dataset.session = String(active);
-    cards.classList.remove("swap");
-    void cards.offsetWidth;
-    cards.classList.add("swap");
   }
   drawStatus(s);
   drawOverlay(s);
 }
 
 function applyTheme(s) {
-  const root = document.documentElement.style;
+  const root = document.documentElement;
   const t = s.theme;
-  root.setProperty("--bg", t.background);
-  root.setProperty("--surface", t.surface);
-  root.setProperty("--surface-hi", t.surfaceHi);
-  root.setProperty("--text", t.text);
-  root.setProperty("--dim", t.dim);
-  root.setProperty("--accent", t.accent);
-  root.setProperty("--ok", t.ok);
-  root.setProperty("--warn", t.warn);
-  root.setProperty("--error", t.error);
-  root.setProperty("--cell-w", cell.w + "px");
-  root.setProperty("--cell-h", cell.h + "px");
-  root.setProperty("--pad", s.pad + "px");
-  if (s.font?.family) root.setProperty("--font", s.font.family);
-  if (s.font?.size) root.setProperty("--font-size", s.font.size + "px");
+  setStyle(root, "--bg", t.background);
+  setStyle(root, "--surface", t.surface);
+  setStyle(root, "--surface-hi", t.surfaceHi);
+  setStyle(root, "--text", t.text);
+  setStyle(root, "--dim", t.dim);
+  setStyle(root, "--accent", t.accent);
+  setStyle(root, "--ok", t.ok);
+  setStyle(root, "--warn", t.warn);
+  setStyle(root, "--error", t.error);
+  setStyle(root, "--cell-w", cell.w + "px");
+  setStyle(root, "--cell-h", cell.h + "px");
+  setStyle(root, "--pad", s.pad + "px");
+  if (s.topInset) setStyle(root, "--app-h", s.topInset + "px");
+  if (s.bottomInset) setStyle(root, "--status-h", s.bottomInset + "px");
+  if (s.titleHeight) setStyle(root, "--title-h", s.titleHeight + "px");
+  if (s.contentPadding) setStyle(root, "--card-pad", s.contentPadding + "px");
+  if (s.font?.family) setStyle(root, "--font", s.font.family);
+  if (s.font?.size) setStyle(root, "--font-size", s.font.size + "px");
 }
 
 // layoutStage keeps the two halves of the window exactly where Go put them:
 // the tiles get the columns left of the sidebar, and the sidebar gets the rest.
 function layoutStage(s) {
   const pad = s.pad;
+  const top = pad + (s.topInset || 0);
+  const rows = s.topInset ? s.rows : s.rows - 1;
   const side = s.sidebar || { open: false };
   const strip = s.rail || { open: false };
   const left = strip.open ? strip.x + strip.w : 0;
@@ -228,33 +338,33 @@ function layoutStage(s) {
   // Tiles are positioned inside it from the columns Go gave them, and those are
   // counted from the window's edge; moving the stage would offset every one of
   // them by the width of the rail.
-  stage.style.left = pad + "px";
-  stage.style.top = pad + "px";
-  stage.style.width = px(right * cell.w);
-  stage.style.height = px((s.rows - 1) * cell.h);
+  setStyle(stage, "left", pad + "px");
+  setStyle(stage, "top", top + "px");
+  setStyle(stage, "width", px(right * cell.w));
+  setStyle(stage, "height", px(rows * cell.h));
 
-  rail.hidden = !strip.open;
+  setHidden(rail, !strip.open);
   if (strip.open) {
-    rail.style.left = px(pad + strip.x * cell.w);
-    rail.style.top = pad + "px";
-    rail.style.width = px(strip.w * cell.w);
-    rail.style.height = px((s.rows - 1) * cell.h);
+    setStyle(rail, "left", px(pad + strip.x * cell.w));
+    setStyle(rail, "top", top + "px");
+    setStyle(rail, "width", px(strip.w * cell.w));
+    setStyle(rail, "height", px(rows * cell.h));
   }
 
   // The composer floats over the tiles, so it lines up with them rather than
   // with the window — otherwise it would sit half under a panel.
-  const tileLeft = pad + left * cell.w;
-  const tileWidth = (right - left) * cell.w;
+  const tileLeft = pad + (s.tileArea?.x ?? left) * cell.w;
+  const tileWidth = (s.tileArea?.w ?? right - left) * cell.w;
   const composerWidth = Math.min(680, tileWidth - 24);
-  composer.style.width = px(composerWidth);
-  composer.style.left = px(tileLeft + Math.round((tileWidth - composerWidth) / 2));
+  setStyle(composer, "width", px(composerWidth));
+  setStyle(composer, "left", px(tileLeft + Math.round((tileWidth - composerWidth) / 2)));
 
-  sidebar.hidden = !side.open;
+  setHidden(sidebar, !side.open);
   if (side.open) {
-    sidebar.style.left = px(pad + side.x * cell.w);
-    sidebar.style.top = pad + "px";
-    sidebar.style.width = px(side.w * cell.w);
-    sidebar.style.height = px((s.rows - 1) * cell.h);
+    setStyle(sidebar, "left", px(pad + side.x * cell.w));
+    setStyle(sidebar, "top", top + "px");
+    setStyle(sidebar, "width", px(side.w * cell.w));
+    setStyle(sidebar, "height", px(rows * cell.h));
   }
 }
 
@@ -275,29 +385,36 @@ function tileBox(p) {
 function syncPanes(s) {
   const seen = new Set();
 
+  for (const terminal of s.terminals || []) {
+    const pane = ensurePane({
+      id: terminal.id,
+      generation: terminal.generation,
+      kind: "term",
+      iw: terminal.cols,
+      ih: terminal.rows,
+    }, s);
+    resizeTerm(pane, terminal.cols, terminal.rows);
+  }
+
   for (const p of s.panes || []) {
     seen.add(p.id);
-    
-    let pane = panes.get(p.id);
-    if (!pane || pane.kind !== p.kind || pane.generation!==p.generation) {
-      if (pane) { const pending=early.get(p.id);disposePane(p.id);if(pending?.generation===p.generation)early.set(p.id,pending); }
-      pane = createPane(p, s);
-    }
+    const pane = ensurePane(p, s);
 
     const box = tileBox(p);
     const { card } = pane;
-    card.hidden = false;
-    card.style.left = px(box.left);
-    card.style.top = px(box.top);
-    card.style.width = px(box.width);
-    card.style.height = px(box.height);
-    card.style.setProperty("--card-accent", p.accent);
+    const revealed = card.hidden;
+    setHidden(card, false);
+    setStyle(card, "left", px(box.left));
+    setStyle(card, "top", px(box.top));
+    setStyle(card, "width", px(box.width));
+    setStyle(card, "height", px(box.height));
+    setStyle(card, "--card-accent", p.accent);
     card.classList.toggle("focused", p.focused);
     card.classList.toggle("exited", p.exited);
     card.classList.toggle("marked", p.marked);
 
     drawTitle(pane, p);
-    syncTerm(pane,p);
+    syncTerm(pane, p, revealed);
   }
 
   // A pane missing from this session's list may still be running in another
@@ -309,46 +426,86 @@ function syncPanes(s) {
     if (seen.has(id)) continue;
     if (alive.has(id)) {
       const pane = panes.get(id);
-      pane.card.hidden = true;
-      pane.term?.blur();
+      if (!pane.card.hidden) pane.card.hidden = true;
+      if (document.activeElement === pane.term?.textarea) pane.term.blur();
       continue;
     }
     disposePane(id);
   }
 }
 
+function ensurePane(p, s) {
+  let pane = panes.get(p.id);
+  if (!pane || pane.kind !== p.kind || pane.generation !== p.generation) {
+    if (pane) {
+      const pending = early.get(p.id);
+      disposePane(p.id);
+      if (pending?.generation === p.generation) early.set(p.id, pending);
+    }
+    pane = createPane(p, s);
+  }
+  return pane;
+}
+
 function disposePane(id) {
   const pane = panes.get(id);
   if (!pane) return;
+  pane.disposed = true;
   pane.term?.dispose();
   pane.card.remove();
   panes.delete(id);
   early.delete(id);
 }
 
-function syncTerm(pane, p) {
+function syncTerm(pane, p, revealed) {
   const { termEl, term } = pane;
-  // The terminal sits at the inner rectangle Go worked out, which leaves
-  // exactly one cell of frame on every side.
-  termEl.style.left = px((p.ix - p.x) * cell.w);
-  termEl.style.top = px((p.iy - p.y) * cell.h);
-  termEl.style.width = px(p.iw * cell.w);
-  termEl.style.height = px(p.ih * cell.h);
+  // Content insets
+  setStyle(termEl, "left", px((p.ix - p.x) * cell.w));
+  setStyle(termEl, "top", px((p.iy - p.y) * cell.h));
+  setStyle(termEl, "width", px(p.iw * cell.w));
+  setStyle(termEl, "height", px(p.ih * cell.h));
 
-  if (term.cols !== p.iw || term.rows !== p.ih) {
-    if (p.iw > 0 && p.ih > 0) term.resize(p.iw, p.ih);
-  }
-  syncScroll(pane, p);
+  resizeTerm(pane, p.iw, p.ih);
+  syncScroll(pane, p, revealed);
 
   // xterm only draws its cursor when it believes it has focus, and feather
   // decides who is focused, not the DOM.
-  if (p.focused && !typingInChrome()) term.focus();
-  else term.blur();
+  if (p.focused && !typingInChrome()) {
+    if (document.activeElement !== term.textarea) term.focus();
+  } else if (document.activeElement === term.textarea) term.blur();
+}
+
+function resizeTerm(pane, cols, rows) {
+  if (cols <= 0 || rows <= 0 || (pane.cols === cols && pane.rows === rows)) return;
+  pane.cols = cols;
+  pane.rows = rows;
+  pane.pendingResizes++;
+  const scroll = pane.lastScroll;
+  afterWrites(pane, () => {
+    pane.scrollAfterRender = true;
+    pane.term.resize(cols, rows);
+    pane.pendingResizes--;
+    restoreScroll(pane, scroll);
+  });
+}
+
+function observeViewport(pane) {
+  pane.term.onRender(() => {
+    if (!pane.scrollAfterRender || pane.card.hidden || pane.scrollFrame) return;
+    const { cols, rows } = pane.term;
+    pane.scrollFrame = requestAnimationFrame(() => {
+      pane.scrollFrame = 0;
+      if (pane.disposed || pane.card.hidden || pane.pendingResizes || pane.term.cols !== cols || pane.term.rows !== rows) return;
+      pane.scrollAfterRender = false;
+      restoreScroll(pane, pane.lastScroll);
+    });
+  });
 }
 
 function createPane(p, s) {
   const card = document.createElement("div");
-  card.className = "card kind-" + p.kind;
+  card.className = "card kind-" + p.kind + " entering";
+  setTimeout(() => card.classList.remove("entering"), 240);
   card.dataset.id = String(p.id);
 
   const title = document.createElement("div");
@@ -369,13 +526,16 @@ function buildTerm(pane, p, s) {
   pane.card.appendChild(termEl);
 
   const term = new (Terminal())({
+    cols: p.iw > 0 ? p.iw : 80,
+    rows: p.ih > 0 ? p.ih : 24,
     fontFamily: s.font?.family,
     fontSize: s.font?.size,
+    lineHeight: terminalLineHeight,
     theme: xtermTheme(s.theme),
     scrollback: 5000,
     // Input is feather's business; this widget only ever displays.
     disableStdin: true,
-    cursorBlink: true,
+    cursorBlink: !motionPreference?.matches,
     allowProposedApi: true,
   });
   term.open(termEl);
@@ -385,7 +545,15 @@ function buildTerm(pane, p, s) {
 
   pane.term = term;
   pane.termEl = termEl;
-  const pending=early.get(p.id);if(pending?.generation===p.generation)for(const chunk of pending.chunks)term.write(chunk);
+  pane.cols = term.cols;
+  pane.rows = term.rows;
+  pane.pendingWrites = 0;
+  pane.pendingResizes = 0;
+  observeViewport(pane);
+  const pending = early.get(p.id);
+  if (pending?.generation === p.generation) {
+    for (const chunk of pending.chunks) writePane(pane, chunk);
+  }
   early.delete(p.id);
 }
 
@@ -406,11 +574,27 @@ function xtermTheme(t) {
 
 // syncScroll keeps the widget's viewport where feather thinks it is. Go counts
 // lines back from the live edge; xterm counts absolute buffer lines.
-function syncScroll(pane, p) {
-  if (pane.lastScroll === p.scroll) return;
+function syncScroll(pane, p, force = false) {
+  if (pane.lastScroll === p.scroll && !force) return;
   pane.lastScroll = p.scroll;
-  const base = pane.term.buffer.active.baseY;
-  pane.term.scrollToLine(Math.max(0, base - p.scroll));
+  const scroll = p.scroll;
+  afterWrites(pane, () => {
+    restoreScroll(pane, scroll);
+    if (force) {
+      pane.scrollAfterRender = true;
+      pane.term.refresh(0, pane.term.rows - 1);
+    }
+  });
+}
+
+function restoreScroll(pane, scroll) {
+  if (scroll === 0) {
+    pane.term.scrollToBottom();
+    return;
+  }
+  const buffer = pane.term.buffer.active;
+  const line = Math.max(0, buffer.baseY - scroll);
+  if (buffer.viewportY !== line) pane.term.scrollToLine(line);
 }
 
 // ---------------------------------------------------------------------------
@@ -421,7 +605,7 @@ function drawTitle(pane, p) {
   const badges = [];
   if (p.marked) badges.push(`<i class="badge mark" title="marked for a shared prompt">◉</i>`);
   if (p.bell) badges.push(`<i class="badge bell" title="rang the bell">▲</i>`);
-  else if (p.activity) badges.push(`<i class="badge activity" title="producing output">●</i>`);
+  else if (!p.exited) badges.push(`<i class="badge live${p.activity ? " activity" : ""}" title="${p.activity ? "producing output" : "running"}">●</i>`);
   if (p.scroll > 0) badges.push(`<i class="badge scroll" title="scrolled back">↑${p.scroll}</i>`);
   if (p.exited) {
     badges.push(
@@ -437,37 +621,100 @@ function drawTitle(pane, p) {
   const html =
     `<span class="grip" data-grip="${p.id}" title="drag onto another tile's edge to move it there">` +
     `<b class="num">${p.n}</b>` +
-    (p.icon ? `<i class="icon">${esc(p.icon)}</i>` : "") +
     `<span class="name">${esc(name)}</span>` +
     (sub ? `<span class="sub" title="${esc(p.dir || "")}">${esc(sub)}</span>` : "") +
     `</span>` +
     `<span class="badges">${badges.join("")}</span>` +
     `<span class="tools">` +
-    tool(p.id, "mark", "◉", p.marked ? "unmark" : "mark for a shared prompt") +
-    tool(p.id, "splitBeside", "▥", "split beside") +
-    tool(p.id, "splitBelow", "▤", "split below") +
-    tool(p.id, "zoom", "⤢", "zoom") +
-    (p.exited ? tool(p.id, "restart", "⟳", "restart") : "") +
-    tool(p.id, "close", "✕", "close", "danger") +
+    `<button class="tool tile-menu-trigger" data-menu="${p.id}" title="Tile actions" ` +
+    `aria-label="Actions for ${esc(name)}" aria-haspopup="menu" aria-expanded="false">${chromeIcon("more")}</button>` +
     `</span>`;
 
-  if (pane.title.dataset.html !== html) {
-    pane.title.innerHTML = html;
-    pane.title.dataset.html = html;
-  }
+  const focused = document.activeElement === pane.title.querySelector(".tile-menu-trigger");
+  const replaced = paint(pane.title, html);
+  const trigger = pane.title.querySelector(".tile-menu-trigger");
+  const isOpen = String(menuPaneID === p.id);
+  if (trigger?.getAttribute("aria-expanded") !== isOpen) trigger?.setAttribute("aria-expanded", isOpen);
+  if (replaced && focused) trigger?.focus();
 }
 
 // Go sends "agent · what it is running". The agent's name is the heading; the
 // rest is the subtitle, and there is nothing to say when they are the same.
 function subtitle(label, title) {
   if (!title || !label || title === label) return "";
+  title = title.replace(/\uFFFD/g, "");
   const joined = label + " · ";
-  return title.startsWith(joined) ? title.slice(joined.length) : title;
+  return (title.startsWith(joined) ? title.slice(joined.length) : title).trim();
 }
 
-function tool(id, action, glyph, label, extra = "") {
-  return `<button class="tool ${extra}" data-tile="${id}" data-do="${action}" title="${esc(label)}" tabindex="-1">${glyph}</button>`;
+function chromeIcon(name) {
+  const paths = {
+    more: '<circle cx="4" cy="8" r=".8"/><circle cx="8" cy="8" r=".8"/><circle cx="12" cy="8" r=".8"/>',
+    mark: '<circle cx="8" cy="8" r="5"/><circle cx="8" cy="8" r="1.5"/>',
+    columns: '<rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M8 3v10"/>',
+    rows: '<rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 8h11"/>',
+    zoom: '<path d="M6 3H3v3m7-3h3v3M3 10v3h3m4 0h3v-3"/>',
+    restart: '<path d="M13 7a5 5 0 1 0-1.3 4.4M13 3v4H9"/>',
+    close: '<path d="m4 4 8 8m0-8-8 8"/>',
+    plus: '<path d="M8 3v10M3 8h10"/>',
+    search: '<circle cx="7" cy="7" r="4"/><path d="m10 10 3 3"/>',
+    collapse: '<path d="m5 4 4 4-4 4m5-8 4 4-4 4"/>',
+    branch: '<circle cx="4" cy="3" r="1.5"/><circle cx="4" cy="13" r="1.5"/><circle cx="12" cy="3" r="1.5"/><path d="M4 4.5v7m0-4c6 0 8-1 8-3"/>',
+    prompt: '<path d="m3 4 4 4-4 4m6 0h4"/>',
+  };
+  return `<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.more}</svg>`;
 }
+
+function menuAction(p, action, icon, label, extra = "") {
+  return `<button class="menu-action ${extra}" role="menuitem" data-tile="${p.id}" data-do="${action}">` +
+    `${chromeIcon(icon)}<span>${label}</span></button>`;
+}
+
+function openTileMenu(id, anchor) {
+  if (menuPaneID === id) {
+    closeTileMenu();
+    return;
+  }
+  const p = state?.panes.find((pane) => pane.id === id);
+  if (!p) return;
+  closeTileMenu();
+  menuPaneID = id;
+  paint(tileMenu,
+    menuAction(p, "mark", "mark", p.marked ? "Unmark tile" : "Mark for shared prompt") +
+    menuAction(p, "splitBeside", "columns", "Split beside") +
+    menuAction(p, "splitBelow", "rows", "Split below") +
+    menuAction(p, "zoom", "zoom", state.status.zoom && p.focused ? "Restore tile" : "Zoom tile") +
+    (p.exited ? menuAction(p, "restart", "restart", "Restart") : "") +
+    `<div class="menu-separator" role="separator"></div>` +
+    menuAction(p, "close", "close", "Close tile", "danger"));
+  anchor.setAttribute("aria-expanded", "true");
+  setHidden(tileMenu, false);
+  const box = anchor.getBoundingClientRect();
+  const menu = tileMenu.getBoundingClientRect();
+  setStyle(tileMenu, "left", px(Math.max(8, Math.min(box.right - menu.width, window.innerWidth - menu.width - 8))));
+  setStyle(tileMenu, "top", px(Math.max(8, Math.min(box.bottom + 8, window.innerHeight - menu.height - 8))));
+  tileMenu.querySelector(".menu-action")?.focus();
+}
+
+function closeTileMenu(restoreFocus = false) {
+  if (menuPaneID === null) return;
+  const trigger = panes.get(menuPaneID)?.title.querySelector(".tile-menu-trigger");
+  trigger?.setAttribute("aria-expanded", "false");
+  menuPaneID = null;
+  setHidden(tileMenu, true);
+  if (restoreFocus) trigger?.focus();
+}
+
+tileMenu.addEventListener("click", (event) => {
+  const action = event.target.closest("[data-tile]");
+  if (!action) return;
+  send({ t: "tile", id: Number(action.dataset.tile), do: action.dataset.do });
+  closeTileMenu();
+});
+
+document.addEventListener("pointerdown", (event) => {
+  if (!tileMenu.hidden && !event.target.closest("#tile-menu, .tile-menu-trigger")) closeTileMenu();
+});
 
 // ---------------------------------------------------------------------------
 // Dividers
@@ -486,10 +733,7 @@ function drawDividers(s) {
         `tabindex="-1" title="drag to resize · double-click to even out"><i></i></button>`,
     )
     .join("");
-  if (dividerLayer.dataset.html !== html) {
-    dividerLayer.innerHTML = html;
-    dividerLayer.dataset.html = html;
-  }
+  paint(dividerLayer, html);
 }
 
 dividerLayer.addEventListener("pointerdown", (e) => {
@@ -634,14 +878,12 @@ function cancelDrag() {
   window.removeEventListener("pointerup", onDragEnd);
   window.removeEventListener("pointercancel", cancelDrag);
   hideGhost();
-  dropLayer.innerHTML = "";
-  dropLayer.dataset.html = "";
+  paint(dropLayer, "");
 }
 
 function paintDropZone() {
   if (!drag?.target || !drag.zone) {
-    dropLayer.innerHTML = "";
-    dropLayer.dataset.html = "";
+    paint(dropLayer, "");
     return;
   }
   const p = (state?.panes || []).find((pane) => pane.id === drag.target);
@@ -664,10 +906,7 @@ function paintDropZone() {
     `<div class="drop-outline" style="left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px"></div>` +
     `<div class="drop-half is-${drag.zone}" style="left:${half.left}px;top:${half.top}px;width:${half.width}px;height:${half.height}px">` +
     `<span class="drop-label">${esc(what)} ${where} ${esc(p.label || p.title)}</span></div>`;
-  if (dropLayer.dataset.html !== html) {
-    dropLayer.innerHTML = html;
-    dropLayer.dataset.html = html;
-  }
+  paint(dropLayer, html);
 }
 
 let ghost = null;
@@ -701,7 +940,8 @@ cards.addEventListener("mousedown", (e) => {
   if (!button) return;
   e.preventDefault();
   e.stopPropagation();
-  send({ t: "tile", id: Number(button.dataset.tile), do: button.dataset.do });
+  if (button.dataset.menu !== undefined) openTileMenu(Number(button.dataset.menu), button);
+  else send({ t: "tile", id: Number(button.dataset.tile), do: button.dataset.do });
 });
 
 // ---------------------------------------------------------------------------
@@ -717,7 +957,9 @@ cards.addEventListener("mousedown", (e) => {
 // it: how many tiles, how many of those are working, and whether any of them
 // rang the bell.
 
-rail.innerHTML = `<div id="rail-list"></div><footer id="rail-foot"></footer>`;
+rail.innerHTML = `<header id="rail-head"><span>Sessions</span>` +
+  `<button class="side-icon" data-session-do="new" aria-label="New session" title="New session">${chromeIcon("plus")}</button></header>` +
+  `<div id="rail-list"></div><footer id="rail-foot"></footer>`;
 const railList = rail.querySelector("#rail-list");
 const railFoot = rail.querySelector("#rail-foot");
 
@@ -753,13 +995,12 @@ function drawRail(s) {
     })
     .join("");
 
-  if (paint(railList, `<span class="rail-marker"></span>${rows}`)) moveRailMarker();
-  else moveRailMarker();
+  if (paint(railList, `<span class="rail-marker"></span>${rows}`)) scheduleRailMarker();
 
   paint(
     railFoot,
     `<button class="rail-new" data-session-do="new" title="open another session · ${esc(s.status.leader)} S">` +
-      `<i>＋</i><span>Session</span></button>`,
+      `${chromeIcon("plus")}<span>New session</span></button>`,
   );
 }
 
@@ -770,10 +1011,22 @@ function moveRailMarker() {
   const marker = railList.querySelector(".rail-marker");
   const active = railList.querySelector(".rail-row.on");
   if (!marker || !active) return;
-  marker.style.transform = `translateY(${active.offsetTop}px)`;
-  marker.style.height = px(active.offsetHeight);
-  marker.style.opacity = "1";
+  const top = active.offsetTop;
+  const height = active.offsetHeight;
+  setStyle(marker, "transform", `translateY(${top}px)`);
+  setStyle(marker, "height", px(height));
+  setStyle(marker, "opacity", "1");
 }
+
+let railMarkerFrame = 0;
+function scheduleRailMarker() {
+  if (railMarkerFrame) return;
+  railMarkerFrame = requestAnimationFrame(() => {
+    railMarkerFrame = 0;
+    moveRailMarker();
+  });
+}
+new ResizeObserver(scheduleRailMarker).observe(railList);
 
 rail.addEventListener("mousedown", (e) => {
   if (e.target.closest(".rail-rename")) return;
@@ -820,6 +1073,7 @@ rail.addEventListener("dblclick", (e) => {
     const name = field.value.trim();
     field.remove();
     label.textContent = commit && name ? name : before;
+    painted.delete(railList);
     if (commit && name && name !== before) send({ t: "session", do: "rename", index, text: name });
     // Whatever happened, the next frame draws the rail from state again.
     if (state) drawRail(state);
@@ -833,6 +1087,7 @@ rail.addEventListener("dblclick", (e) => {
 });
 
 let swapTimer = 0;
+let tileView = null;
 
 function drawSidebar(s) {
   const side = s.sidebar;
@@ -844,13 +1099,13 @@ function drawSidebar(s) {
     sideHead,
     `<span class="side-title">` +
       `<b>${esc(space.name || "feather")}</b>` +
-      (space.branch ? `<i class="branch" title="checked out branch">⎇ ${esc(space.branch)}</i>` : "") +
+      (space.branch ? `<i class="branch" title="checked out branch">${chromeIcon("branch")} ${esc(space.branch)}</i>` : "") +
       `<button class="side-path" data-directory="workspace" ` +
       `title="${esc(space.path)} · click to start new tiles somewhere else">` +
       `${esc(space.path)}</button>` +
       `</span>` +
-      `<button class="side-icon" data-cmd="palette" title="command palette · ${esc(s.status.leader)} p">⌕</button>` +
-      `<button class="side-icon" data-cmd="sidebar" title="hide the panel · ${esc(s.status.leader)} w">»</button>`,
+      `<button class="side-icon" data-cmd="palette" aria-label="Command palette" title="command palette · ${esc(s.status.leader)} p">${chromeIcon("search")}</button>` +
+      `<button class="side-icon" data-cmd="sidebar" aria-label="Hide panel" title="hide the panel · ${esc(s.status.leader)} w">${chromeIcon("collapse")}</button>`,
   );
 
   paint(
@@ -864,27 +1119,27 @@ function drawSidebar(s) {
   paint(
     sideFoot,
     `<button class="side-new" data-cmd="palette">` +
-      `<span>＋ New tile</span><em>${esc(s.status.leader)} p</em></button>` +
-      `<button class="side-icon" data-cmd="prompt" title="prompt every marked pane · ${esc(s.status.leader)} enter">❯</button>` +
-      `<button class="side-icon" data-cmd="help" title="the whole keymap · ${esc(s.status.leader)} ?">?</button>`,
+      `<span>${chromeIcon("plus")} New tile</span><em>${esc(s.status.leader)} p</em></button>` +
+      `<button class="side-icon" data-cmd="prompt" aria-label="Prompt marked panes" title="prompt every marked pane · ${esc(s.status.leader)} enter">${chromeIcon("prompt")}</button>` +
+      `<button class="side-icon" data-cmd="help" aria-label="Keymap" title="the whole keymap · ${esc(s.status.leader)} ?">?</button>`,
   );
 
   // The browser keeps its own mounted view; the others are redrawn from state.
-  sideView.hidden = side.tab === "browser";
+  setHidden(sideView, side.tab === "browser");
   if (side.tab === "browser") return;
 
-  const face =
-    side.tab === "activity" ? activityHTML(side)
-    : side.tab === "keys" ? keysHTML(side, s.status.leader)
-    : tilesHTML(side, s);
-
-  const scrolled = sideView.scrollTop;
-  if (paint(sideView, face)) sideView.scrollTop = scrolled;
+  if (side.tab === "activity" || side.tab === "keys") {
+    const face = side.tab === "activity" ? activityHTML(side) : keysHTML(side, s.status.leader);
+    if (painted.get(sideView) !== face) {
+      const scrolled = sideView.scrollTop;
+      paint(sideView, face);
+      sideView.scrollTop = scrolled;
+    }
+    tileView = null;
+  } else drawTiles(side, s);
   if (sideView.dataset.tab !== side.tab) {
     sideView.dataset.tab = side.tab;
     sideView.classList.remove("swap");
-    // Reading a layout property is what lets the animation start again.
-    void sideView.offsetWidth;
     sideView.classList.add("swap");
     sideView.scrollTop = 0;
     // And off again once it has played. The panel is repainted about once a
@@ -897,7 +1152,7 @@ function drawSidebar(s) {
 
 function tab(active, name, label, count) {
   return (
-    `<button class="side-tab${active === name ? " on" : ""}" data-tab="${name}">` +
+    `<button class="side-tab${active === name ? " on" : ""}" data-tab="${name}" aria-current="${active === name ? "page" : "false"}">` +
     `<span>${label}</span>${count ? `<i>${count}</i>` : ""}</button>`
   );
 }
@@ -906,14 +1161,49 @@ function tab(active, name, label, count) {
 // needs me, what is everything doing, and what has been changed on disk. The
 // stats, the sparklines and the launcher wall that used to live here answered
 // none of them — a tile count is visible by counting tiles.
-function tilesHTML(side, s) {
-  return (
-    headlineHTML(side) +
-    label("Tiles", `${side.items.length}`) +
-    `<div class="tile-list">${side.items.map(tileRowHTML).join("")}</div>` +
-    changesHTML(side) +
-    openersHTML(side, s)
-  );
+function drawTiles(side, s) {
+  if (!tileView) {
+    paint(
+      sideView,
+      `<div class="side-headline" style="display:contents"></div>` +
+        `<div class="side-label tile-label"></div>` +
+        `<div class="tile-list"></div>` +
+        `<div class="side-changes" style="display:contents"></div>` +
+        `<div class="side-openers" style="display:contents"></div>`,
+    );
+    tileView = {
+      headline: sideView.querySelector(".side-headline"),
+      label: sideView.querySelector(".tile-label"),
+      list: sideView.querySelector(".tile-list"),
+      changes: sideView.querySelector(".side-changes"),
+      openers: sideView.querySelector(".side-openers"),
+      rows: new Map(),
+    };
+  }
+  paint(tileView.headline, headlineHTML(side));
+  paint(tileView.label, `<span>Tiles</span><i>${side.items.length}</i>`);
+  paint(tileView.changes, changesHTML(side));
+  paint(tileView.openers, openersHTML(side, s));
+
+  const seen = new Set();
+  let cursor = tileView.list.firstElementChild;
+  side.items.forEach((item, i) => {
+    seen.add(item.id);
+    let row = tileView.rows.get(item.id);
+    if (!row) {
+      row = document.createElement("div");
+      row.style.display = "contents";
+      tileView.rows.set(item.id, row);
+    }
+    paint(row, tileRowHTML(item, i));
+    if (row !== cursor) tileView.list.insertBefore(row, cursor);
+    cursor = row.nextElementSibling;
+  });
+  for (const [id, row] of tileView.rows) {
+    if (seen.has(id)) continue;
+    row.remove();
+    tileView.rows.delete(id);
+  }
 }
 
 // The headline is the whole reason the panel is worth its width. With four
@@ -1170,7 +1460,7 @@ sidebar.addEventListener("mousedown", (e) => {
     send({ t: "cmd", do: cmd.dataset.cmd });
     return;
   }
-  const tabButton = e.target.closest("[data-tab]");
+  const tabButton = e.target.closest("button[data-tab]");
   if (tabButton) {
     e.preventDefault();
     send({ t: "side", tab: tabButton.dataset.tab });
@@ -1227,18 +1517,19 @@ sidebar.addEventListener("click", (e) => {
 function drawStatus(s) {
   const status = s.status;
   drawComposer(s);
+  statusBar.classList.toggle("prompt", !!s.prompt);
 
   if (s.prompt) {
     // The composer above says everything; the bar underneath stays quiet.
-    statusBar.classList.add("prompt");
-    statusBar.innerHTML =
+    paint(
+      statusBar,
       `<span class="pill toast-info">typing one prompt for ` +
       `${(s.prompt.targets || []).length} pane${(s.prompt.targets || []).length === 1 ? "" : "s"}</span>` +
       `<span class="spacer"></span>` +
-      `<span class="pill">esc cancels</span>`;
+      `<span class="pill">esc cancels</span>`,
+    );
     return;
   }
-  statusBar.classList.remove("prompt");
 
   let left = "";
   if (status.mode === "leader") {
@@ -1248,7 +1539,7 @@ function drawStatus(s) {
     }
   } else if (status.mode === "scroll") {
     left =
-      `<span class="leader-badge warn">SCROLL</span>` +
+      `<span class="leader-badge warn">Scroll</span>` +
       `<span class="hint"><b>↑${status.scroll}</b></span>` +
       `<span class="hint"><span>j/k line · f/b page · g top · G live · esc done</span></span>`;
   } else {
@@ -1277,7 +1568,7 @@ function drawStatus(s) {
     if (!s.sidebar?.open) right += `<span class="pill" data-cmd="sidebar" title="show the panel">«</span>`;
     right += `<span class="pill" data-cmd="help">${esc(status.leader)} ?</span>`;
   }
-  statusBar.innerHTML = left + right;
+  paint(statusBar, left + right);
 }
 
 // The prompt is the one thing feather does that a multiplexer cannot, so it
@@ -1286,8 +1577,7 @@ function drawStatus(s) {
 // cells, and a composer that changed it would move every pane on the screen.
 function drawComposer(s) {
   if (!s.prompt) {
-    composer.hidden = true;
-    composer.dataset.html = "";
+    setHidden(composer, true);
     return;
   }
   const targets = s.prompt.targets || [];
@@ -1313,7 +1603,7 @@ function drawComposer(s) {
       `<span><kbd>esc</kbd> cancel</span>` +
       `</div>`,
   );
-  composer.hidden = false;
+  setHidden(composer, false);
 }
 
 // Clicking a chip focuses that pane, and the pills on the right are the few
@@ -1338,24 +1628,25 @@ statusBar.addEventListener("mousedown", (e) => {
 
 function drawOverlay(s) {
   if (s.palette) {
-    overlay.hidden = false;
-    overlay.innerHTML = paletteHTML(s.palette);
-    const sel = overlay.querySelector(".row.sel");
-    if (sel) sel.scrollIntoView({ block: "nearest" });
+    setHidden(overlay, false);
+    if (paint(overlay, paletteHTML(s.palette))) {
+      const sel = overlay.querySelector(".row.sel");
+      if (sel) sel.scrollIntoView({ block: "nearest" });
+    }
     return;
   }
   if (s.help && s.help.length) {
-    overlay.hidden = false;
-    overlay.innerHTML = helpHTML(s.status.leader, s.help);
+    setHidden(overlay, false);
+    paint(overlay, helpHTML(s.status.leader, s.help));
     return;
   }
   if (s.welcome) {
-    overlay.hidden = false;
-    overlay.innerHTML = welcomeHTML(s.welcome, s.status.leader);
+    setHidden(overlay, false);
+    paint(overlay, welcomeHTML(s.welcome, s.status.leader));
     return;
   }
-  overlay.hidden = true;
-  overlay.innerHTML = "";
+  setHidden(overlay, true);
+  paint(overlay, "");
 }
 
 function paletteHTML(palette) {
@@ -1477,12 +1768,32 @@ function typingInChrome() {
   // has focus, which is almost always. Reading that as "typing in a field"
   // silently swallowed every key the moment a pane produced output.
   if (!at || at.classList?.contains("xterm-helper-textarea")) return false;
-  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog");
+  if (at.closest?.("#browser-host") && !(state?.sidebar?.open && state.sidebar.tab === "browser")) return false;
+  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger");
 }
 
 document.addEventListener(
   "keydown",
   (e) => {
+    if (!tileMenu.hidden) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeTileMenu(true);
+        return;
+      }
+      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const items = [...tileMenu.querySelectorAll(".menu-action")];
+        let index = items.indexOf(document.activeElement);
+        if (e.key === "Home") index = 0;
+        else if (e.key === "End") index = items.length - 1;
+        else index = (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        items[index]?.focus();
+      }
+      return;
+    }
     if (MODIFIER_KEYS.has(e.key)) return;
     if (typingInChrome()) return;
 
@@ -1563,7 +1874,7 @@ function toCell(e) {
   const pad = state ? state.pad : 0;
   return {
     x: Math.floor((e.clientX - pad) / cell.w),
-    y: Math.floor((e.clientY - pad) / cell.h),
+    y: Math.floor((e.clientY - pad - (state?.topInset || 0)) / cell.h),
   };
 }
 
@@ -1677,11 +1988,12 @@ const browserHost = sidebar.querySelector("#browser-host");
 browserHost.innerHTML =
   `<div class="web-tabs" id="agent-tabs"></div>` +
   `<form class="web-bar" id="browser-address">` +
-  `<button class="web-btn" type="button" data-browser="back" title="Back">‹</button>` +
-  `<button class="web-btn" type="button" data-browser="forward" title="Forward">›</button>` +
-  `<button class="web-btn reload" type="button" data-browser="reload" title="Reload">↻</button>` +
+  `<button class="web-btn" type="button" data-browser="back" title="Back" aria-label="Back">‹</button>` +
+  `<button class="web-btn" type="button" data-browser="forward" title="Forward" aria-label="Forward">›</button>` +
+  `<button class="web-btn reload" type="button" data-browser="reload" title="Reload" aria-label="Reload">↻</button>` +
   `<label class="web-address"><i class="lock">◍</i>` +
   `<input class="web-input" aria-label="Address" placeholder="Search or enter an address" spellcheck="false"></label>` +
+  `<button class="web-btn" type="submit" aria-label="Go to address" title="Go to address">→</button>` +
   `</form>` +
   `<div class="web-view" id="browser-viewport" tabindex="0" aria-label="Agent browser page">` +
   `<img id="browser-image" draggable="false" alt="" hidden>` +
@@ -1703,27 +2015,39 @@ const browserNote = browserHost.querySelector("#browser-note");
 const browserTabsEl = browserHost.querySelector("#agent-tabs");
 
 let activeBrowser = "";
-let frameBusy = false;
+let frameOwner = "";
+let frameTimer = 0;
 let lastFrame = 0;
 const browserFrames = new Map();
+const browserSizes = new Map();
 const browserSend = (request, owner = activeBrowser) => {
   if (owner) send({ t: "browserAction", owner, request });
 };
 
 function syncBrowserSidebar(s) {
   const side = s.sidebar || {};
-  browserHost.hidden = !(side.open && side.tab === "browser");
+  const wasHidden = browserHost.hidden;
+  setHidden(browserHost, !(side.open && side.tab === "browser"));
 
   const tabs = side.browserTabs || [];
+  const owners = new Set(tabs.map((t) => t.owner));
+  for (const owner of browserFrames.keys()) {
+    if (!owners.has(owner)) browserFrames.delete(owner);
+  }
+  for (const owner of browserSizes.keys()) {
+    if (!owners.has(owner)) browserSizes.delete(owner);
+  }
   const previous = activeBrowser;
   activeBrowser = side.browserOwner || activeBrowser;
   if (!tabs.some((t) => t.owner === activeBrowser)) activeBrowser = tabs[0]?.owner || "";
 
   if (previous !== activeBrowser) {
-    frameBusy = false;
-    if (activeBrowser) resizeBrowser();
     const saved = browserFrames.get(activeBrowser);
-    if (saved) browserImage.src = saved;
+    if (saved) showBrowserFrame(saved);
+  }
+  if ((previous !== activeBrowser || wasHidden) && !browserHost.hidden && activeBrowser) {
+    browserSizes.delete(activeBrowser);
+    scheduleBrowserResize(0);
   }
 
   paint(
@@ -1738,15 +2062,16 @@ function syncBrowserSidebar(s) {
           `aria-label="Close this page" title="close this page">×</button></span>`,
       )
       .join("") +
-      `<button class="web-tab-new" data-cmd="browser" title="open a page for the focused agent">＋</button>`,
+      `<button class="web-tab-new" data-cmd="browser" aria-label="Open a page" title="open a page for the focused agent">＋</button>`,
   );
 
   const current = tabs.find((t) => t.owner === activeBrowser);
-  if (document.activeElement !== browserAddress) browserAddress.value = current?.url || "";
+  const address = current?.url || "";
+  if (document.activeElement !== browserAddress && browserAddress.value !== address) browserAddress.value = address;
 
   const has = browserFrames.has(activeBrowser);
-  browserImage.hidden = !has;
-  browserBlank.hidden = has;
+  setHidden(browserImage, !has);
+  setHidden(browserBlank, has);
   if (!has) {
     paint(
       browserBlank,
@@ -1761,48 +2086,79 @@ function syncBrowserSidebar(s) {
   const note = current?.error ? current.error : current ? current.title || current.url || "" : "";
   if (browserNote.textContent !== note) browserNote.textContent = note;
   browserNote.classList.toggle("bad", !!current?.error);
+  scheduleBrowserFrame();
 }
 
 function resizeBrowser() {
+  if (browserHost.hidden || !activeBrowser) return;
   const box = browserViewport.getBoundingClientRect();
-  if (box.width <= 0) return;
-  browserSend({
-    action: "resize",
+  if (box.width <= 0 || box.height <= 0) return;
+  const size = {
     width: Math.max(200, Math.min(2400, Math.round(box.width))),
     height: Math.max(150, Math.min(1800, Math.round(box.height))),
-  });
+  };
+  const previous = browserSizes.get(activeBrowser);
+  if (previous?.width === size.width && previous?.height === size.height) return;
+  browserSizes.set(activeBrowser, size);
+  browserSend({ action: "resize", ...size });
+}
+
+function showBrowserFrame(src) {
+  if (browserImage.getAttribute("src") !== src) browserImage.src = src;
+  setHidden(browserImage, false);
+  setHidden(browserBlank, true);
+}
+
+function browserFrameReady() {
+  if (browserHost.hidden || !activeBrowser || document.hidden) return false;
+  return !!state?.sidebar?.browserTabs?.find((t) => t.owner === activeBrowser)?.open;
+}
+
+function scheduleBrowserFrame() {
+  if (!browserFrameReady()) {
+    clearTimeout(frameTimer);
+    frameTimer = 0;
+    return;
+  }
+  if (frameTimer || frameOwner) return;
+  frameTimer = setTimeout(() => {
+    frameTimer = 0;
+    if (!browserFrameReady() || frameOwner) return;
+    lastFrame = Date.now();
+    frameOwner = activeBrowser;
+    browserSend({ action: "frame" }, frameOwner);
+  }, Math.max(0, 350 - (Date.now() - lastFrame)));
 }
 
 Events.On("feather:browser", (event) => {
   const data = payload(event);
   if (!data) return;
   if (data.action === "frame") {
-    frameBusy = false;
-    if (data.value?.data) {
+    if (data.owner === frameOwner) frameOwner = "";
+    if (data.value?.data && state?.sidebar?.browserTabs?.some((t) => t.owner === data.owner)) {
       const src = "data:image/png;base64," + data.value.data;
       browserFrames.set(data.owner, src);
-      if (data.owner === activeBrowser) {
-        browserImage.src = src;
-        browserImage.hidden = false;
-        browserBlank.hidden = true;
-      }
+      if (data.owner === activeBrowser) showBrowserFrame(src);
     }
+    scheduleBrowserFrame();
   }
+  if (data.action === "resize" && data.error) browserSizes.delete(data.owner);
   if (data.owner === activeBrowser && data.error) {
     browserNote.textContent = data.error;
     browserNote.classList.add("bad");
   }
 });
 
-setInterval(() => {
-  if (browserHost.hidden || !activeBrowser || frameBusy || document.hidden) return;
-  const tab = state?.sidebar?.browserTabs?.find((t) => t.owner === activeBrowser);
-  if (!tab?.open) return;
-  if (Date.now() - lastFrame < 350) return;
-  lastFrame = Date.now();
-  frameBusy = true;
-  browserSend({ action: "frame" });
-}, 180);
+document.addEventListener("visibilitychange", () => {
+  scheduleBrowserFrame();
+  if (!document.hidden) scheduleBrowserResize(0);
+});
+
+cards.addEventListener("click", (event) => {
+  if (event.detail !== 0) return;
+  const trigger = event.target.closest(".tile-menu-trigger");
+  if (trigger) openTileMenu(Number(trigger.dataset.menu), trigger);
+});
 
 // Clicking an address bar means "I am about to type a different address", the
 // same as it does in every other browser.
@@ -1831,6 +2187,7 @@ browserHost.addEventListener("click", (e) => {
   const close = e.target.closest("[data-close-owner]");
   if (close) {
     browserFrames.delete(close.dataset.closeOwner);
+    browserSizes.delete(close.dataset.closeOwner);
     browserSend({ action: "close" }, close.dataset.closeOwner);
     return;
   }
@@ -1897,13 +2254,11 @@ browserViewport.addEventListener("paste", (e) => {
 });
 
 let viewportTimer;
-new ResizeObserver(() => {
+function scheduleBrowserResize(delay = 250) {
   clearTimeout(viewportTimer);
-  viewportTimer = setTimeout(() => {
-    if (browserHost.hidden || !activeBrowser) return;
-    resizeBrowser();
-  }, 250);
-}).observe(browserViewport);
+  viewportTimer = setTimeout(resizeBrowser, delay);
+}
+new ResizeObserver(() => scheduleBrowserResize()).observe(browserViewport);
 
 let browserMoveAt = 0;
 browserImage.addEventListener("pointermove", (e) => {

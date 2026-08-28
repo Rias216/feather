@@ -125,11 +125,11 @@ A session is one tiled workspace: a layout, the panes in it, and a working
 directory of its own. `ctrl+b S` opens another, `,` and `.` walk between them,
 and the palette lists them by name.
 
-The rail down the left appears as soon as there are two, and goes again when
-there is one. Each row is a session: its name, one bar per tile coloured by
-what that tile is doing, and how many there are. Nothing stops when you switch
-away — a session you are not looking at is still running, still filling its
-scrollback, and still counted in the rail.
+In window mode the Sessions rail stays visible whenever there is room, even
+with one session. Each row shows its name, one bar per tile coloured by what
+that tile is doing, and how many there are. The rail gives way in a narrow
+window. Nothing stops when you switch away — a session you are not looking at
+is still running, still filling its scrollback, and still counted in the rail.
 
 In the terminal there is no room for a rail, so the status bar names the
 session and says which of how many it is. The keys are the same in both.
@@ -253,6 +253,21 @@ palette. Per-agent headers, directory information and controls share the same
 session state. Explicit application colours and third-party CLI layouts remain
 under those applications' control.
 
+## Window design
+
+The desktop shell uses roomy terminal headers, a Sessions rail, and the same
+Tiles, Browser, Activity and Keys sidebar views. Each tile's menu holds mark,
+split, zoom, restart and close actions; arrow keys navigate it and Escape
+returns focus to its button.
+
+Inter handles interface labels and controls. JetBrains Mono handles terminal
+output, paths, shortcuts and timestamps. Both fonts are bundled for offline
+use, and terminal cells are measured after the configured font loads.
+
+Short fades and subtle movement accompany menus, prompts and new tiles. Live
+terminal output and resizing stay immediate. Reduced-motion preferences disable
+decorative movement and cursor blinking.
+
 ## Configure
 
 The palette (`ctrl+b p`) also carries *getting started*, *write a starter
@@ -271,7 +286,7 @@ scrollback = 5000
 
 [sidebar]
 open = true
-width = 38              # columns
+width = 50              # columns
 
 [browser]
 home = ""               # empty opens a blank start page
@@ -343,6 +358,22 @@ alone.
 ```bash
 go test -race ./...
 ```
+
+For live browser checks of the window UI, run this from PowerShell:
+
+```powershell
+$env:FEATHER_PREVIEW_ADDR = '127.0.0.1:47833'
+go test ./internal/gui -run '^TestBrowserPreview$' -count=1 -timeout 1h -v
+```
+
+Open the printed loopback URL. This uses the real session, terminal and browser
+code with a local test transport. Each connection starts a separate preview
+session; reloading stops its processes and starts a fresh shell. Frontend edits
+appear after reload. Rebuild the test server for Go changes. The native app and
+its sessions are unaffected.
+
+`FEATHER_PREVIEW_AGENTS` optionally selects space-separated configured agents.
+The preview is skipped during ordinary tests and is not included in the app.
 
 The tests spawn real processes on real pseudo-terminals and assert on what ends
 up on screen, so they cover the parts that are easy to get subtly wrong: key

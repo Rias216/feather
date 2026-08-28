@@ -329,35 +329,34 @@ func Defaults() *Config {
 		Scrollback: 5000,
 		Shell:      DefaultShell(),
 		Theme: Theme{
-			Surface:   rgb(0x14, 0x17, 0x1f),
-			SurfaceHi: rgb(0x21, 0x26, 0x33),
-			Text:      rgb(0xd7, 0xdc, 0xe5),
-			Dim:       rgb(0x4d, 0x55, 0x66),
-			Accent:    rgb(0x7d, 0xd3, 0xfc),
-			OK:        rgb(0x86, 0xef, 0xac),
-			Warn:      rgb(0xfc, 0xd3, 0x4d),
-			Error:     rgb(0xf8, 0x71, 0x71),
+			Surface:   rgb(0x14, 0x1b, 0x22),
+			SurfaceHi: rgb(0x20, 0x2a, 0x35),
+			Text:      rgb(0xdc, 0xe3, 0xec),
+			Dim:       rgb(0x66, 0x71, 0x7e),
+			Accent:    rgb(0x4a, 0xa5, 0xeb),
+			OK:        rgb(0x65, 0xbd, 0x72),
+			Warn:      rgb(0xe2, 0xb8, 0x6b),
+			Error:     rgb(0xe4, 0x7d, 0x83),
 			Accents: []color.RGBA{
-				rgb(0x7d, 0xd3, 0xfc), // sky
-				rgb(0xc4, 0xb5, 0xfd), // violet
-				rgb(0x86, 0xef, 0xac), // mint
-				rgb(0xfc, 0xd3, 0x4d), // amber
-				rgb(0xf9, 0xa8, 0xd4), // pink
-				rgb(0x5e, 0xea, 0xd4), // teal
-				rgb(0xfd, 0xa4, 0xaf), // rose
-				rgb(0x93, 0xc5, 0xfd), // blue
+				rgb(0x4a, 0xa5, 0xeb), // blue
+				rgb(0x98, 0x90, 0xd9), // violet
+				rgb(0x65, 0xbd, 0x92), // mint
+				rgb(0xe2, 0xb8, 0x6b), // amber
+				rgb(0xd8, 0x95, 0xb7), // pink
+				rgb(0x63, 0xb9, 0xb4), // teal
+				rgb(0xde, 0x91, 0x98), // rose
+				rgb(0x89, 0xae, 0xde), // sky
 			},
 		},
 		GUI: GUI{
-			FontFamily: `"Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace`,
+			FontFamily: `"JetBrains Mono", "Cascadia Mono", Consolas, monospace`,
 			FontSize:   14,
-			// Wide enough for the sidebar and two comfortable tiles beside
-			// it, which is the arrangement the window is for.
-			Cols:    138,
-			Rows:    36,
-			Padding: 10,
+			// Window size
+			Cols:    190,
+			Rows:    44,
+			Padding: 12,
 		},
-		Sidebar: Sidebar{Open: true, Width: 38},
+		Sidebar: Sidebar{Open: true, Width: 50},
 		Browser: Browser{
 			// No home page on purpose: a tile that opens straight onto a
 			// blank start panel with the address bar waiting costs nothing

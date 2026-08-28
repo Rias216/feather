@@ -23,29 +23,29 @@ scrollback = 5000
 
 
 [theme]
-surface    = "#14171f"
-surface_hi = "#212633"
-text       = "#d7dce5"
-dim        = "#4d5566"
-accent     = "#7dd3fc"
-ok         = "#86efac"
-warn       = "#fcd34d"
-error      = "#f87171"
+surface    = "#141b22"
+surface_hi = "#202a35"
+text       = "#dce3ec"
+dim        = "#66717e"
+accent     = "#4aa5eb"
+ok         = "#65bd72"
+warn       = "#e2b86b"
+error      = "#e47d83"
 # Panes take the next accent in this list as they are created.
-accents = ["#7dd3fc", "#c4b5fd", "#86efac", "#fcd34d", "#f9a8d4", "#5eead4", "#fda4af", "#93c5fd"]
+accents = ["#4aa5eb", "#9890d9", "#65bd92", "#e2b86b", "#d895b7", "#63b9b4", "#de9198", "#89aede"]
 
 
 # --- window mode ------------------------------------------------------------
 # Only read by `feather --gui`.
 
 [gui]
-font_family = '"Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace'
+font_family = '"JetBrains Mono", "Cascadia Mono", Consolas, monospace'
 font_size = 14
 # Size of the window at startup, in cells.
-cols = 138
-rows = 36
+cols = 190
+rows = 44
 # Pixels of breathing room around the whole grid.
-padding = 10
+padding = 12
 
 
 # --- the sidebar ------------------------------------------------------------
@@ -56,7 +56,7 @@ padding = 10
 
 [sidebar]
 open = true
-width = 38          # columns
+width = 50          # columns
 
 
 # --- the browser ------------------------------------------------------------
@@ -83,35 +83,35 @@ bookmarks = [
 name = "claude"
 cmd = "claude"
 icon = "✳"
-accent = "#f9a8d4"
+accent = "#d895b7"
 key = "c"
 
 [[agent]]
 name = "codex"
 cmd = "codex"
 icon = "◇"
-accent = "#7dd3fc"
+accent = "#4aa5eb"
 key = "o"
 
 [[agent]]
 name = "opencode"
 cmd = "opencode"
 icon = "◆"
-accent = "#c4b5fd"
+accent = "#9890d9"
 key = "u"
 
 [[agent]]
 name = "gemini"
 cmd = "gemini"
 icon = "✦"
-accent = "#93c5fd"
+accent = "#89aede"
 key = "g"
 
 [[agent]]
 name = "aider"
 cmd = "aider"
 icon = "◈"
-accent = "#86efac"
+accent = "#65bd92"
 key = "a"
 
 [[agent]]

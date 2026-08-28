@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"image/color"
 	"log"
+	"math"
 	"sync"
 	"time"
 
@@ -32,6 +33,8 @@ var assets embed.FS
 // frame is the shortest gap between pushes to the page, matching the terminal
 // frontend. Coalescing output is what keeps a chatty pane cheap.
 const frame = 8 * time.Millisecond
+
+const metadataFrame = 100 * time.Millisecond
 
 // Run opens the window and drives the session in it until it quits.
 func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) error {
@@ -57,6 +60,7 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 	sessions.Watch(b.onOutput, func(id tiling.ID) {
 		b.outMu.Lock()
 		delete(b.pending, id)
+		delete(b.generations, id)
 		b.outMu.Unlock()
 	})
 
@@ -76,12 +80,15 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 
 	gui := session.Cfg.GUI
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:   "feather",
-		Title:  "feather",
-		Width:  gui.Cols*8 + gui.Padding*2,
-		Height: gui.Rows*17 + gui.Padding*2,
+		Name:      "feather",
+		Title:     "feather",
+		Width:     gui.Cols*8 + gui.Padding*2,
+		Height:    gui.Rows*17 + gui.Padding*2 + 98,
+		MinWidth:  900,
+		MinHeight: 580,
+		Frameless: true,
 		// Painted before the page loads, so starting up does not flash white.
-		BackgroundColour: rgba(shade(theme.Surface, 0.55)),
+		BackgroundColour: rgba(shade(theme.Surface, 0.82)),
 		URL:              "/",
 		Windows: application.WindowsWindow{
 			// feather's palette is dark whatever the system is set to, and a
@@ -100,10 +107,12 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 // ---------------------------------------------------------------------------
 
 type bridge struct {
-	sessions *core.Sessions
-	notifier *core.Notifier
-	app      *application.App
-	seed     func() error
+	sessions  *core.Sessions
+	notifier  *core.Notifier
+	app       *application.App
+	seed      func() error
+	emitEvent func(string, any)
+	lastState time.Time
 
 	// commands funnels work from the webview's threads onto the one goroutine
 	// allowed to touch the session.
@@ -118,11 +127,15 @@ type bridge struct {
 	generations  map[tiling.ID]uint64
 	browserQueue chan browserJob
 
-	metricsMu sync.Mutex
-	cellW     float64
-	cellH     float64
-	pixelW    int
-	pixelH    int
+	metricsMu      sync.Mutex
+	cellW          float64
+	cellH          float64
+	pixelW         int
+	pixelH         int
+	topInset       int
+	bottomInset    int
+	titleHeight    int
+	contentPadding int
 }
 
 // session is whichever session is on screen. It is read afresh everywhere
@@ -157,6 +170,8 @@ func (b *bridge) onMessage(_ application.Window, message string, _ *application.
 		b.metricsMu.Lock()
 		b.cellW, b.cellH = msg.CellW, msg.CellH
 		b.pixelW, b.pixelH = msg.PixelW, msg.PixelH
+		b.topInset, b.bottomInset = max(msg.TopInset, 0), max(msg.BottomInset, 0)
+		b.titleHeight, b.contentPadding = max(msg.TitleHeight, 0), max(msg.ContentPadding, 0)
 		b.metricsMu.Unlock()
 		if msg.T == "hello" {
 			b.once.Do(func() { close(b.started) })
@@ -178,10 +193,14 @@ type inbound struct {
 	Request browse.Request `json:"request"`
 	Confirm bool           `json:"confirm"`
 	// Metrics, sent on startup and on every window resize.
-	CellW  float64 `json:"cellW"`
-	CellH  float64 `json:"cellH"`
-	PixelW int     `json:"pixelW"`
-	PixelH int     `json:"pixelH"`
+	CellW          float64 `json:"cellW"`
+	CellH          float64 `json:"cellH"`
+	PixelW         int     `json:"pixelW"`
+	PixelH         int     `json:"pixelH"`
+	TopInset       int     `json:"topInset"`
+	BottomInset    int     `json:"bottomInset"`
+	TitleHeight    int     `json:"titleHeight"`
+	ContentPadding int     `json:"contentPadding"`
 	// Keys.
 	Key   string `json:"key"`
 	Ctrl  bool   `json:"ctrl"`
@@ -223,9 +242,9 @@ func (b *bridge) apply(msg inbound) {
 			b.session().BrowserOwner = msg.Owner
 		}
 		select {
-		case b.browserQueue <- browserJob{Owner: msg.Owner, Request: msg.Request}:
+		case b.browserQueue <- browserJob{Owner: msg.Owner, Request: msg.Request, Manager: b.session().Browser}:
 		default:
-			b.emit("feather:browser", map[string]any{"owner": msg.Owner, "error": "browser queue is full"})
+			b.emit("feather:browser", map[string]any{"owner": msg.Owner, "action": msg.Request.Action, "error": "browser queue is full"})
 		}
 	case "browserSelect":
 		b.session().BrowserOwner = msg.Owner
@@ -407,6 +426,8 @@ func (b *bridge) resize() {
 	b.metricsMu.Lock()
 	cellW, cellH := b.cellW, b.cellH
 	pixelW, pixelH := b.pixelW, b.pixelH
+	topInset, bottomInset := b.topInset, b.bottomInset
+	titleHeight, contentPadding := b.titleHeight, b.contentPadding
 	pad := b.session().Cfg.GUI.Padding
 	b.metricsMu.Unlock()
 
@@ -416,11 +437,42 @@ func (b *bridge) resize() {
 	if cellW <= 0 || cellH <= 0 || pixelW <= 0 || pixelH <= 0 {
 		return
 	}
-	cols := int(float64(pixelW-2*pad) / cellW)
-	rows := int(float64(pixelH-2*pad) / cellH)
+	contentW, contentH := pixelW-2*pad, pixelH-topInset-bottomInset-2*pad
+	if contentW <= 0 || contentH <= 0 {
+		return
+	}
+	cols := int(float64(contentW) / cellW)
+	rows := int(float64(contentH) / cellH)
+	area := tiling.Rect(0, 0, max(cols, 8), max(rows, 4))
+	var view *core.ViewLayout
+	if topInset > 0 || bottomInset > 0 || titleHeight > 0 || contentPadding > 0 {
+		horizontal := int(math.Ceil(float64(contentPadding) / cellW))
+		view = &core.ViewLayout{
+			Left: horizontal, Right: horizontal,
+			Top:        int(math.Ceil(float64(titleHeight+contentPadding) / cellH)),
+			Bottom:     int(math.Ceil(float64(contentPadding) / cellH)),
+			AlwaysRail: true,
+			PanelGap:   int(math.Ceil(float64(max(pad, 0)) / cellW)),
+			RailCols:   22,
+		}
+	}
+	for _, s := range b.sessions.All() {
+		changed := (s.ViewLayout == nil) != (view == nil)
+		if s.ViewLayout != nil && view != nil {
+			changed = *s.ViewLayout != *view
+		}
+		s.ViewLayout = nil
+		if view != nil {
+			next := *view
+			s.ViewLayout = &next
+		}
+		if changed && s.Area == area {
+			s.Relayout()
+		}
+	}
 	// Every session, not only the one on screen: the others are still running
 	// programs that would be startled to find the window a different shape.
-	b.sessions.Resize(tiling.Rect(0, 0, max(cols, 8), max(rows, 4)))
+	b.sessions.Resize(area)
 }
 
 // loop is the session goroutine: the only one that touches session state.
@@ -438,60 +490,86 @@ func (b *bridge) loop() {
 		return
 	}
 	b.push()
+	b.sessions.Clean()
 
 	beat := time.NewTicker(time.Second)
 	defer beat.Stop()
 	throttle := time.NewTimer(time.Hour)
 	defer throttle.Stop()
 
-	lastPush := time.Now().Add(-frame)
+	lastPush := time.Now()
+	urgent := false
 	for {
 		if b.sessions.Quitting() {
-			b.app.Quit()
+			if b.app != nil {
+				b.app.Quit()
+			}
 			return
 		}
-		if b.sessions.Dirty() || b.hasPending() {
-			if waited := time.Since(lastPush); waited >= frame {
-				b.push()
+		if delay, needed := b.pushDelay(lastPush, urgent); needed && delay == 0 {
+			withState := urgent || time.Since(b.lastState) >= metadataFrame
+			b.flush(withState)
+			if withState {
 				b.sessions.Clean()
-				lastPush = time.Now()
-			} else {
-				throttle.Reset(frame - waited)
+				urgent = false
 			}
+			lastPush = time.Now()
 		}
 
 		var waking <-chan time.Time
-		if b.sessions.Dirty() || b.hasPending() {
+		if delay, needed := b.pushDelay(lastPush, urgent); needed {
+			throttle.Reset(delay)
 			waking = throttle.C
 		}
 
 		select {
 		case fn := <-b.commands:
 			fn()
+			urgent = true
 		case <-b.notifier.Wake:
 			b.sessions.Wake()
 		case info := <-b.notifier.Exits:
 			b.sessions.Exit(info)
+			urgent = true
 		case <-beat.C:
 			b.sessions.Tick()
+			urgent = true
 		case <-waking:
 		}
 
 		// Take whatever else is already waiting, so one push covers it all.
+		deadline := time.Now().Add(frame / 2)
 	drain:
-		for {
+		for range 128 {
+			if time.Now().After(deadline) {
+				break
+			}
 			select {
 			case fn := <-b.commands:
 				fn()
+				urgent = true
 			case <-b.notifier.Wake:
 				b.sessions.Wake()
 			case info := <-b.notifier.Exits:
 				b.sessions.Exit(info)
+				urgent = true
 			default:
 				break drain
 			}
 		}
 	}
+}
+
+func (b *bridge) pushDelay(lastPush time.Time, urgent bool) (time.Duration, bool) {
+	pending := b.hasPending()
+	if !pending && !b.sessions.Dirty() {
+		return 0, false
+	}
+	delay := max(frame-time.Since(lastPush), 0)
+	if !pending && !urgent {
+		delay = max(delay, metadataFrame-time.Since(b.lastState))
+	}
+	return delay, true
 }
 
 func (b *bridge) hasPending() bool {
@@ -501,7 +579,9 @@ func (b *bridge) hasPending() bool {
 }
 
 func (b *bridge) emit(name string, data any) {
-	if b.app != nil {
+	if b.emitEvent != nil {
+		b.emitEvent(name, data)
+	} else if b.app != nil {
 		b.app.Event.Emit(name, data)
 	}
 }
@@ -516,18 +596,29 @@ func (b *bridge) emit(name string, data any) {
 // then reflow the result, which cost the pane most of its history every time
 // the window was resized.
 func (b *bridge) push() {
+	b.flush(true)
+}
+
+func (b *bridge) flush(withState bool) {
 	b.outMu.Lock()
 	pending := b.pending
-	generations := make(map[tiling.ID]uint64, len(b.generations))
-	for id, g := range b.generations {
-		generations[id] = g
+	generations := make(map[tiling.ID]uint64, len(pending))
+	for id := range pending {
+		generations[id] = b.generations[id]
 	}
 	b.pending = map[tiling.ID][]byte{}
 	b.outMu.Unlock()
 
-	b.emit("feather:state", b.state())
+	if withState {
+		b.emit("feather:state", b.state())
+		b.lastState = time.Now()
+	}
 	for id, data := range pending {
-		p := b.session().Pane(id)
+		owner := b.sessions.Owner(id)
+		if owner == nil {
+			continue
+		}
+		p := owner.Pane(id)
 		if p == nil || p.Generation != generations[id] {
 			continue
 		}
@@ -698,12 +789,13 @@ func hex(c color.Color) string { return config.Hex(c) }
 type browserJob struct {
 	Owner   string
 	Request browse.Request
+	Manager *browse.Manager
 }
 
 func (b *bridge) browserLoop() {
 	for job := range b.browserQueue {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		value, err := b.session().Browser.Do(ctx, job.Owner, job.Request)
+		value, err := job.Manager.Do(ctx, job.Owner, job.Request)
 		cancel()
 		b.emit("feather:browser", map[string]any{"owner": job.Owner, "action": job.Request.Action, "value": value, "error": fmtError(err)})
 		b.notifier.Wakeup()

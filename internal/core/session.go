@@ -109,6 +109,15 @@ type drag struct {
 	dir  tiling.Dir
 }
 
+// View geometry.
+type ViewLayout struct {
+	PanelGap                 int
+	RailCols                 int
+	Left, Top, Right, Bottom int
+	StatusRows               int
+	AlwaysRail               bool
+}
+
 // Session is one tiled workspace: a layout, the panes in it, and everything
 // that has happened to them. A window holds several — see Sessions — and only
 // one of them is on screen at a time.
@@ -140,6 +149,7 @@ type Session struct {
 	LayoutHint *tiling.Layout
 	Toast      *Toast
 	Area       image.Rectangle
+	ViewLayout *ViewLayout
 	Dirty      bool
 	Quit       bool
 
@@ -169,13 +179,19 @@ type Session struct {
 	// of it at the moment it stops being anybody's.
 	OnPaneClosed func(tiling.ID)
 
-	notifier *Notifier
-	accentN  int
-	drag     *drag
-	started  time.Time
-	cwd      string
-	activity map[tiling.ID]*pulse
-	children map[tiling.ID][]proc.Child
+	notifier       *Notifier
+	accentN        int
+	drag           *drag
+	started        time.Time
+	cwd            string
+	workspace      Workspace
+	workspaceAt    time.Time
+	executables    map[string]*executableAvailability
+	executablePath string
+	executableExt  string
+	executableDir  string
+	activity       map[tiling.ID]*pulse
+	children       map[tiling.ID][]proc.Child
 	// states is what each pane looks like it is doing and since when. The
 	// second half is the part worth having: "waiting" is a shrug, and "waiting
 	// four minutes" is a thing to go and do something about.
@@ -277,12 +293,37 @@ func (s *Session) Say(level Level, format string, args ...any) {
 // TilesArea is the region the tiles live in: everything above the status bar
 // and left of the sidebar.
 func (s *Session) TilesArea() image.Rectangle {
-	a := s.Area
-	if a.Dy() > 0 {
-		a.Max.Y--
+	a := s.contentArea()
+	rail, sidebar := s.RailWidth(), s.SidebarWidth()
+	if s.ViewLayout == nil {
+		a.Min.X += rail
+		a.Max.X -= sidebar
+		return a
 	}
-	a.Min.X += s.RailWidth()
-	a.Max.X -= s.SidebarWidth()
+	gap := s.panelGap()
+	if rail > 0 {
+		a.Min.X = min(a.Max.X, a.Min.X+rail+gap)
+	}
+	if sidebar > 0 {
+		a.Max.X = max(a.Min.X, a.Max.X-sidebar-gap)
+	}
+	return a
+}
+
+func (s *Session) panelGap() int {
+	if s.ViewLayout != nil {
+		return max(s.ViewLayout.PanelGap, 0)
+	}
+	return 0
+}
+
+func (s *Session) contentArea() image.Rectangle {
+	a := s.Area
+	statusRows := 1
+	if s.ViewLayout != nil {
+		statusRows = max(s.ViewLayout.StatusRows, 0)
+	}
+	a.Max.Y = max(a.Min.Y, a.Max.Y-statusRows)
 	return a
 }
 
@@ -295,13 +336,24 @@ const railWidth = 17
 // the tiles do — and unlike the sidebar it also gives way when there is only
 // one session, because a list of one is not worth a column of the screen.
 func (s *Session) RailWidth() int {
-	if !s.Rail || s.sessions == nil || len(s.sessions.All()) < 2 {
+	if !s.Rail || s.sessions == nil {
 		return 0
 	}
-	if s.Area.Dx()-s.SidebarWidth()-railWidth < minTiles {
+	if len(s.sessions.All()) < 2 && (s.ViewLayout == nil || !s.ViewLayout.AlwaysRail) {
 		return 0
 	}
-	return railWidth
+	cols := railWidth
+	if s.ViewLayout != nil && s.ViewLayout.RailCols > 0 {
+		cols = s.ViewLayout.RailCols
+	}
+	sidebar, gaps := s.SidebarWidth(), s.panelGap()
+	if sidebar > 0 {
+		gaps += s.panelGap()
+	}
+	if s.Area.Dx()-sidebar-cols-gaps < minTiles {
+		return 0
+	}
+	return cols
 }
 
 // RailRect is where the rail goes, in session cells.
@@ -310,10 +362,7 @@ func (s *Session) RailRect() image.Rectangle {
 	if w == 0 {
 		return image.Rectangle{}
 	}
-	a := s.Area
-	if a.Dy() > 0 {
-		a.Max.Y--
-	}
+	a := s.contentArea()
 	return tiling.Rect(a.Min.X, a.Min.Y, w, a.Dy())
 }
 
@@ -348,10 +397,7 @@ func (s *Session) SidebarRect() image.Rectangle {
 	if w == 0 {
 		return image.Rectangle{}
 	}
-	a := s.Area
-	if a.Dy() > 0 {
-		a.Max.Y--
-	}
+	a := s.contentArea()
 	return tiling.Rect(a.Max.X-w, a.Min.Y, w, a.Dy())
 }
 
@@ -363,6 +409,13 @@ func (s *Session) ToggleSidebar() {
 
 // Inner is where the content of a tile goes, once its border is accounted for.
 func (s *Session) Inner(r image.Rectangle) image.Rectangle {
+	if view := s.ViewLayout; view != nil {
+		left := min(max(view.Left, 0), max(r.Dx()-1, 0))
+		top := min(max(view.Top, 0), max(r.Dy()-1, 0))
+		right := min(max(view.Right, 0), max(r.Dx()-left-1, 0))
+		bottom := min(max(view.Bottom, 0), max(r.Dy()-top-1, 0))
+		return tiling.Rect(r.Min.X+left, r.Min.Y+top, max(r.Dx()-left-right, 0), max(r.Dy()-top-bottom, 0))
+	}
 	if s.Cfg.Border == config.BorderNone {
 		return r
 	}
@@ -1092,7 +1145,7 @@ func (s *Session) WelcomeAgents() []WelcomeAgent {
 		argv := a.Command(s.Cfg.Shell)
 		found := false
 		if len(argv) > 0 {
-			_, found = config.Which(argv[0])
+			found = s.executableReady(argv[0])
 		}
 		out = append(out, WelcomeAgent{Icon: a.Icon, Name: a.Name, Key: a.Key, Found: found})
 	}

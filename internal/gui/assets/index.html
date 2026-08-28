@@ -2,27 +2,42 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>feather</title>
+<link rel="preload" href="/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/JetBrainsMono-Bold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/vendor/xterm.css">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <!-- The stage holds the tiles and everything drawn over them; the sidebar
-       sits beside it, in the columns Go reserved for it. -->
-  <div id="stage">
+  <!-- Window chrome -->
+  <header id="appbar">
+    <div class="app-brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 3.3C13.5 3.5 6.9 6.8 5.7 13.5l-.4 3.2 3.2-.4C15.2 15.1 18.5 8.5 20.6 3.3Z" fill="currentColor"/><path d="m4 20 10-10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="m7.5 15.8 6.7-6.7" fill="none" stroke="var(--bg)" stroke-width="1.2" stroke-linecap="round"/></svg>
+      <span>feather</span>
+    </div>
+    <div class="window-controls">
+      <button class="window-control" data-window="minimise" aria-label="Minimize window" title="Minimize"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+      <button class="window-control" data-window="maximise" aria-label="Maximize window" title="Maximize"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
+      <button class="window-control" data-window="close" aria-label="Close window" title="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
+    </div>
+  </header>
+  <!-- Workspace -->
+  <main id="stage" aria-label="Terminal workspace">
     <div id="cards"></div>
     <div id="dividers"></div>
     <div id="drops"></div>
-  </div>
-  <aside id="rail" hidden></aside>
-  <aside id="sidebar" hidden></aside>
-  <div id="composer" hidden></div>
-  <div id="status"></div>
+  </main>
+  <aside id="rail" aria-label="Sessions" hidden></aside>
+  <aside id="sidebar" aria-label="Workspace panel" hidden></aside>
+  <div id="composer" role="region" aria-label="Shared prompt" hidden></div>
+  <div id="status" aria-label="Workspace status"></div>
+  <div id="tile-menu" role="menu" aria-label="Tile actions" hidden></div>
   <div id="overlay" hidden></div>
   <div id="probe" aria-hidden="true"></div>
-  <!-- Registered before anything else loads: a module that fails to resolve its
-       imports never runs, so a handler installed inside it would never see the
-       failure that stopped it. -->
+  <!-- Error reporting -->
   <script>
     window.__featherLog = function (what) {
       try { fetch("/__log", { method: "POST", body: String(what) }); } catch (e) { /* nothing left */ }

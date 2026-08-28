@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rias216/feather/internal/browse"
@@ -475,7 +476,11 @@ func (s *Session) Workspace() Workspace {
 		dir, _ = os.Getwd()
 		s.cwd = dir
 	}
-	return Workspace{Name: filepath.Base(dir), Path: dir, Branch: branchOf(dir)}
+	if s.workspace.Path != dir || time.Since(s.workspaceAt) >= time.Second {
+		s.workspace = Workspace{Name: filepath.Base(dir), Path: dir, Branch: branchOf(dir)}
+		s.workspaceAt = time.Now()
+	}
+	return s.workspace
 }
 
 // branchOf reads the checked-out branch straight out of .git/HEAD, walking up
@@ -531,7 +536,7 @@ func (s *Session) Launchers() []Launcher {
 		argv := a.Command(s.Cfg.Shell)
 		ready := len(argv) > 0
 		if ready {
-			_, ready = configWhich(argv[0])
+			ready = s.executableReady(argv[0])
 		}
 		out = append(out, Launcher{
 			Kind: "agent", Name: a.Name, Icon: a.Icon, Key: a.Key,
@@ -546,6 +551,43 @@ func (s *Session) Launchers() []Launcher {
 		out = append(out, Launcher{Kind: "preset", Name: p.Name, Icon: "▣", Ready: true})
 	}
 	return out
+}
+
+type executableResult struct {
+	found bool
+	at    time.Time
+}
+
+type executableAvailability struct {
+	result   atomic.Pointer[executableResult]
+	checking atomic.Bool
+}
+
+func (s *Session) executableReady(bin string) bool {
+	path, ext := os.Getenv("PATH"), os.Getenv("PATHEXT")
+	if s.executables == nil || path != s.executablePath || ext != s.executableExt || s.cwd != s.executableDir {
+		s.executables = map[string]*executableAvailability{}
+		s.executablePath, s.executableExt, s.executableDir = path, ext, s.cwd
+	}
+	availability := s.executables[bin]
+	if availability == nil {
+		_, found := configWhich(bin)
+		availability = &executableAvailability{}
+		availability.result.Store(&executableResult{found: found, at: time.Now()})
+		s.executables[bin] = availability
+	}
+	result := availability.result.Load()
+	if time.Since(result.at) >= 30*time.Second && availability.checking.CompareAndSwap(false, true) {
+		go func() {
+			defer availability.checking.Store(false)
+			_, found := configWhich(bin)
+			availability.result.Store(&executableResult{found: found, at: time.Now()})
+			if s.notifier != nil {
+				s.notifier.Wakeup()
+			}
+		}()
+	}
+	return result.found
 }
 
 // Bookmarks are the addresses a browser tile offers before it has been pointed

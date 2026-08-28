@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDirectoryValidation(t *testing.T) {
@@ -99,5 +100,41 @@ func TestDirectoryCancelAndPrecedence(t *testing.T) {
 func TestSpawnRejectsBrowserPane(t *testing.T) {
 	if _, e := Spawn(SpawnOptions{Spec: Spec{Kind: KindBrowser}}); e == nil {
 		t.Fatal("browser tile spawned")
+	}
+}
+
+func TestWorkspaceCachesBranchUntilRefreshOrDirectoryChange(t *testing.T) {
+	s := newSession(t, 120, 40)
+	dir := t.TempDir()
+	git := filepath.Join(dir, ".git")
+	if err := os.Mkdir(git, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	head := filepath.Join(git, "HEAD")
+	if err := os.WriteFile(head, []byte("ref: refs/heads/first\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDirectory(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Workspace(); got.Path != dir || got.Branch != "first" {
+		t.Fatalf("initial workspace = %+v", got)
+	}
+	if err := os.WriteFile(head, []byte("ref: refs/heads/second\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Workspace().Branch; got != "first" {
+		t.Fatalf("uncached branch = %q", got)
+	}
+	s.workspaceAt = time.Now().Add(-2 * time.Second)
+	if got := s.Workspace().Branch; got != "second" {
+		t.Fatalf("refreshed branch = %q", got)
+	}
+	next := t.TempDir()
+	if err := s.SetDirectory(next); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Workspace(); got.Path != next || got.Branch != "" {
+		t.Fatalf("changed directory = %+v", got)
 	}
 }

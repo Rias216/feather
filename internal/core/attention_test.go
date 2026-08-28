@@ -1,11 +1,54 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/Rias216/feather/internal/tiling"
 )
+
+func TestLauncherAvailabilityRefreshesWithoutBlocking(t *testing.T) {
+	s := newSession(t, 120, 40)
+	name := "feather-test-launcher"
+	if runtime.GOOS == "windows" {
+		name += ".cmd"
+	}
+	bin := filepath.Join(t.TempDir(), name)
+	if s.executableReady(bin) {
+		t.Fatal("missing executable was ready")
+	}
+	if err := os.WriteFile(bin, []byte("exit\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if s.executableReady(bin) {
+		t.Fatal("cached availability changed before refresh")
+	}
+	availability := s.executables[bin]
+	availability.result.Store(&executableResult{at: time.Now().Add(-time.Minute)})
+	if s.executableReady(bin) {
+		t.Fatal("refresh did not return the cached result")
+	}
+	waitFor(t, "launcher refresh", func() bool { return availability.result.Load().found && !availability.checking.Load() })
+	if !s.executableReady(bin) {
+		t.Fatal("refreshed executable was not ready")
+	}
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	if !s.executableReady(bin) {
+		t.Fatal("cached executable was rechecked synchronously")
+	}
+	if _, err := s.validateSpec(Spec{Argv: []string{bin}}); err == nil {
+		t.Fatal("launch validation trusted cached availability")
+	}
+	t.Setenv("PATH", t.TempDir())
+	if s.executableReady(bin) {
+		t.Fatal("PATH change reused old availability")
+	}
+}
 
 func TestAskingRecognisesAQuestionAndNothingElse(t *testing.T) {
 	asks := []string{
