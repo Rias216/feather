@@ -36,12 +36,13 @@ const tileMenu = document.getElementById("tile-menu");
 sidebar.innerHTML =
   `<div id="side-resize" title="drag to resize the panel"></div>` +
   `<header id="side-head"></header>` +
-  `<nav id="side-tabs"></nav>` +
+  `<div id="side-tabrail"><nav id="side-tabs"></nav></div>` +
   `<div id="side-views"><div id="side-view" class="side-body"></div>` +
   `<section id="browser-host" hidden></section></div>` +
   `<footer id="side-foot"></footer>`;
 const sideHead = sidebar.querySelector("#side-head");
 const sideTabs = sidebar.querySelector("#side-tabs");
+const tabRail = sidebar.querySelector("#side-tabrail");
 const sideView = sidebar.querySelector("#side-view");
 const sideFoot = sidebar.querySelector("#side-foot");
 
@@ -1022,7 +1023,7 @@ function drawRail(s) {
   paint(
     railFoot,
     `<button class="rail-new" data-session-do="new" title="open another session · ${esc(s.status.leader)} S">` +
-      `${chromeIcon("plus")}<span>New session</span></button>`,
+      `${chromeIcon("plus")}<span>New session</span><em>${esc(s.status.leader)} S</em></button>`,
   );
 }
 
@@ -1108,6 +1109,40 @@ rail.addEventListener("dblclick", (e) => {
   field.addEventListener("blur", () => finish(true));
 });
 
+// One raised key that slides between the four faces of the panel. It sits
+// beside the tab strip rather than inside it: the strip is repainted whenever a
+// count beside a name changes, and a marker rebuilt with it would slide in from
+// the left edge every time one did.
+const tabMarker = document.createElement("span");
+tabMarker.className = "tab-marker";
+tabRail.appendChild(tabMarker);
+
+function moveTabMarker() {
+  const active = sideTabs.querySelector(".side-tab.on");
+  if (!active) return;
+  // Offsets are measured from their offset parent's border edge and the marker
+  // from its padding edge, which is one border apart. Both axes, because a
+  // narrow panel stacks the four faces into two rows of two.
+  setStyle(tabMarker, "width", px(active.offsetWidth));
+  setStyle(tabMarker, "height", px(active.offsetHeight));
+  setStyle(
+    tabMarker,
+    "transform",
+    `translate(${active.offsetLeft - tabRail.clientLeft}px, ${active.offsetTop - tabRail.clientTop}px)`,
+  );
+  setStyle(tabMarker, "opacity", "1");
+}
+
+let tabMarkerFrame = 0;
+function scheduleTabMarker() {
+  if (tabMarkerFrame) return;
+  tabMarkerFrame = requestAnimationFrame(() => {
+    tabMarkerFrame = 0;
+    moveTabMarker();
+  });
+}
+new ResizeObserver(scheduleTabMarker).observe(sideTabs);
+
 let swapTimer = 0;
 let tileView = null;
 
@@ -1144,13 +1179,17 @@ function drawSidebar(s) {
       `<button class="side-icon" data-cmd="sidebar" aria-label="Hide panel" title="hide the panel · ${esc(s.status.leader)} w">${chromeIcon("panel")}</button>`,
   );
 
-  paint(
-    sideTabs,
-    tab(side.tab, "tiles", "Tiles", side.items.length) +
-      tab(side.tab, "browser", "Browser", (side.browserTabs || []).length) +
-      tab(side.tab, "activity", "Activity", side.events.length) +
-      tab(side.tab, "keys", "Keys", 0),
-  );
+  if (
+    paint(
+      sideTabs,
+      tab(side.tab, "tiles", "Tiles", side.items.length) +
+        tab(side.tab, "browser", "Browser", (side.browserTabs || []).length) +
+        tab(side.tab, "activity", "Activity", side.events.length) +
+        tab(side.tab, "keys", "Keys", 0),
+    )
+  ) {
+    scheduleTabMarker();
+  }
 
   paint(
     sideFoot,
@@ -1228,7 +1267,7 @@ function drawTiles(side, s) {
     let row = tileView.rows.get(item.id);
     if (!row) {
       row = document.createElement("div");
-      row.style.display = "contents";
+      row.className = "tile-slot";
       tileView.rows.set(item.id, row);
     }
     paint(row, tileRowHTML(item, i));
@@ -1285,9 +1324,9 @@ function openersHTML(side, s) {
     `<div class="openers">` +
     ready
       .map(
-        (o) =>
+        (o, i) =>
           `<button class="opener" data-opener="${esc(o.name)}" data-kind="${o.kind}" ` +
-          `style="--opener-accent:${o.accent || "var(--accent)"}" ` +
+          `style="--opener-accent:${o.accent || "var(--accent)"};--i:${i}" ` +
           `title="click to open beside the focused tile · drag onto an edge to place it">` +
           `<i>${esc(o.icon)}</i><span>${esc(o.name)}</span></button>`,
       )
@@ -1375,8 +1414,8 @@ function activityHTML(side) {
   }
   const rows = side.events
     .map(
-      (e) =>
-        `<li class="event ${e.level}">` +
+      (e, i) =>
+        `<li class="event ${e.level}" style="--i:${i}">` +
         `<time>${esc(e.at)}</time>` +
         (e.pane ? `<b>${e.pane}</b>` : `<b class="none">·</b>`) +
         `<span>${esc(e.text)}</span></li>`,
