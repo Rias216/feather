@@ -267,8 +267,13 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       this.pending = [];
       this.scrolls = [];
       this.renderListeners = [];
+      this.addons = [];
       this.disposed = false;
       terminals.push(this);
+    }
+    loadAddon(addon) {
+      this.addons.push(addon);
+      addon.activate?.(this);
     }
     get cols() { return this.engine?.cols ?? this._cols; }
     set cols(value) { this._cols = value; }
@@ -319,7 +324,11 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       if (this.engine) this.engine.scrollToBottom();
       else if (this.buffer.active.viewportY !== this.buffer.active.baseY) this.scrollToLine(this.buffer.active.baseY);
     }
-    dispose() { this.disposed = true; this.engine?.dispose(); }
+    dispose() {
+      this.disposed = true;
+      for (const addon of this.addons) addon.dispose?.();
+      this.engine?.dispose();
+    }
   }
 
   const setTimer = (fn, delay = 0) => {
@@ -331,6 +340,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     document,
     window: {
       Terminal, innerWidth: 1400, innerHeight: 900,
+      CanvasAddon: { CanvasAddon: class { activate(term) { this.term = term; term.canvasRenderer = true; } dispose() { this.term.canvasRenderer = false; } } },
       __featherLog: (message) => reports.push(message),
       matchMedia(query) { mediaQueries.push(query); return motionQuery; },
       addEventListener(name, callback) { windowEvents.set(name, [...(windowEvents.get(name) || []), callback]); },
@@ -867,7 +877,7 @@ test("compact sidebar retains its controls and mounted browser", () => {
   const tabs = byID(app, "side-tabs");
   assert.equal(css(sidebar, "width"), "168px");
   assert.equal(sidebar.hidden, false);
-  assert.deepEqual(tabs.children.map((node) => node.dataset.tab), ["tiles", "browser", "activity", "keys"]);
+  assert.deepEqual(tabs.children.map((node) => node.dataset.tab), ["tiles", "review", "browser", "activity"]);
   assert.equal(byID(app, "side-head").querySelector("[data-directory]").dataset.directory, "workspace");
   assert.deepEqual(byID(app, "side-foot").querySelectorAll("[data-cmd]").map((node) => node.dataset.cmd), ["palette", "prompt", "help"]);
   const browserTab = tabs.children.find((node) => node.dataset.tab === "browser");
@@ -901,24 +911,20 @@ test("sidebar content and actions survive chrome refreshes", () => {
   const list = view.querySelector(".tile-list");
   const first = list.firstElementChild;
   const shellWrites = sidebar.htmlWrites;
-  assert.deepEqual(byID(app, "side-tabs").children.map((node) => node.dataset.tab), ["tiles", "browser", "activity", "keys"]);
+  assert.deepEqual(byID(app, "side-tabs").children.map((node) => node.dataset.tab), ["tiles", "review", "browser", "activity"]);
   assert.match(byID(app, "app-context").textContent, /main/);
   assert.equal(byID(app, "side-head").querySelector("[data-directory]").dataset.directory, "workspace");
   assert.equal(app.gitCalls.updates.at(-1).side.repo, snapshot.sidebar.repo);
   assert.equal(app.gitCalls.updates.at(-1).host, view.querySelector(".side-changes"));
-  assert.deepEqual(view.querySelectorAll(".opener").map((node) => node.dataset.opener), ["claude", "browser", "cockpit"]);
+  assert.equal(view.querySelectorAll(".opener").length, 0);
   app.dispatch(sidebar, "mousedown", { target: view.querySelector("[data-goto]"), preventDefault() {} });
   assert.deepEqual(app.sent.at(-1), { t: "focus", id: 2 });
   assert.equal(list.firstElementChild, first);
-  for (const target of view.querySelectorAll(".opener")) {
-    app.dispatch(sidebar, "click", { target });
-    const expected = target.dataset.kind === "browser" ? { t: "cmd", do: "browser" }
-      : target.dataset.kind === "preset" ? { t: "openAt", agent: "cockpit", do: "preset" }
-      : { t: "openAt", agent: "claude", target: 0, dir: "right" };
-    assert.deepEqual(app.sent.at(-1), expected);
-  }
+  app.dispatch(sidebar, "mousedown", { target: byID(app, "side-foot").querySelectorAll('[data-cmd]').find(node => node.dataset.cmd === "palette"), preventDefault() {} });
+  assert.deepEqual(app.sent.at(-1), { t: "cmd", do: "palette" });
   app.dispatch(sidebar, "mousedown", { target: list.children[1].querySelector(".row-name"), preventDefault() {} });
   const detail = list.children[1].querySelector(".tile-detail");
+  assert.ok(detail.classList.contains("opening"));
   assert.deepEqual(detail.querySelectorAll("[data-tile]").map((node) => node.dataset.do), ["mark", "zoom", "restart", "close"]);
   assert.equal(detail.querySelector("[data-directory]").dataset.directory, "restart");
   for (const target of detail.querySelectorAll("[data-tile]")) {
@@ -931,7 +937,32 @@ test("sidebar content and actions survive chrome refreshes", () => {
   assert.equal(sidebar.htmlWrites, shellWrites);
   assert.equal(byID(app, "browser-host"), browser);
   assert.equal(app.gitCalls.updates.at(-1).side.repo, snapshot.sidebar.repo);
-  assert.ok(list.children[1].querySelector(".tile-detail"));
+  const refreshedDetail = list.children[1].querySelector(".tile-detail");
+  assert.ok(refreshedDetail);
+  assert.equal(refreshedDetail.classList.contains("opening"), false);
+});
+
+test("session marker survives live rail updates", () => {
+  const app = runtime();
+  const snapshot = state();
+  snapshot.rail.items = [
+    { name: "One", dir: "/one", tiles: 1, states: ["working"], active: true, uptime: "1m" },
+    { name: "Two", dir: "/two", tiles: 1, states: ["idle"], active: false, uptime: "1m" },
+  ];
+  app.apply(snapshot);
+  const list = byID(app, "rail-list");
+  const marker = list.querySelector(".rail-marker");
+  const rows = list.querySelectorAll(".rail-row");
+  const updated = structuredClone(snapshot);
+  updated.rail.active = 1;
+  updated.rail.items[0].active = false;
+  updated.rail.items[1].active = true;
+  updated.rail.items[1].uptime = "2m";
+  app.apply(updated);
+  assert.equal(list.querySelector(".rail-marker"), marker);
+  assert.equal(list.querySelectorAll(".rail-row")[0], rows[0]);
+  assert.equal(list.querySelectorAll(".rail-row")[1], rows[1]);
+  assert.equal(rows[1].classList.contains("on"), true);
 });
 
 test("window controls invoke the native window actions", () => {
@@ -1081,10 +1112,76 @@ test("Git diff escapes content and preserves selection surfaces during state ref
   assert.equal(content.firstElementChild, firstLine);
   assert.equal(content.htmlWrites, writes);
   assert.equal(content.scrollTop, 160);
-  assert.equal(byID(app, "sidebar").inert, true);
+  assert.equal(byID(app, "sidebar").inert, false);
   app.document.querySelector(".git-dialog-close").click();
   assert.equal(byID(app, "sidebar").inert, false);
   assert.equal(app.document.activeElement, trigger);
+});
+
+test("Review has its own tab and retains the diff while Changes stays independent", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState();
+  app.apply(snapshot);
+  const search = app.document.querySelector(".git-filter");
+  gitInput(app, search, "WORKING");
+  const rows = app.document.querySelectorAll(".git-file");
+  assert.equal(rows.filter(row => !row.hidden).length, 1);
+  rows.find(row => !row.hidden).querySelector(".git-file-open").click();
+  assert.equal(gitRequests(app).at(-1).path, "src/working.js");
+  assert.equal(byID(app, "sidebar").inert, false);
+  assert.equal(byID(app, "stage").inert, false);
+  const review = app.document.querySelector(".git-review-dock");
+  assert.equal(review.parentNode, byID(app, "side-views"));
+  assert.ok(app.sent.some(message => message.t === "side" && message.tab === "review"));
+  assert.equal(review.hidden, true); // Wait for the backend's selected tab.
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
+  assert.equal(byID(app, "sidebar").classList.contains("reviewing"), true);
+  snapshot.sidebar.tab = "tiles";
+  app.apply(structuredClone(snapshot));
+  assert.equal(review.hidden, true);
+  assert.equal(app.document.querySelector(".git-filter"), search);
+  assert.equal(search.value, "WORKING");
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
+  assert.equal(review.hidden, false);
+  gitInput(app, search, "");
+  const next = app.document.querySelectorAll("[data-diff-nav]").find(node => node.dataset.diffNav === "1");
+  next.click();
+  assert.equal(gitRequests(app).at(-1).path, "src/partial.js");
+  assert.equal(gitRequests(app).at(-1).staged, false);
+  app.apply(structuredClone(snapshot));
+  assert.equal(app.document.querySelectorAll(".git-file.is-selected").length, 1);
+  gitInput(app, search, "does-not-exist");
+  assert.equal(app.document.querySelector(".git-filter-empty").hidden, false);
+  app.document.querySelector(".git-dialog-close").click();
+  assert.equal(byID(app, "stage").inert, false);
+  assert.equal(app.document.querySelector(".git-review-home").hidden, false);
+  assert.equal(app.document.activeElement, app.document.querySelector(".git-review-search"));
+});
+
+test("File lists show actual version counts and Review search is independent", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState();
+  snapshot.sidebar.repo.files[0].workingStats = { known: true, added: 15, removed: 3 };
+  snapshot.sidebar.repo.files[0].stagedStats = { known: true, added: 2, removed: 1 };
+  snapshot.sidebar.repo.files[1].workingStats = { binary: true, known: false };
+  app.apply(snapshot);
+  assert.match(app.document.querySelector(".git-working .git-file-stats").textContent, /\+15−3/);
+  assert.match(app.document.querySelector(".git-staged .git-file-stats").textContent, /\+2−1/);
+  gitInput(app, app.document.querySelector(".git-filter"), "partial");
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
+  assert.equal(app.document.querySelectorAll(".git-review-list .git-picker-option").length, 2);
+  const search = app.document.querySelector(".git-review-search");
+  gitInput(app, search, "working");
+  const option = app.document.querySelector(".git-review-list .git-picker-option");
+  assert.match(option.textContent, /Binary/);
+  option.click();
+  assert.equal(gitRequests(app).at(-1).path, "src/working.js");
+  app.document.querySelector(".git-file-picker").click();
+  assert.equal(app.document.querySelectorAll(".git-picker-menu .git-picker-option").length, 2);
+  assert.equal(byID(app, "stage").inert, false);
 });
 
 test("Git diff tabs ignore late responses and stage the selected file", () => {
@@ -1262,7 +1359,7 @@ test("Git mismatched responses stay pending and delayed operations cannot be rep
   assert.equal(gitAction(app, "fetch").disabled, false);
 });
 
-test("Git dialogs trap focus and dismiss pending reads without leaking errors", () => {
+test("Git review allows focus to leave and dismisses pending reads without leaking errors", () => {
   const app = runtime({ realGit: true });
   app.apply(gitState());
   const trigger = app.document.querySelector(".git-working .git-file-open");
@@ -1274,8 +1371,8 @@ test("Git dialogs trap focus and dismiss pending reads without leaking errors", 
   close.focus();
   let prevented = false;
   app.dispatch(backdrop, "keydown", { key: "Tab", shiftKey: true, preventDefault() { prevented = true; }, stopPropagation() {} });
-  assert.equal(prevented, true);
-  assert.equal(app.document.activeElement, app.document.querySelector(".git-diff-content"));
+  assert.equal(prevented, false);
+  assert.equal(app.document.activeElement, close);
   app.dispatch(backdrop, "keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
   assert.equal(app.document.querySelector(".git-dialog"), null);
   assert.equal(app.document.activeElement, trigger);
@@ -1418,8 +1515,113 @@ test("tile menu clamps to the viewport and dismisses outside or on resize", () =
   app.advance(40);
   assert.deepEqual(app.sent.find((message) => message.t === "metrics"), {
     t: "metrics", cellW: 8, cellH: 16, pixelW: 1400, pixelH: 900,
-    topInset: 54, bottomInset: 44, titleHeight: 48, contentPadding: 14,
+    topInset: 54, bottomInset: 44, titleHeight: 48, contentPadding: 14, railCols: 22, workspacePadding: 0,
   });
+});
+
+test("session rail resizing preserves zero terminal padding and restores its expanded width", () => {
+  const app = runtime();
+  const snapshot = state();
+  snapshot.contentPadding = 0;
+  app.apply(snapshot);
+  const toggle = byID(app, "rail-collapse");
+  const resize = byID(app, "rail-resize");
+  toggle.click();
+  assert.equal(byID(app, "rail").classList.contains("compact"), true);
+  assert.equal(app.sent.at(-1).contentPadding, 0);
+  assert.equal(app.sent.at(-1).railCols, 7);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  toggle.click();
+  app.dispatch(resize, "keydown", { key: "ArrowRight", preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.sent.at(-1).railCols, 24);
+  toggle.click();
+  toggle.click();
+  assert.equal(app.sent.at(-1).railCols, 24);
+  assert.equal(byID(app, "stage").inert, false);
+});
+
+test("workspace status actions focus waiting terminals and route layout controls", () => {
+  const app = runtime();
+  const snapshot = state([pane(1), pane(2)]);
+  snapshot.sidebar.attention = { pane: 2 };
+  snapshot.sidebar.space.waiting = 1;
+  app.apply(snapshot);
+  const status = byID(app, "status");
+  app.dispatch(status, "click", { target: status.querySelector(".attention"), preventDefault() {} });
+  assert.deepEqual(app.sent.at(-1), { t: "focus", id: 2 });
+  for (const command of ["layout", "even", "palette", "help"]) {
+    app.dispatch(status, "click", { target: status.querySelectorAll("[data-cmd]").find(button => button.dataset.cmd === command), preventDefault() {} });
+    assert.deepEqual(app.sent.at(-1), { t: "cmd", do: command });
+  }
+});
+
+test("sidebar file picker navigates changes and line wrapping survives navigation", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  app.document.querySelector(".git-file-open").click();
+  const content = app.document.querySelector(".git-diff-content");
+  assert.equal(content.classList.contains("wrap-lines"), true);
+  const wrap = app.document.querySelector(".git-wrap");
+  app.dispatch(wrap, "click", { currentTarget: wrap });
+  assert.equal(content.classList.contains("wrap-lines"), false);
+  const picker = app.document.querySelector(".git-file-picker");
+  picker.click();
+  const search = app.document.querySelector(".git-picker-search");
+  gitInput(app, search, "working");
+  app.document.querySelector(".git-picker-option").click();
+  assert.equal(gitRequests(app).at(-1).path, "src/working.js");
+  assert.equal(app.document.querySelector(".git-diff-content").classList.contains("wrap-lines"), false);
+  assert.equal(byID(app, "stage").inert, false);
+});
+
+test("themed file picker supports keyboard search, Escape, outside dismissal and reduced motion", () => {
+  const app = runtime({ realGit: true });
+  app.apply(gitState());
+  app.document.querySelector(".git-file-open").click();
+  const picker = app.document.querySelector(".git-file-picker");
+  picker.click();
+  const popup = app.document.querySelector(".git-picker-menu");
+  const search = app.document.querySelector(".git-picker-search");
+  assert.equal(app.document.activeElement, search);
+  assert.equal(picker.getAttribute("aria-expanded"), "true");
+  assert.ok(app.animations.some(animation => animation.target === popup));
+  gitInput(app, search, "NO-MATCH");
+  assert.equal(app.document.querySelectorAll(".git-picker-option").length, 0);
+  assert.equal(app.document.querySelector(".git-picker-empty").hidden, false);
+  app.dispatch(popup, "keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.document.activeElement, picker);
+  assert.equal(popup.inert, true);
+  assert.ok(app.document.querySelector(".git-review-dock"));
+  picker.click(); // Reopening cancels the pending close animation.
+  app.advance(200);
+  assert.equal(popup.hidden, false);
+  app.dispatchWindow("pointerdown", { target: byID(app, "stage") });
+  app.setReducedMotion(true);
+  assert.equal(popup.hidden, true);
+  const count = app.animations.length;
+  picker.click();
+  assert.equal(app.animations.length, count);
+  gitInput(app, search, "WORKING");
+  app.dispatch(popup, "keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
+  assert.equal(gitRequests(app).at(-1).path, "src/working.js");
+  assert.equal(byID(app, "stage").inert, false);
+});
+
+test("divider nodes retain pointer capture through a live layout update", () => {
+  const app = runtime();
+  const snapshot = state([pane(1), pane(2)]);
+  snapshot.dividers = [{ id: 5, dir: "right", x: 60, y: 0, w: 1, h: 40 }, { id: 5, dir: "down", x: 20, y: 20, w: 40, h: 1 }];
+  app.apply(snapshot);
+  const divider = byID(app, "dividers").querySelector(".divider");
+  divider.setPointerCapture(1);
+  divider.classList.add("dragging");
+  snapshot.dividers[0].x = 70;
+  app.apply(structuredClone(snapshot));
+  assert.equal(byID(app, "dividers").querySelector(".divider"), divider);
+  assert.equal(byID(app, "dividers").querySelectorAll(".divider").length, 2);
+  assert.equal(divider.hasPointerCapture(1), true);
+  assert.equal(divider.classList.contains("dragging"), true);
+  assert.equal(css(divider, "left"), "560px");
 });
 
 test("tile menu dismisses for hidden panes and modal chrome", () => {
@@ -1493,7 +1695,7 @@ test("sidebar delegates nested tile and detail clicks", () => {
   assert.ok(detail);
   app.dispatch(sidebar, "mousedown", { target: detail.querySelector("[data-tile]"), preventDefault() {} });
   assert.deepEqual(app.sent.at(-1), { t: "tile", id: 2, do: "mark" });
-  const tab = byID(app, "side-tabs").children[1];
+  const tab = byID(app, "side-tabs").children.find(node => node.dataset.tab === "browser");
   app.dispatch(sidebar, "mousedown", { target: tab.firstElementChild, preventDefault() {} });
   assert.deepEqual(app.sent.at(-1), { t: "side", tab: "browser" });
 });
@@ -2141,6 +2343,8 @@ async function typographyChecks() {
     assert.equal(measured.h, 17.5);
     assert.equal(app.terminals[0].options.fontFamily, font.family);
     assert.equal(app.terminals[0].options.lineHeight, 1.25);
+    assert.equal(app.terminals[0].options.customGlyphs, true);
+    assert.equal(app.terminals[0].canvasRenderer, false, "renderer is disposed before its terminal");
     assert.equal(app.terminals[0].disposed, true);
     assert.equal(byID(app, "probe").children.length, 0);
     console.log("PASS terminal measurement waits for regular and bold fonts");
@@ -2166,6 +2370,9 @@ async function typographyChecks() {
     assert.equal(app.panes.get(1).term.options.lineHeight, app.terminals[0].options.lineHeight);
     assert.equal(app.panes.get(1).term.options.fontFamily, app.terminals[0].options.fontFamily);
     assert.equal(app.panes.get(1).term.options.fontSize, app.terminals[0].options.fontSize);
+    assert.equal(app.panes.get(1).term.options.customGlyphs, true);
+    assert.equal(app.panes.get(1).term.options.theme.background, snapshot.theme.terminal.background);
+    assert.ok(app.terminals.every((terminal) => terminal.disposed || terminal.canvasRenderer));
     console.log("PASS startup metrics and terminals share the loaded font and line height");
   }
 

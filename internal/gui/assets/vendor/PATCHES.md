@@ -14,6 +14,11 @@ on reveal while the scrollbar retains its old height and clamps the live view.
 The application restores its authoritative scroll offset after that render and
 sync, including a nonzero scrollback offset.
 
+Every terminal, including the off-screen metrics probe, loads the bundled
+`@xterm/addon-canvas` 0.7.0 renderer. Its custom glyph drawing keeps box lines
+continuous and paints cell backgrounds without DOM span seams at fractional
+browser scales. `LICENSE-xterm` covers the core and the renderer addon.
+
 The regression at `internal/gui/testdata/frontend_runtime.cjs` runs through
 `go test ./internal/gui -run TestFrontendRuntime` from the repository root. It
 executes the bundled render service, viewport, and scroll model with a stub DOM

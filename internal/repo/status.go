@@ -11,7 +11,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -40,8 +39,9 @@ type File struct {
 	IndexCode    string
 	WorktreeCode string
 	OriginalPath string
-	// Touched is when the file was last written, and drives the ordering: after
-	// an agent stops, what you want is the list of what it just did.
+	WorkingStats LineStats
+	StagedStats  LineStats
+	// Touched is when the file was last written.
 	Touched time.Time
 }
 
@@ -108,9 +108,7 @@ func Root(dir string) (string, bool) {
 	return "", false
 }
 
-// Read asks git what has changed under dir. One invocation answers everything
-// the panel shows — branch, upstream, how far ahead, and every path — because
-// porcelain v2 puts all of it in the same stream.
+// Read asks git for status and per-version line counts, ordered by project role.
 func Read(dir string) Status {
 	return ReadContext(context.Background(), dir)
 }
@@ -144,19 +142,16 @@ func readContext(parent context.Context, dir string, decorate bool) Status {
 		return out
 	}
 
-	// Newest first. An agent that just stopped leaves what it was doing at the
-	// top of the list, which is the only ordering anybody wants here.
+	sortByImportance(out.Files)
+	if len(out.Files) > fileLimit {
+		out.Files = out.Files[:fileLimit]
+	}
 	for i := range out.Files {
 		if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(out.Files[i].Path))); err == nil {
 			out.Files[i].Touched = info.ModTime()
 		}
 	}
-	sort.SliceStable(out.Files, func(i, j int) bool {
-		return out.Files[i].Touched.After(out.Files[j].Touched)
-	})
-	if len(out.Files) > fileLimit {
-		out.Files = out.Files[:fileLimit]
-	}
+	readLineStats(ctx, root, out.Files)
 	return out
 }
 

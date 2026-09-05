@@ -46,13 +46,22 @@ const (
 	// sideTabs is how many there are, for the key that cycles them.
 	SideBrowser
 	sideTabs
+	// SideReview is a desktop-only diff view, outside the terminal tab cycle.
+	SideReview
 )
 
 // Next is the tab after this one, wrapping.
-func (t SideTab) Next() SideTab { return (t + 1) % sideTabs }
+func (t SideTab) Next() SideTab {
+	if t >= sideTabs {
+		return SideTiles
+	}
+	return (t + 1) % sideTabs
+}
 
 func (t SideTab) String() string {
 	switch t {
+	case SideReview:
+		return "review"
 	case SideBrowser:
 		return "browser"
 	case SideActivity:
@@ -66,6 +75,8 @@ func (t SideTab) String() string {
 
 func ParseSideTab(s string) SideTab {
 	switch s {
+	case "review":
+		return SideReview
 	case "browser":
 		return SideBrowser
 	case "activity":

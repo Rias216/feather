@@ -135,15 +135,17 @@ type bridge struct {
 	gitNext      uint64
 	gitExecute   gitExecutor
 
-	metricsMu      sync.Mutex
-	cellW          float64
-	cellH          float64
-	pixelW         int
-	pixelH         int
-	topInset       int
-	bottomInset    int
-	titleHeight    int
-	contentPadding int
+	metricsMu        sync.Mutex
+	cellW            float64
+	cellH            float64
+	pixelW           int
+	pixelH           int
+	topInset         int
+	bottomInset      int
+	titleHeight      int
+	contentPadding   int
+	railCols         int
+	workspacePadding *int
 }
 
 // session is whichever session is on screen. It is read afresh everywhere
@@ -180,6 +182,8 @@ func (b *bridge) onMessage(_ application.Window, message string, _ *application.
 		b.pixelW, b.pixelH = msg.PixelW, msg.PixelH
 		b.topInset, b.bottomInset = max(msg.TopInset, 0), max(msg.BottomInset, 0)
 		b.titleHeight, b.contentPadding = max(msg.TitleHeight, 0), max(msg.ContentPadding, 0)
+		b.railCols = msg.RailCols
+		b.workspacePadding = msg.WorkspacePadding
 		b.metricsMu.Unlock()
 		if msg.T == "hello" {
 			b.once.Do(func() { close(b.started) })
@@ -217,14 +221,16 @@ type inbound struct {
 	ExpectedUpstream string         `json:"expectedUpstream"`
 	ExpectedHead     string         `json:"expectedHead"`
 	// Metrics, sent on startup and on every window resize.
-	CellW          float64 `json:"cellW"`
-	CellH          float64 `json:"cellH"`
-	PixelW         int     `json:"pixelW"`
-	PixelH         int     `json:"pixelH"`
-	TopInset       int     `json:"topInset"`
-	BottomInset    int     `json:"bottomInset"`
-	TitleHeight    int     `json:"titleHeight"`
-	ContentPadding int     `json:"contentPadding"`
+	CellW            float64 `json:"cellW"`
+	CellH            float64 `json:"cellH"`
+	PixelW           int     `json:"pixelW"`
+	PixelH           int     `json:"pixelH"`
+	TopInset         int     `json:"topInset"`
+	BottomInset      int     `json:"bottomInset"`
+	TitleHeight      int     `json:"titleHeight"`
+	ContentPadding   int     `json:"contentPadding"`
+	RailCols         int     `json:"railCols"`
+	WorkspacePadding *int    `json:"workspacePadding"`
 	// Keys.
 	Key   string `json:"key"`
 	Ctrl  bool   `json:"ctrl"`
@@ -481,7 +487,11 @@ func (b *bridge) resize() {
 	pixelW, pixelH := b.pixelW, b.pixelH
 	topInset, bottomInset := b.topInset, b.bottomInset
 	titleHeight, contentPadding := b.titleHeight, b.contentPadding
+	railCols := b.railCols
 	pad := b.session().Cfg.GUI.Padding
+	if b.workspacePadding != nil {
+		pad = min(max(*b.workspacePadding, 0), 64)
+	}
 	b.metricsMu.Unlock()
 
 	// A webview mid-transition can report a zero-sized window. Sizing the
@@ -499,6 +509,9 @@ func (b *bridge) resize() {
 	area := tiling.Rect(0, 0, max(cols, 8), max(rows, 4))
 	var view *core.ViewLayout
 	if topInset > 0 || bottomInset > 0 || titleHeight > 0 || contentPadding > 0 {
+		if railCols <= 0 {
+			railCols = 22
+		}
 		horizontal := int(math.Ceil(float64(contentPadding) / cellW))
 		view = &core.ViewLayout{
 			Left: horizontal, Right: horizontal,
@@ -506,7 +519,7 @@ func (b *bridge) resize() {
 			Bottom:     int(math.Ceil(float64(contentPadding) / cellH)),
 			AlwaysRail: true,
 			PanelGap:   int(math.Ceil(float64(max(pad, 0)) / cellW)),
-			RailCols:   22,
+			RailCols:   min(max(railCols, 4), 60),
 		}
 	}
 	for _, s := range b.sessions.All() {

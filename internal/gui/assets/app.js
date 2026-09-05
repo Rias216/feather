@@ -18,6 +18,7 @@ import { createGitPanel } from "/git.js";
 // Read lazily: the terminal library is a classic script, and reaching for it at
 // module-evaluation time would tie startup to script ordering.
 const Terminal = () => window.Terminal;
+const CanvasRenderer = () => window.CanvasAddon.CanvasAddon;
 
 const cards = document.getElementById("cards");
 const stage = document.getElementById("stage");
@@ -51,7 +52,7 @@ const overview = {
 // survive every other part of the panel being redrawn — and a mounted element
 // is the only way to promise that.
 sidebar.innerHTML =
-  `<div id="side-resize" title="drag to resize the panel"></div>` +
+  `<div id="side-resize" role="separator" tabindex="0" aria-label="Resize workspace panel" aria-orientation="vertical" title="Drag to resize the panel"></div>` +
   `<header id="side-head"></header>` +
   `<div id="side-tabrail"><nav id="side-tabs"></nav></div>` +
   `<div id="side-views"><div id="side-view" class="side-body"></div>` +
@@ -98,11 +99,31 @@ const panes = new Map();
 /** Output that arrived before its terminal existed. */
 const early = new Map();
 const motionPreference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+const surfaceMotions = new Map();
+function animateSurface(node, frames, duration = 180, done = () => {}) {
+  const previous = surfaceMotions.get(node);
+  previous?.animation.cancel();
+  surfaceMotions.delete(node);
+  if (motionPreference?.matches || !node?.animate) {
+    done();
+    return;
+  }
+  const animation = node.animate(frames, { duration, easing: "cubic-bezier(.2,.8,.2,1)", fill: "both" });
+  const finish = () => {
+    if (surfaceMotions.get(node)?.animation !== animation) return;
+    surfaceMotions.delete(node);
+    animation.cancel();
+    done();
+  };
+  surfaceMotions.set(node, { animation, finish });
+  animation.onfinish = finish;
+}
 motionPreference?.addEventListener?.("change", (event) => {
   for (const pane of panes.values()) pane.term.options.cursorBlink = !event.matches;
   if (event.matches) {
     finishSidebarMotion();
     finishSidebarFace();
+    for (const motion of [...surfaceMotions.values()]) motion.finish();
   }
 });
 /** Which sidebar rows the reader has opened. Purely local: Go does not care. */
@@ -119,9 +140,31 @@ let sidebarAnimation = null;
 let sidebarFaceAnimation = null;
 let sidebarFace = "";
 const sidebarReturns = new Map();
+let railWidth = 176;
+let railCollapsed = false;
+try {
+  const saved = JSON.parse(localStorage.getItem("feather.sessionRail") || "null");
+  if (saved) {
+    railWidth = Math.max(140, Math.min(320, Number(saved.width) || 176));
+    railCollapsed = saved.collapsed === true;
+  }
+} catch { /* Storage may be disabled in an embedded webview. */ }
+
+function updateRailSize() {
+  const changingMode = rail.classList.contains("compact") !== railCollapsed;
+  rail.classList.toggle("compact", railCollapsed);
+  if (changingMode) animateSurface(railList, [{ opacity: .25, transform: "translateX(-4px)" }, { opacity: 1, transform: "none" }], 180);
+  const toggle = rail.querySelector("#rail-collapse");
+  toggle.setAttribute("aria-expanded", String(!railCollapsed));
+  toggle.setAttribute("aria-label", railCollapsed ? "Expand sessions" : "Collapse sessions");
+  toggle.title = railCollapsed ? "Expand sessions" : "Collapse sessions";
+  railResize.setAttribute("aria-valuenow", String(railCollapsed ? 52 : railWidth));
+  try { localStorage.setItem("feather.sessionRail", JSON.stringify({ width: railWidth, collapsed: railCollapsed })); } catch { /* Optional preference. */ }
+  send({ t: "metrics", ...windowMetrics() });
+}
 
 const send = (msg) => System.invoke(JSON.stringify(msg));
-const gitPanel = createGitPanel({ send, icon: chromeIcon });
+const gitPanel = createGitPanel({ send, icon: chromeIcon, animate: animateSurface });
 
 // A webview that fails early fails silently, so anything that goes wrong goes
 // back to Go over a channel that does not depend on the runtime bridge working.
@@ -159,6 +202,18 @@ appbar.addEventListener("click", (event) => {
 // getBoundingClientRect forces on its own.
 const tick = () => new Promise((resolve) => setTimeout(resolve, 16));
 
+function installTerminalRenderer(term) {
+  const renderer = new (CanvasRenderer())();
+  term.loadAddon(renderer);
+  const dispose = term.dispose.bind(term);
+  term.dispose = () => {
+    // The canvas addon restores the default renderer during disposal, while
+    // the terminal's rendering services must still be alive.
+    renderer.dispose();
+    dispose();
+  };
+}
+
 // Go lays panes out in cells, so it needs to know exactly how big one is. The
 // only authority on that is a real terminal with the real font, so we build one
 // off-screen and measure what it produced. It takes a frame or two after open()
@@ -169,8 +224,14 @@ async function measureCell(font) {
   host.style.width = "900px";
   host.style.height = "600px";
   probeHost.appendChild(host);
-  const term = new (Terminal())({ fontFamily: font.family, fontSize: font.size, lineHeight: terminalLineHeight });
+  const term = new (Terminal())({
+    fontFamily: font.family,
+    fontSize: font.size,
+    lineHeight: terminalLineHeight,
+    customGlyphs: true,
+  });
   term.open(host);
+  installTerminalRenderer(term);
 
   let size = null;
   for (let attempt = 0; attempt < 30 && !size; attempt++) {
@@ -239,7 +300,10 @@ async function hello() {
 
 function windowMetrics() {
   const style = getComputedStyle(document.documentElement);
-  const value = (name, fallback) => parseFloat(style.getPropertyValue(name)) || fallback;
+  const value = (name, fallback) => {
+    const number = parseFloat(style.getPropertyValue(name));
+    return Number.isFinite(number) ? number : fallback;
+  };
   return {
     cellW: cell.w,
     cellH: cell.h,
@@ -249,6 +313,8 @@ function windowMetrics() {
     bottomInset: value("--status-h", 44),
     titleHeight: value("--title-h", 48),
     contentPadding: value("--card-pad", 14),
+    railCols: Math.ceil((railCollapsed ? 52 : railWidth) / cell.w),
+    workspacePadding: 0,
   };
 }
 
@@ -365,13 +431,14 @@ function applyTheme(s) {
   setStyle(root, "--ok", t.ok);
   setStyle(root, "--warn", t.warn);
   setStyle(root, "--error", t.error);
+  setStyle(root, "--terminal-bg", t.terminal.background);
   setStyle(root, "--cell-w", cell.w + "px");
   setStyle(root, "--cell-h", cell.h + "px");
   setStyle(root, "--pad", s.pad + "px");
   if (s.topInset) setStyle(root, "--app-h", s.topInset + "px");
   if (s.bottomInset) setStyle(root, "--status-h", s.bottomInset + "px");
   if (s.titleHeight) setStyle(root, "--title-h", s.titleHeight + "px");
-  if (s.contentPadding) setStyle(root, "--card-pad", s.contentPadding + "px");
+  if (s.contentPadding != null) setStyle(root, "--card-pad", s.contentPadding + "px");
   if (s.font?.family) setStyle(root, "--font", s.font.family);
   if (s.font?.size) setStyle(root, "--font-size", s.font.size + "px");
   shadeGround(t);
@@ -414,6 +481,7 @@ function layoutStage(s) {
 
   showSidebar(!!side.open);
   if (side.open) {
+    sideResize.setAttribute("aria-valuenow", String(Math.round(side.w * cell.w)));
     setStyle(sidebar, "left", px(pad + side.x * cell.w));
     setStyle(sidebar, "top", top + "px");
     setStyle(sidebar, "width", px(side.w * cell.w));
@@ -1598,6 +1666,8 @@ function disposePane(id) {
 
 function syncTerm(pane, p, revealed) {
   const { termEl, term } = pane;
+  if (state?.contentPadding === 0) setStyle(pane.title, "height", px((p.iy - p.y) * cell.h));
+  else setStyle(pane.title, "height", "var(--title-h)");
   setStyle(termEl, "transform", "none");
   // Content insets
   setStyle(termEl, "left", px((p.ix - p.x) * cell.w));
@@ -1672,6 +1742,7 @@ function buildTerm(pane, p, s) {
     fontSize: s.font?.size,
     lineHeight: terminalLineHeight,
     theme: xtermTheme(s.theme),
+    customGlyphs: true,
     scrollback: 5000,
     // Input is feather's business; this widget only ever displays.
     disableStdin: true,
@@ -1679,6 +1750,7 @@ function buildTerm(pane, p, s) {
     allowProposedApi: true,
   });
   term.open(termEl);
+  installTerminalRenderer(term);
   // Every key is handled at the document level and routed through Go, so the
   // terminal must not act on any of them itself.
   term.attachCustomKeyEventHandler(() => false);
@@ -1755,14 +1827,17 @@ function drawTitle(pane, p) {
 
   // The name is the agent; what it actually runs is quieter beside it. A row
   // of identical "python.exe"s tells nobody which pane is which.
-  const name = p.label || p.title;
-  const sub = subtitle(p.label, p.title);
+  const runningTitle = subtitle(p.label, p.title);
+  const shellAgent = p.label === "shell" && /^(OpenCode|Codex|Claude)(?:\b|$)/i.test(runningTitle);
+  const name = shellAgent ? runningTitle : p.label || p.title;
+  const sub = shellAgent ? "shell" : runningTitle;
 
   const html =
     `<span class="grip" data-grip="${p.id}" title="drag onto another tile's edge to move it there">` +
-    `<b class="num">${p.n}</b>` +
-    `<span class="name">${esc(name)}</span>` +
-    (sub ? `<span class="sub" title="${esc(p.dir || "")}">${esc(sub)}</span>` : "") +
+    `<span class="terminal-identity" aria-hidden="true">${chromeIcon("prompt")}</span>` +
+    `<span class="terminal-caption"><span class="name">${esc(name)}</span>` +
+    (sub ? `<span class="sub" title="${esc(p.dir || "")}">${esc(sub)}</span>` : "") + `</span>` +
+    `<b class="num" title="Terminal ${p.n}">${p.n}</b>` +
     `</span>` +
     `<span class="badges">${badges.join("")}</span>` +
     `<span class="tools">` +
@@ -1875,17 +1950,35 @@ document.addEventListener("pointerdown", (event) => {
 // Every boundary between two tiles gets a handle sitting in the gap. Go worked
 // out where they are; dragging one reports a cell position back, and Go decides
 // what that does to the weights.
+const dividerNodes = new Map();
 function drawDividers(s) {
-  const wanted = s.dividers || [];
-  const html = wanted
-    .map(
-      (d) =>
-        `<button class="divider is-${d.dir}" data-id="${d.id}" data-dir="${d.dir}" ` +
-        `style="left:${d.x * cell.w}px;top:${d.y * cell.h}px;width:${d.w * cell.w}px;height:${d.h * cell.h}px" ` +
-        `tabindex="-1" title="drag to resize · double-click to even out"><i></i></button>`,
-    )
-    .join("");
-  paint(dividerLayer, html);
+  const seen = new Set();
+  for (const d of s.dividers || []) {
+    const key = `${d.id}:${d.dir}`;
+    seen.add(key);
+    let node = dividerNodes.get(key);
+    if (!node) {
+      node = document.createElement("button");
+      node.innerHTML = "<i></i>";
+      node.tabIndex = -1;
+      node.title = "drag to resize · double-click to even out";
+      dividerNodes.set(key, node);
+      dividerLayer.appendChild(node);
+    }
+    node.classList.add("divider");
+    node.classList.toggle("is-left", d.dir === "left");
+    node.classList.toggle("is-up", d.dir === "up");
+    node.classList.toggle("is-right", d.dir === "right");
+    node.classList.toggle("is-down", d.dir === "down");
+    node.dataset.id = d.id;
+    node.dataset.dir = d.dir;
+    for (const [name, value] of Object.entries({ left: d.x * cell.w, top: d.y * cell.h, width: d.w * cell.w, height: d.h * cell.h })) setStyle(node, name, px(value));
+  }
+  for (const [id, node] of dividerNodes) {
+    if (seen.has(id)) continue;
+    node.remove();
+    dividerNodes.delete(id);
+  }
 }
 
 dividerLayer.addEventListener("pointerdown", (e) => {
@@ -2111,13 +2204,57 @@ cards.addEventListener("mousedown", (e) => {
 // it: how many tiles, how many of those are working, and whether any of them
 // rang the bell.
 
-rail.innerHTML = `<header id="rail-head"><span>Sessions</span>` +
+rail.innerHTML = `<div id="rail-resize" role="separator" tabindex="0" aria-label="Resize sessions" aria-orientation="vertical" aria-valuemin="52" aria-valuemax="320" title="Drag to resize sessions · double-click to collapse"></div>` +
+  `<header id="rail-head"><button id="rail-collapse" class="side-icon" aria-controls="rail-list" aria-expanded="true" aria-label="Collapse sessions" title="Collapse sessions">${chromeIcon("panel")}</button><span>Sessions</span>` +
   `<button class="side-icon" data-session-do="new" aria-label="New session" title="New session">${chromeIcon("plus")}</button></header>` +
   `<div id="rail-list"></div><footer id="rail-foot"></footer>` +
   `<div id="rail-floor" aria-label="This session in numbers"></div>`;
 const railList = rail.querySelector("#rail-list");
 const railFoot = rail.querySelector("#rail-foot");
 const railFloor = rail.querySelector("#rail-floor");
+const railResize = rail.querySelector("#rail-resize");
+rail.classList.toggle("compact", railCollapsed);
+rail.querySelector("#rail-collapse").setAttribute("aria-expanded", String(!railCollapsed));
+rail.querySelector("#rail-collapse").setAttribute("aria-label", railCollapsed ? "Expand sessions" : "Collapse sessions");
+rail.querySelector("#rail-collapse").addEventListener("click", () => {
+  railCollapsed = !railCollapsed;
+  updateRailSize();
+});
+railResize.addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  railResize.setPointerCapture(event.pointerId);
+  document.body.classList.add("resizing");
+});
+railResize.addEventListener("pointermove", (event) => {
+  if (!railResize.hasPointerCapture(event.pointerId)) return;
+  const width = event.clientX - (state?.pad || 0);
+  railCollapsed = width < 100;
+  if (!railCollapsed) railWidth = Math.round(Math.max(140, Math.min(320, width)));
+  updateRailSize();
+});
+for (const kind of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  railResize.addEventListener(kind, (event) => {
+    if (railResize.hasPointerCapture(event.pointerId)) railResize.releasePointerCapture(event.pointerId);
+    document.body.classList.remove("resizing");
+  });
+}
+railResize.addEventListener("dblclick", () => {
+  railCollapsed = !railCollapsed;
+  updateRailSize();
+});
+railResize.addEventListener("keydown", (event) => {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const width = event.key === "Home" ? 52 : event.key === "End" ? 320 : (railCollapsed ? 124 : railWidth) + (event.key === "ArrowRight" ? 16 : -16);
+  railCollapsed = width < 140;
+  if (!railCollapsed) railWidth = Math.min(320, width);
+  updateRailSize();
+});
+const railMarker = document.createElement("span");
+railMarker.className = "rail-marker";
+railList.appendChild(railMarker);
+const railRows = new Map();
 
 function drawRail(s) {
   const strip = s.rail || { open: false };
@@ -2125,42 +2262,58 @@ function drawRail(s) {
   // A repaint mid-rename would take the field out from under the typing.
   if (railList.querySelector(".rail-rename")) return;
 
-  const rows = (strip.items || [])
-    .map((item, i) => {
-      // One bar per tile, coloured by what that tile is doing. It says the
-      // size and the shape of a session in the same glance, which a count
-      // never could.
-      const bars = (item.states || [])
-        .slice(0, 12)
-        .map((state) => `<i class="bar ${state}"></i>`)
-        .join("");
-      return (
-        `<button class="rail-row${item.active ? " on" : ""}" data-session="${i}" ` +
-        `style="--i:${i}" title="${esc(item.dir)}" aria-current="${item.active ? "page" : "false"}">` +
-        `<span class="rail-symbol${item.waiting ? " waiting" : item.busy ? " busy" : ""}">${chromeIcon("folder")}</span>` +
-        `<span class="rail-copy">` +
-        `<span class="rail-name">${esc(item.name)}` +
-        (item.bell ? `<i class="rail-bell" title="rang the bell">▲</i>` : "") +
-        `</span>` +
-        // The branch and the shape of the session share one line. Stacked, they
-        // spent a third of the row's height saying two things that fit side by
-        // side.
-        `<span class="rail-context">` +
-        (item.branch
-          ? `${chromeIcon("branch")}<span class="rail-branch">${esc(item.branch)}</span>`
-          : "") +
-        `<span class="rail-bars">${bars}</span>` +
-        `</span>` +
-        `</span>` +
-        `<span class="rail-count">${item.tiles}</span>` +
-        `<span class="rail-x" data-session-close="${i}" role="button" ` +
-        `title="close this session and everything running in it">×</span>` +
-        `</button>`
-      );
-    })
-    .join("");
+  const seen = new Set();
+  let cursor = railMarker.nextElementSibling;
+  (strip.items || []).forEach((item, i) => {
+    seen.add(i);
+    let row = railRows.get(i);
+    if (!row) {
+      row = document.createElement("button");
+      railRows.set(i, row);
+    }
+    row.className = `rail-row${item.active ? " on" : ""}`;
+    row.dataset.session = String(i);
+    row.setAttribute("title", `${item.name} · ${item.tiles} terminals · ${item.dir}`);
+    row.setAttribute("aria-label", `${item.name}, ${item.tiles} terminals${item.waiting ? `, ${item.waiting} waiting` : ""}`);
+    row.setAttribute("aria-current", item.active ? "page" : "false");
+    setStyle(row, "--i", String(i));
 
-  if (paint(railList, `<span class="rail-marker"></span>${rows}`)) scheduleRailMarker();
+    // One bar per tile, coloured by what that tile is doing. It says the
+    // size and the shape of a session in the same glance, which a count
+    // never could.
+    const bars = (item.states || [])
+      .slice(0, 12)
+      .map((status) => `<i class="bar ${status}"></i>`)
+      .join("");
+    paint(
+      row,
+      `<span class="rail-symbol${item.waiting ? " waiting" : item.busy ? " busy" : ""}">${chromeIcon("folder")}</span>` +
+      `<span class="rail-initial" aria-hidden="true">${esc((item.name || String(i + 1)).slice(0, 2).toUpperCase())}</span>` +
+      `<span class="rail-copy">` +
+      `<span class="rail-name">${esc(item.name)}` +
+      (item.bell ? `<i class="rail-bell" title="rang the bell">▲</i>` : "") +
+      `</span>` +
+      `<span class="rail-context">` +
+      (item.branch
+        ? `${chromeIcon("branch")}<span class="rail-branch">${esc(item.branch)}</span>`
+        : "") +
+      `<span class="rail-bars">${bars}</span>` +
+      `</span>` +
+      `</span>` +
+      `<span class="rail-count">${item.tiles}</span>` +
+      `<span class="rail-x" data-session-close="${i}" role="button" ` +
+      `title="close this session and everything running in it">×</span>`,
+    );
+    if (row !== cursor) railList.insertBefore(row, cursor);
+    cursor = row.nextElementSibling;
+  });
+  for (const [index, row] of railRows) {
+    if (seen.has(index)) continue;
+    row.remove();
+    railRows.delete(index);
+  }
+
+  scheduleRailMarker();
 
   paint(
     railFoot,
@@ -2197,7 +2350,7 @@ function floorRow(name, value, tone) {
 // blinks from one to the next. It is the difference between a list that
 // changes and a list that moves.
 function moveRailMarker() {
-  const marker = railList.querySelector(".rail-marker");
+  const marker = railMarker;
   const active = railList.querySelector(".rail-row.on");
   if (!marker || !active) return;
   const top = active.offsetTop;
@@ -2218,7 +2371,7 @@ function scheduleRailMarker() {
 new ResizeObserver(scheduleRailMarker).observe(railList);
 
 rail.addEventListener("mousedown", (e) => {
-  if (e.target.closest(".rail-rename")) return;
+  if (e.target.closest(".rail-rename,#rail-collapse,#rail-resize")) return;
   e.preventDefault();
 
   const create = e.target.closest("[data-session-do]");
@@ -2262,7 +2415,7 @@ rail.addEventListener("dblclick", (e) => {
     const name = field.value.trim();
     field.remove();
     label.textContent = commit && name ? name : before;
-    painted.delete(railList);
+    painted.delete(row);
     if (commit && name && name !== before) send({ t: "session", do: "rename", index, text: name });
     // Whatever happened, the next frame draws the rail from state again.
     if (state) drawRail(state);
@@ -2341,7 +2494,7 @@ function drawSidebar(s, returnFocus = false) {
   paint(
     sideHead,
     `<span class="side-title">` +
-      `<b>${esc(space.name || "feather")}</b>` +
+      `<b>Workspace</b>` +
       `<button class="side-path" data-directory="workspace" ` +
       `title="${esc(space.path)} · click to start new tiles somewhere else">` +
       `${esc(space.path)}</button>` +
@@ -2353,10 +2506,10 @@ function drawSidebar(s, returnFocus = false) {
   if (
     paint(
       sideTabs,
-      tab(side.tab, "tiles", "Tiles", side.items.length) +
+      tab(side.tab, "tiles", "Changes", side.repo?.total || 0) +
+        tab(side.tab, "review", "Review", 0) +
         tab(side.tab, "browser", "Browser", (side.browserTabs || []).length) +
-        tab(side.tab, "activity", "Activity", side.events.length) +
-        tab(side.tab, "keys", "Keys", 0),
+        tab(side.tab, "activity", "Activity", 0),
     )
   ) {
     scheduleTabMarker();
@@ -2365,17 +2518,21 @@ function drawSidebar(s, returnFocus = false) {
   paint(
     sideFoot,
     `<button class="side-new" data-cmd="palette">` +
-      `<span>${chromeIcon("plus")} New tile</span><em>${esc(s.status.leader)} p</em></button>` +
+      `<span>${chromeIcon("plus")} New agent</span><em>${esc(s.status.leader)} p</em></button>` +
       `<button class="side-icon" data-cmd="prompt" aria-label="Prompt marked panes" title="prompt every marked pane · ${esc(s.status.leader)} enter">${chromeIcon("prompt")}</button>` +
       `<button class="side-icon" data-cmd="help" aria-label="Keymap" title="the whole keymap · ${esc(s.status.leader)} ?">?</button>`,
   );
 
   // Mounted views
   sidebar.classList.toggle("browsing", side.tab === "browser");
-  setHidden(sideView, side.tab === "browser");
+  setHidden(sideView, side.tab === "browser" || side.tab === "review");
   showSidebarFace(side.tab);
   if (side.tab === "browser") {
     if (returnFocus) browserBack.focus();
+    return;
+  }
+  if (side.tab === "review") {
+    if (returnFocus) sideTabs.querySelector(".on")?.focus();
     return;
   }
 
@@ -2426,9 +2583,9 @@ function drawTiles(side, s) {
     };
   }
   paint(tileView.headline, headlineHTML(side));
-  paint(tileView.label, `<span>Tiles</span><i>${side.items.length}</i>`);
+  paint(tileView.label, `<span>Active terminals</span><i>${side.items.length}</i>`);
   gitPanel.update(tileView.changes, side);
-  paint(tileView.openers, openersHTML(side, s));
+  paint(tileView.openers, "");
 
   const seen = new Set();
   let cursor = tileView.list.firstElementChild;
@@ -2440,7 +2597,10 @@ function drawTiles(side, s) {
       row.className = "tile-slot";
       tileView.rows.set(item.id, row);
     }
-    paint(row, tileRowHTML(item, i));
+    const open = expanded.has(item.id);
+    const opening = open && row.dataset.open !== "true";
+    paint(row, tileRowHTML(item, i, opening));
+    row.dataset.open = String(open);
     if (row !== cursor) tileView.list.insertBefore(row, cursor);
     cursor = row.nextElementSibling;
   });
@@ -2515,7 +2675,7 @@ function labelHTML(text, note) {
   return `<div class="side-label"><span>${esc(text)}</span>${note ? `<i>${note}</i>` : ""}</div>`;
 }
 
-function tileRowHTML(item, i) {
+function tileRowHTML(item, i, opening = false) {
   const open = expanded.has(item.id);
   const kids = item.children || [];
   // The last line the pane printed, rather than its directory: every tile in a
@@ -2559,7 +2719,7 @@ function tileRowHTML(item, i) {
     : `<li class="none"><span>nothing spawned</span></li>`;
 
   body +=
-    `<div class="tile-detail">` +
+    `<div class="tile-detail${opening ? " opening" : ""}">` +
     `<div class="detail-facts">` +
     `<span><i>running</i>${esc(item.age)}</span>` +
     (item.kind === "browser" ? "" : `<span><i>under it</i>${kids.length}</span>`) +
@@ -2730,21 +2890,31 @@ function drawStatus(s) {
       else if (chip.activity) classes.push("activity");
       const mark = chip.marked ? "◉" : "";
       left +=
-        `<span class="${classes.join(" ")}" style="--chip-accent:${chip.accent}" data-focus="${chip.id}">` +
+        `<button class="${classes.join(" ")}" style="--chip-accent:${chip.accent}" data-focus="${chip.id}" aria-label="Focus terminal ${chip.n}: ${esc(chip.label)}" aria-pressed="${!!chip.focused}">` +
         `<span class="num">${mark}${chip.n}</span>` +
         (chip.icon ? `<span>${esc(chip.icon)}</span>` : "") +
-        `<span>${esc(chip.label)}</span></span>`;
+        `<span>${esc(chip.label)}</span></button>`;
     }
+    const space = s.sidebar?.space;
+    const attention = s.sidebar?.attention;
+    left += `<span class="status-divider"></span>`;
+    if (attention) left += `<button class="status-action attention" data-focus="${attention.pane}" title="Focus the terminal waiting for you"><i></i>${space?.waiting || 1} waiting</button>`;
+    else left += `<span class="status-health"><i></i>${space?.busy ? `${space.busy} working` : "All quiet"}</span>`;
   }
 
   let right = `<span class="spacer"></span>`;
   if (status.toast) {
     right += `<span class="pill toast-${status.toast.level}">${esc(status.toast.text)}</span>`;
-  } else {
-    if (status.zoom) right += `<span class="pill zoom">zoom</span>`;
-    if (status.marked > 0) right += `<span class="pill marked">◉${status.marked}</span>`;
-    if (status.layout) right += `<span class="pill" data-cmd="layout" title="cycle the layout">${esc(status.layout)}</span>`;
-    right += `<span class="pill" data-cmd="help">${esc(status.leader)} ?</span>`;
+  }
+  {
+    const focused = s.panes?.find(p => p.focused);
+    if (focused) right += `<span class="status-size" title="Focused terminal: ${focused.iw} columns × ${focused.ih} rows">${focused.iw} × ${focused.ih}</span>`;
+    if (status.zoom && focused) right += `<button class="status-action" data-status-restore="${focused.id}" title="Show all terminals">${chromeIcon("zoom")}Restore tiles</button>`;
+    if (status.marked > 0) right += `<button class="status-action" data-cmd="prompt" title="Write a shared prompt for marked terminals">${chromeIcon("prompt")}Prompt ${status.marked}</button>`;
+    right += `<button class="status-action status-layout" data-cmd="layout" title="Cycle terminal layout">${chromeIcon("columns")}<span>${esc(status.layout || "Layout")}</span></button>`;
+    right += `<button class="status-action status-balance" data-cmd="even" title="Make terminal panels equal sizes"${(status.chips || []).length < 2 ? " disabled" : ""}>${chromeIcon("rows")}Balance</button>`;
+    right += `<span class="status-divider"></span><button class="status-action status-new" data-cmd="palette" title="Open the agent and command palette · ${esc(status.leader)} p">${chromeIcon("plus")}New agent</button>`;
+    right += `<button class="status-action status-help" data-cmd="help" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">?</button>`;
   }
   paint(statusBar, left + right);
 }
@@ -2786,17 +2956,25 @@ function drawComposer(s) {
 
 // Clicking a chip focuses that pane, and the pills on the right are the few
 // session commands worth a target you can hit without a keyboard.
-statusBar.addEventListener("mousedown", (e) => {
+statusBar.addEventListener("click", (e) => {
+  const restore = e.target.closest("[data-status-restore]");
+  if (restore) {
+    send({ t: "tile", id: Number(restore.dataset.statusRestore), do: "zoom" });
+    panes.get(Number(restore.dataset.statusRestore))?.term.focus();
+    return;
+  }
   const chip = e.target.closest("[data-focus]");
   if (chip) {
     e.preventDefault();
     send({ t: "focus", id: Number(chip.dataset.focus) });
+    panes.get(Number(chip.dataset.focus))?.term.focus();
     return;
   }
   const cmd = e.target.closest("[data-cmd]");
   if (cmd) {
     e.preventDefault();
     send({ t: "cmd", do: cmd.dataset.cmd });
+    focusedPane()?.term.focus();
   }
 });
 
@@ -2947,7 +3125,7 @@ function typingInChrome() {
   // silently swallowed every key the moment a pane produced output.
   if (!at || at.classList?.contains("xterm-helper-textarea")) return false;
   if (at.closest?.("#browser-host") && !(state?.sidebar?.open && state.sidebar.tab === "browser")) return false;
-  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,button[data-tab],[data-window],[data-row]");
+  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,button[data-tab],[data-window],[data-row],#rail-collapse,#rail-resize,#side-resize,#status button");
 }
 
 document.addEventListener(
@@ -2955,7 +3133,7 @@ document.addEventListener(
   (e) => {
     if (overviewKey(e)) return;
     if (e.target?.closest?.("[data-git-ui]")) return;
-    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,button[data-tab],#side-head [data-cmd]");
+    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,button[data-tab],#side-head [data-cmd],#rail-collapse,#status button");
     if (navigation && (e.key === "Enter" || e.key === " ") && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       e.stopPropagation();
@@ -3916,14 +4094,25 @@ sideResize.addEventListener("pointerdown", (e) => {
   e.preventDefault();
   sideResize.setPointerCapture(e.pointerId);
   sideResize.classList.add("dragging");
+  document.body.classList.add("resizing");
 });
 sideResize.addEventListener("pointermove", (e) => {
   if (!sideResize.hasPointerCapture(e.pointerId)) return;
   send({ t: "sideWidth", x: Math.round((window.innerWidth - e.clientX - (state?.pad || 0)) / cell.w) });
 });
 for (const kind of ["pointerup", "pointercancel", "lostpointercapture"]) {
-  sideResize.addEventListener(kind, () => sideResize.classList.remove("dragging"));
+  sideResize.addEventListener(kind, (event) => {
+    if (sideResize.hasPointerCapture(event.pointerId)) sideResize.releasePointerCapture(event.pointerId);
+    sideResize.classList.remove("dragging");
+    document.body.classList.remove("resizing");
+  });
 }
+sideResize.addEventListener("keydown", (event) => {
+  if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  send({ t: "sideWidth", x: (state?.sidebar?.w || 50) + (event.key === "ArrowLeft" ? 4 : -4) });
+});
 
 // ---------------------------------------------------------------------------
 // Choosing a directory

@@ -218,16 +218,18 @@ type repoOut struct {
 // filename and let the directory fade — which is the way anyone reads a list of
 // paths that mostly share a prefix.
 type repoFileOut struct {
-	Path         string `json:"path"`
-	Name         string `json:"name"`
-	Dir          string `json:"dir"`
-	Code         string `json:"code"`
-	Staged       bool   `json:"staged"`
-	Unstaged     bool   `json:"unstaged"`
-	IndexCode    string `json:"indexCode"`
-	WorktreeCode string `json:"worktreeCode"`
-	OriginalPath string `json:"originalPath,omitempty"`
-	Age          string `json:"age"`
+	Path         string         `json:"path"`
+	Name         string         `json:"name"`
+	Dir          string         `json:"dir"`
+	Code         string         `json:"code"`
+	Staged       bool           `json:"staged"`
+	Unstaged     bool           `json:"unstaged"`
+	IndexCode    string         `json:"indexCode"`
+	WorktreeCode string         `json:"worktreeCode"`
+	OriginalPath string         `json:"originalPath,omitempty"`
+	Age          string         `json:"age"`
+	WorkingStats repo.LineStats `json:"workingStats"`
+	StagedStats  repo.LineStats `json:"stagedStats"`
 }
 
 // attentionOut is the answer to the only question a window full of agents
@@ -420,6 +422,10 @@ func (b *bridge) state() stateOut {
 	cellW, cellH := b.cellW, b.cellH
 	topInset, bottomInset := b.topInset, b.bottomInset
 	titleHeight, contentPadding := b.titleHeight, b.contentPadding
+	pad := s.Cfg.GUI.Padding
+	if b.workspacePadding != nil {
+		pad = min(max(*b.workspacePadding, 0), 64)
+	}
 	b.metricsMu.Unlock()
 	tileArea := s.TilesArea()
 
@@ -428,7 +434,7 @@ func (b *bridge) state() stateOut {
 		Rows:     s.Area.Dy(),
 		CellW:    cellW,
 		CellH:    cellH,
-		Pad:      s.Cfg.GUI.Padding,
+		Pad:      pad,
 		TopInset: topInset, BottomInset: bottomInset,
 		TitleHeight: titleHeight, ContentPadding: contentPadding,
 		TileArea: rectOut{X: tileArea.Min.X, Y: tileArea.Min.Y, W: tileArea.Dx(), H: tileArea.Dy()},
@@ -883,6 +889,7 @@ func repoState(status repo.Status) repoOut {
 			Path: f.Path, Name: name, Dir: strings.TrimSuffix(dir, "/"),
 			Code: f.Code, Staged: f.Staged, Age: touched(f.Touched),
 			Unstaged: f.Unstaged, IndexCode: f.IndexCode, WorktreeCode: f.WorktreeCode, OriginalPath: f.OriginalPath,
+			WorkingStats: f.WorkingStats, StagedStats: f.StagedStats,
 		})
 	}
 	return out

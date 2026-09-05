@@ -43,9 +43,9 @@
   --cell-w: 8px;
   --cell-h: 17px;
   --pad: 10px;
-  --title-h: 40px;
-  --card-pad: 16px;
-  --app-h: 56px;
+  --title-h: 34px;
+  --card-pad: 0px;
+  --app-h: 48px;
   --status-h: 34px;
   --font: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   --font-size: 14px;
@@ -80,7 +80,7 @@
    * flat — the tiles are meant to look like panels, not like glass. The grain
    * is one tiled SVG of desaturated noise, so every surface that asks for it
    * shares a single decoded bitmap. */
-  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23g)' opacity='.06'/%3E%3C/svg%3E");
+  --grain: none;
   --sheen: inset 0 1px 0 rgba(255, 255, 255, 0.035);
   --sheen-soft: inset 0 1px 0 rgba(255, 255, 255, 0.02);
   --well: inset 0 1px 3px rgba(0, 0, 0, 0.28);
@@ -1249,8 +1249,8 @@ body.dragging .title .grip { cursor: grabbing; }
 
 .tile-detail {
   margin: -1px 0 0; padding: 9px 10px; border: 1px solid var(--line-soft); border-top: 0; border-radius: 0 0 var(--radius-sm) var(--radius-sm); color: var(--ink-quiet); background: var(--sink); box-shadow: var(--well);
-  animation: detailIn 200ms var(--out);
 }
+.tile-detail.opening { animation: detailIn 200ms var(--out); }
 @keyframes detailIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 .detail-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 9px; font-size: 11px; }
 .detail-facts span { display: flex; min-width: 0; gap: 6px; color: var(--text); }

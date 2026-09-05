@@ -157,7 +157,7 @@ func TestReadSeesAFileAnAgentJustWrote(t *testing.T) {
 		t.Fatalf("status is %+v, want the one untracked file", s)
 	}
 	if s.Files[0].Touched.IsZero() {
-		t.Error("the file has no modification time, so the list cannot be ordered by it")
+		t.Error("the file has no modification time for its age label")
 	}
 	if s.Clean() {
 		t.Error("a tree with an untracked file reported itself clean")

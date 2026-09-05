@@ -21,12 +21,26 @@ func TestFrontendIsFullyEmbedded(t *testing.T) {
 	// A missing asset only shows up as a blank window at run time, which is a
 	// slow way to find out.
 	for _, name := range []string{
-		"index.html", "app.js", "git.js", "style.css",
-		"vendor/xterm.js", "vendor/xterm.css",
+		"index.html", "app.js", "git.js", "style.css", "workspace.css",
+		"vendor/xterm.js", "vendor/xterm.css", "vendor/xterm-addon-canvas.js",
 	} {
 		if read(t, name) == "" {
 			t.Errorf("%s is embedded but empty", name)
 		}
+	}
+}
+
+func TestEveryTerminalUsesCanvasRendering(t *testing.T) {
+	addon := read(t, "vendor/xterm-addon-canvas.js")
+	if !strings.Contains(addon, "tryDrawCustomChar") || !strings.Contains(addon, "customGlyphs") {
+		t.Error("canvas renderer does not include custom terminal glyph drawing")
+	}
+	js := read(t, "app.js")
+	if strings.Count(js, "installTerminalRenderer(term);") != 2 {
+		t.Error("the metrics probe and pane terminals do not share the canvas renderer")
+	}
+	if strings.Count(js, "customGlyphs: true") != 2 {
+		t.Error("custom glyph rendering is not enabled for every terminal")
 	}
 }
 
@@ -64,12 +78,13 @@ func TestFrontendLoadsItsScriptsInTheRightOrder(t *testing.T) {
 	// app.js is a module and so is deferred; the terminal library is a classic
 	// script and must already be on the page by the time the module runs.
 	xterm := strings.Index(html, "/vendor/xterm.js")
+	canvas := strings.Index(html, "/vendor/xterm-addon-canvas.js")
 	app := strings.Index(html, "/app.js")
-	if xterm < 0 || app < 0 {
-		t.Fatal("the page does not load both scripts")
+	if xterm < 0 || canvas < 0 || app < 0 {
+		t.Fatal("the page does not load every terminal script")
 	}
-	if xterm > app {
-		t.Error("xterm.js is loaded after app.js, which needs it")
+	if xterm > canvas || canvas > app {
+		t.Error("the terminal renderer is loaded in the wrong order")
 	}
 
 	// The error reporter has to be installed before the module, because a

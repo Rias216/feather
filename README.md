@@ -112,8 +112,8 @@ The mouse works too, and in window mode it does the whole of the tiling:
 - **Drag a tile by its header** onto another tile's edge to move it there. The
   side edges put it beside; the top and bottom edges open a row, which is how a
   column of tiles becomes a grid and back again.
-- **Drag an opener** out of the sidebar onto an edge to open a new tile exactly
-  there — the shortest path from "I want another agent" to having one.
+- **New agent** in the sidebar opens the command palette to launch an agent,
+  shell, browser, or preset beside the focused tile.
 - **Drag the handle in the gap** between two tiles to resize them. Double-click
   it to even everything out.
 - Click to focus, wheel to scroll back. A program that has asked for the mouse
@@ -142,25 +142,19 @@ views, and `W` cycles them. In Browser, **Back to Sidebar** returns to the last
 sidebar view without closing any pages. Opening, closing, and view changes
 animate briefly; the system's reduced-motion setting disables the animations.
 
-**Tiles** answers three questions, in the order you have them.
+In window mode, the session rail can collapse to a narrow strip of session
+initials. Drag its right edge to resize it, or focus that edge and use the
+arrow keys. Its expanded width and collapsed state are remembered locally.
 
-*Who needs me.* The line at the top of the panel is the only thing in the window
-that points at the tile that has stopped. This is the whole difficulty of
-running several agents at once: the one that wants you is the one that went
-quiet, and every other signal on screen — scrolling text, spinners, sparklines —
-rewards the ones that are still going. Click it to go there. When nothing wants
-you it says so, which is also worth knowing.
+The bottom bar switches between terminals, shows activity and the focused
+terminal's dimensions, and offers layout, balance, New agent, and keyboard
+shortcut controls. Click the waiting indicator to focus the terminal asking
+for attention. Waiting is inferred from a quiet terminal's last output.
 
-*What everything is doing.* A row per tile: its number, its name, **the last
-line it printed**, and one word for its condition with how long it has been in
-it — `working 8s`, `waiting 4m`, `exit 1 2m`. *Waiting* is the only guess of the
-five: it means the tile has gone quiet and the last thing it said was a
-question. Open a row for the process tree underneath — the greps, the language
-servers, the sub-agents — and the buttons to mark, zoom, restart (here or
-somewhere else) and close.
+**Changes** dedicates the right panel to the workspace's changed files.
 
 *What has been changed.* **Changes** lists the files the agents have touched,
-newest first, with how far the branch has drifted from its upstream. Nothing
+in project priority order, with how far the branch has drifted from its upstream. Nothing
 else in the window can tell you this, and after watching an agent work for five
 minutes it is the thing you want. It reads `git status` on a background
 goroutine, quickly while something is running and rarely while nothing is, and
@@ -168,8 +162,22 @@ shows an explanatory empty state outside a repository in window mode.
 
 In window mode, **Changes** also provides native Git controls:
 
-- Review a file's working tree or staged diff, with line numbers and additions
-  and deletions highlighted. New files can be reviewed before staging.
+- Click any changed file to open its working tree or staged diff in the
+  separate **Review** tab, with line numbers and additions and deletions highlighted. All
+  terminals remain visible and interactive while you inspect code.
+  Changes retains its file filter and Git controls when you switch tabs.
+  Review has an independent search by name or path. Choose another file from
+  its full-height file chooser or use the previous/next
+  buttons. The picker supports arrow keys, Enter, and Escape. Long lines
+  wrap by default, with a Wrap toggle for horizontal scrolling. **Files**
+  returns to the changed-file list.
+  New files can be reviewed before staging.
+- File lists show added and removed lines for the selected version, including
+  untracked text files. Binary files are labeled; unavailable counts show a dash.
+  Project priority is a path-based heuristic: conflicts, entry points and core,
+  application code, configuration, styles, tests, documentation, other assets,
+  then generated and vendor files. Paths break ties; modification time does not
+  reorder the list while you review it.
 - Stage or unstage one file or all changes. A partially staged file appears in
   both groups so the two versions can be reviewed separately.
 - Write a commit message and commit only staged changes. `Ctrl+Enter` submits
@@ -186,15 +194,13 @@ Credential helpers can use existing credentials, but interactive authentication
 prompts are disabled; authenticate in your terminal when required. No discard,
 hard reset, or force-push controls are exposed.
 
-Under that, one strip of openers: click to put an agent beside the focused tile,
-or drag one onto an edge to place it exactly. Everything else about launching —
-every agent, every preset, the keys, the ones that are not installed — is in the
-palette, one keypress away, which does it better than a wall of buttons.
+**New agent** in the bottom bar opens the palette with agents, presets, and
+workspace commands.
 
 **Activity** is the log — what opened, what exited, what rang the bell, where a
 page went — so the message that just faded out of the status bar is still there.
 
-**Keys** is the keymap, without covering the screen to read it.
+The **?** button in the bottom bar opens the keymap.
 
 **Browser** contains the running agents' isolated tabs and browser guide. Its
 window viewport remains mounted while other sidebar views refresh.

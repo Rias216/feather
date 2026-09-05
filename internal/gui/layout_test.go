@@ -51,6 +51,21 @@ func TestOverviewGeometryPreservesSessions(t *testing.T) {
 	}
 }
 
+func TestReviewTabPreservesEveryTerminal(t *testing.T) {
+	b := benchmarkBridge(t)
+	s := b.session()
+	s.Sidebar = true
+	s.SideTab = core.SideTiles
+	s.Relayout()
+	before := append([]tiling.Tile(nil), s.Geom...)
+	for _, tab := range []string{"review", "tiles", "review"} {
+		b.apply(inbound{T: "side", Tab: tab})
+		if s.SideTab.String() != tab || !reflect.DeepEqual(s.Geom, before) {
+			t.Fatalf("tab %s changed terminal layout or failed to open: %s, %+v", tab, s.SideTab, s.Geom)
+		}
+	}
+}
+
 func TestBridgeChromeMetricsReserveGridAndCardSpace(t *testing.T) {
 	b := benchmarkBridge(t)
 	b.session().Rail = true
@@ -176,5 +191,39 @@ func TestBridgeMetricsWithoutChromeKeepLegacyGeometry(t *testing.T) {
 	b.resize()
 	if s.Area != before {
 		t.Fatalf("zero viewport changed geometry to %v", s.Area)
+	}
+}
+
+func TestBridgeCompactRailAndFlushTerminals(t *testing.T) {
+	b := benchmarkBridge(t)
+	padding := 0
+	b.session().Rail = true
+	b.started = make(chan struct{})
+	metric := inbound{
+		T: "hello", CellW: 8, CellH: 17, PixelW: 1500, PixelH: 900,
+		TopInset: 48, BottomInset: 34, TitleHeight: 34, ContentPadding: 0, RailCols: 24, WorkspacePadding: &padding,
+	}
+	data, _ := json.Marshal(metric)
+	b.onMessage(nil, string(data), nil)
+	b.resize()
+	if b.state().Pad != 0 || b.session().Area.Dx() != 1500/8 {
+		t.Fatal("desktop padding did not use the full viewport")
+	}
+	before := b.session().TilesArea().Dx()
+	metric.T, metric.RailCols = "metrics", 7
+	data, _ = json.Marshal(metric)
+	b.onMessage(nil, string(data), nil)
+	b.resize()
+	if b.session().RailWidth() != 7 || b.session().TilesArea().Dx() != before+17 {
+		t.Fatalf("collapsing the rail did not return its columns to terminals: %v", b.session().TilesArea())
+	}
+	for _, pane := range b.state().Panes {
+		if pane.IX != pane.X || pane.IW != pane.W || pane.IY != pane.Y+2 || pane.IH != pane.H-2 {
+			t.Fatalf("terminal has blank margins: %+v", pane)
+		}
+		cols, rows := b.session().Pane(tiling.ID(pane.ID)).Size()
+		if cols != pane.IW || rows != pane.IH {
+			t.Fatalf("terminal and PTY dimensions differ: %dx%d, %+v", cols, rows, pane)
+		}
 	}
 }
