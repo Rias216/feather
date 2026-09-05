@@ -138,8 +138,10 @@ session and says which of how many it is. The keys are the same in both.
 
 Click **Sidebar** in the top bar to show or hide the right panel, or use
 `ctrl+b w`. The button stays visible when the panel is collapsed. It has four
-views, and `W` cycles them. In Browser, **Back to Sidebar** returns to the last
-sidebar view without closing any pages. Opening, closing, and view changes
+views, and `W` cycles them. Changes, Review, Browser, and Activity stay available
+across the top of the panel, including while browsing. Focus a tab and use the
+arrow keys, Home, or End to switch views. The close button hides the panel
+without closing its pages. Opening, closing, and view changes
 animate briefly; the system's reduced-motion setting disables the animations.
 
 In window mode, the session rail can collapse to a narrow strip of session
@@ -180,8 +182,15 @@ In window mode, **Changes** also provides native Git controls:
   reorder the list while you review it.
 - Stage or unstage one file or all changes. A partially staged file appears in
   both groups so the two versions can be reviewed separately.
+- Collapse staged and unstaged groups, or sort files by project priority, path,
+  or change type. Search opens matching groups; Escape clears the search and
+  restores their collapsed state. With a file focused, use Up/Down or Home/End
+  to move through the list, then Enter to review it.
 - Write a commit message and commit only staged changes. `Ctrl+Enter` submits
   the focused commit field; drafts survive sidebar and session switches.
+  The commit area stays visible while the file list scrolls, and you can draft
+  a message before staging. The panel shows total added and removed lines;
+  an asterisk indicates that some line counts are unavailable.
 - Switch or create a branch from the branch button in Changes or the title
   bar. Branch changes require confirmation and never force overwrites.
 - Fetch, pull, and push using the branch's existing upstream. Pull requires a

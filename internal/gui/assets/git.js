@@ -81,6 +81,8 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
   let busy = null;
   let feedback = null;
   let filter = "";
+  let sort = "priority";
+  const collapsed = new Set();
   let wrapLines = true;
   let reviewHome = null;
   const pending = new Map();
@@ -161,19 +163,20 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
   function mount(nextHost) {
     host = nextHost;
     host.innerHTML = `<section class="git-panel" data-git-ui aria-label="Git changes">
-      <div class="git-heading"><span class="section-label">Changes</span><span class="git-total"></span><button type="button" class="git-refresh side-icon" data-git-action="refresh" title="Refresh Git status" aria-label="Refresh Git status">${gitIcon("refresh")}</button></div>
+      <div class="git-heading"><span class="section-label">Working changes</span><span class="git-total"></span><span class="git-summary"></span><button type="button" class="git-refresh side-icon" data-git-action="refresh" title="Refresh Git status" aria-label="Refresh Git status">${gitIcon("refresh")}</button></div>
       <p class="git-empty"></p>
       <div class="git-repo">
-        <div class="git-repo-head"><span class="git-repo-name"></span><button type="button" class="git-branch" data-git-action="branches" aria-haspopup="dialog">${gitIcon("branch")}<span></span>${gitIcon("down")}</button></div>
+        <div class="git-repo-toolbar"><div class="git-repo-head"><span class="git-repo-name"></span><button type="button" class="git-branch" data-git-action="branches" aria-haspopup="dialog">${gitIcon("branch")}<span></span>${gitIcon("down")}</button></div><div class="git-actions" role="group" aria-label="Repository actions"><button type="button" data-git-action="fetch">Fetch</button><button type="button" data-git-action="pull">Pull</button><button type="button" data-git-action="push">Push</button></div></div>
         <div class="git-repo-meta"></div>
-        <details class="git-remote"><summary>Repository actions</summary><div class="git-actions"><button type="button" data-git-action="fetch">Fetch</button><button type="button" data-git-action="pull">Pull</button><button type="button" data-git-action="push">Push</button></div></details>
         <label class="git-search-field">${gitIcon("search")}<input class="git-filter" type="search" placeholder="Search changed files…" aria-label="Filter changed files" autocomplete="off" spellcheck="false"></label>
-        <div class="git-sort-label" title="${importanceHint}">Project priority <span>Most important first</span></div>
+        <label class="git-sort-label">Changed files <select class="git-sort" aria-label="Sort changed files" title="${importanceHint}"><option value="priority">Project priority</option><option value="path">File path</option><option value="status">Change type</option></select></label>
+        <div class="git-files-scroll" aria-label="Changed files">
         <p class="git-filter-empty" hidden>No files match your search.</p>
-        <section class="git-file-group git-staged"><div class="git-group-head"><span>Staged <i></i></span><button type="button" data-git-action="unstage-all">Unstage all</button></div><div class="git-file-list"></div></section>
-        <section class="git-file-group git-working"><div class="git-group-head"><span>Working tree <i></i></span><button type="button" data-git-action="stage-all">Stage all</button></div><div class="git-file-list"></div></section>
+        <section class="git-file-group git-staged"><div class="git-group-head"><button type="button" class="git-group-toggle" data-group="staged" aria-expanded="true" aria-controls="git-staged-files">${gitIcon("down")}Staged <i></i></button><button type="button" data-git-action="unstage-all">Unstage all</button></div><div class="git-file-list" id="git-staged-files"></div></section>
+        <section class="git-file-group git-working"><div class="git-group-head"><button type="button" class="git-group-toggle" data-group="working" aria-expanded="true" aria-controls="git-working-files">${gitIcon("down")}Unstaged <i></i></button><button type="button" data-git-action="stage-all">Stage all</button></div><div class="git-file-list" id="git-working-files"></div></section>
         <p class="git-clean">Working tree clean</p><p class="git-limit" hidden></p>
-        <form class="git-commit-form"><label class="git-commit-label" for="git-commit-message">Commit message</label><textarea id="git-commit-message" class="git-commit-input" rows="2" placeholder="Describe your changes…" aria-label="Commit message" maxlength="10000"></textarea><button type="submit" class="git-commit-submit">Commit staged changes</button></form>
+        </div>
+        <form class="git-commit-form"><label class="git-commit-label" for="git-commit-message">Commit message <span>Ctrl / ⌘ + Enter</span></label><textarea id="git-commit-message" class="git-commit-input" rows="2" placeholder="Describe your changes…" aria-label="Commit message" aria-describedby="git-commit-hint" maxlength="10000"></textarea><p id="git-commit-hint" class="git-commit-hint"></p><button type="submit" class="git-commit-submit">Commit staged changes</button></form>
       </div><p class="git-feedback" role="status" aria-live="polite" hidden></p>
     </section>`;
     const panel = host.querySelector(".git-panel");
@@ -193,6 +196,9 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     }
     view.input.value = drafts.get(key) || "";
     const search = query(".git-filter");
+    const sortInput = query(".git-sort");
+    sortInput.value = sort;
+    sortInput.addEventListener("change", () => { sort = sortInput.value; render(); });
     search.value = filter;
     search.addEventListener("input", () => {
       filter = search.value.toLowerCase().trim();
@@ -201,6 +207,24 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     });
     panel.addEventListener("click", panelClick);
     panel.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        search.focus();
+        search.select();
+      }
+      if (event.key === "Escape" && event.target === search) {
+        event.preventDefault();
+        search.value = filter = "";
+        filterFiles();
+      }
+      const file = event.target.closest(".git-file-open");
+      if (file && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const rows = [...panel.querySelectorAll(".git-file:not([hidden]) .git-file-open")].filter(node => !node.closest(".git-file-list").hidden);
+        const index = rows.indexOf(file);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+        rows[next]?.focus();
+      }
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && event.target === view.input) {
         event.preventDefault();
         commit();
@@ -226,9 +250,25 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
       row.classList.toggle("is-selected", dialog?.type === "diff" && dialog.path === row.dataset.path && String(dialog.staged) === row.dataset.staged);
     }
     view.panel.querySelector(".git-filter-empty").hidden = !filter || visible > 0;
+    for (const [name, group] of [["staged", view.staged], ["working", view.working]]) {
+      const matches = [...group.rows.values()].filter(row => !row.hidden).length;
+      group.element.hidden = !(filter ? matches : name === "staged" ? stagedCount() : workingCount());
+      const open = !!filter || !collapsed.has(name);
+      group.list.hidden = !open;
+      const toggle = group.element.querySelector(".git-group-toggle");
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.disabled = !!filter;
+      toggle.title = filter ? "Clear search to collapse this group" : open ? "Collapse group" : "Expand group";
+      if (filter) text(group.count, matches);
+      else text(group.count, name === "staged" ? stagedCount() : workingCount());
+    }
   }
 
   function renderGroup(group, entries, staged) {
+    if (sort !== "priority") entries = entries.slice().sort((a, b) => {
+      const code = file => (staged ? file.indexCode : file.worktreeCode) || file.code || "M";
+      return (sort === "status" ? code(a).localeCompare(code(b)) : 0) || a.path.localeCompare(b.path);
+    });
     const count = staged ? stagedCount() : workingCount();
     group.element.hidden = !count;
     text(group.count, count);
@@ -297,7 +337,19 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     renderGroup(view.working, workingFiles(), false);
     filterFiles();
     view.clean.hidden = dirty() || !!repo?.err;
-    view.form.hidden = !stagedCount();
+    view.form.hidden = false;
+    text(view.panel.querySelector(".git-commit-hint"), stagedCount() ? "Only staged changes will be committed." : "Stage files with + to include them in a commit.");
+    let added = 0, removed = 0, unknown = false;
+    for (const file of files()) {
+      const versions = [];
+      if (file.staged) versions.push(file.stagedStats);
+      if (hasWorkingChange(file)) versions.push(file.workingStats);
+      for (const stats of versions) {
+        if (stats?.known) { added += stats.added; removed += stats.removed; }
+        else unknown = true;
+      }
+    }
+    paint(view.panel.querySelector(".git-summary"), dirty() ? `<span class="git-line-counts" title="${unknown ? "Known text changes; some counts unavailable" : "Staged and unstaged line changes"}"><b>+${added}</b><i>−${removed}</i>${unknown ? '<span aria-label="Some line counts unavailable">*</span>' : ""}</span>` : "");
     view.limit.hidden = !((repo?.total || 0) > files().length);
     text(view.limit, view.limit.hidden ? "" : `Showing ${files().length} of ${repo.total} changed files. Review the remaining files in a terminal. All-file actions include every change.`);
     renderControls();
@@ -485,6 +537,14 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
   }
 
   function panelClick(event) {
+    const toggle = event.target.closest("[data-group]");
+    if (toggle) {
+      event.stopPropagation();
+      if (collapsed.has(toggle.dataset.group)) collapsed.delete(toggle.dataset.group);
+      else collapsed.add(toggle.dataset.group);
+      filterFiles();
+      return;
+    }
     const button = event.target.closest("[data-git-action]");
     if (!button || button.disabled) return;
     event.stopPropagation();

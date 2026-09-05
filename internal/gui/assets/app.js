@@ -54,8 +54,8 @@ const overview = {
 sidebar.innerHTML =
   `<div id="side-resize" role="separator" tabindex="0" aria-label="Resize workspace panel" aria-orientation="vertical" title="Drag to resize the panel"></div>` +
   `<header id="side-head"></header>` +
-  `<div id="side-tabrail"><nav id="side-tabs"></nav></div>` +
-  `<div id="side-views"><div id="side-view" class="side-body"></div>` +
+  `<div id="side-tabrail"><nav id="side-tabs" role="tablist" aria-label="Workspace views"></nav><button class="side-icon side-close" data-cmd="sidebar" aria-label="Hide sidebar" title="Hide sidebar">${chromeIcon("close")}</button></div>` +
+  `<div id="side-views" role="tabpanel" aria-labelledby="side-tab-tiles"><div id="side-view" class="side-body"></div>` +
   `<section id="browser-host" hidden></section></div>` +
   `<footer id="side-foot"></footer>`;
 const sideHead = sidebar.querySelector("#side-head");
@@ -2525,10 +2525,11 @@ function drawSidebar(s, returnFocus = false) {
 
   // Mounted views
   sidebar.classList.toggle("browsing", side.tab === "browser");
+  sideViews.setAttribute("aria-labelledby", `side-tab-${side.tab}`);
   setHidden(sideView, side.tab === "browser" || side.tab === "review");
   showSidebarFace(side.tab);
   if (side.tab === "browser") {
-    if (returnFocus) browserBack.focus();
+    if (returnFocus) sideTabs.querySelector(".on")?.focus();
     return;
   }
   if (side.tab === "review") {
@@ -2554,7 +2555,7 @@ function drawSidebar(s, returnFocus = false) {
 
 function tab(active, name, label, count) {
   return (
-    `<button class="side-tab${active === name ? " on" : ""}" data-tab="${name}" aria-current="${active === name ? "page" : "false"}">` +
+    `<button class="side-tab${active === name ? " on" : ""}" id="side-tab-${name}" role="tab" aria-controls="side-views" tabindex="${active === name ? 0 : -1}" aria-selected="${active === name}" data-tab="${name}" aria-current="${active === name ? "page" : "false"}">` +
     `<span>${label}</span>${count ? `<i>${count}</i>` : ""}</button>`
   );
 }
@@ -2849,6 +2850,19 @@ sidebar.addEventListener("click", (e) => {
   else send({ t: "openAt", agent: opener.dataset.opener, target: 0, dir: "right" });
 });
 
+// Tabs keep their navigation keys in the panel, away from the terminals.
+sideTabs.addEventListener("keydown", (event) => {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const tabs = [...sideTabs.querySelectorAll("button[data-tab]")];
+  const current = tabs.indexOf(event.target.closest("button[data-tab]"));
+  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
+    (current + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+  tabs[next]?.focus();
+  if (tabs[next]) send({ t: "side", tab: tabs[next].dataset.tab });
+});
+
 // ---------------------------------------------------------------------------
 // Status bar
 // ---------------------------------------------------------------------------
@@ -3125,7 +3139,7 @@ function typingInChrome() {
   // silently swallowed every key the moment a pane produced output.
   if (!at || at.classList?.contains("xterm-helper-textarea")) return false;
   if (at.closest?.("#browser-host") && !(state?.sidebar?.open && state.sidebar.tab === "browser")) return false;
-  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,button[data-tab],[data-window],[data-row],#rail-collapse,#rail-resize,#side-resize,#status button");
+  return !!at.closest?.("input,textarea,select,#browser-host,#directory-dialog,#tile-menu,.tile-menu-trigger,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,#side-tabrail button,button[data-tab],[data-window],[data-row],#rail-collapse,#rail-resize,#side-resize,#status button");
 }
 
 document.addEventListener(
@@ -3133,7 +3147,7 @@ document.addEventListener(
   (e) => {
     if (overviewKey(e)) return;
     if (e.target?.closest?.("[data-git-ui]")) return;
-    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,button[data-tab],#side-head [data-cmd],#rail-collapse,#status button");
+    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,#side-tabrail button,button[data-tab],#side-head [data-cmd],#rail-collapse,#status button");
     if (navigation && (e.key === "Enter" || e.key === " ") && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       e.stopPropagation();
