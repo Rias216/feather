@@ -21,7 +21,7 @@ func TestFrontendIsFullyEmbedded(t *testing.T) {
 	// A missing asset only shows up as a blank window at run time, which is a
 	// slow way to find out.
 	for _, name := range []string{
-		"index.html", "app.js", "git.js", "style.css", "workspace.css",
+		"index.html", "app.js", "git.js", "voice.js", "voice.css", "style.css", "workspace.css",
 		"vendor/xterm.js", "vendor/xterm.css", "vendor/xterm-addon-canvas.js",
 	} {
 		if read(t, name) == "" {

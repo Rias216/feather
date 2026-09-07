@@ -152,6 +152,7 @@ func TestBrowserPreview(t *testing.T) {
 		go func() { b.loop(); close(loopDone) }()
 		go b.browserLoop()
 		defer func() {
+			b.stopVoice()
 			b.stopGit()
 			close(done)
 			activeMu.Lock()

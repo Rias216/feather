@@ -6,6 +6,7 @@ const vm = require("node:vm");
 const source = fs.readFileSync(process.argv[2], "utf8")
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/wails\/runtime\.js";/m, "")
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/git\.js";/m, "")
+  .replace(/^import\s+\{[^}]+\}\s+from\s+"\/voice\.js";/m, "")
   .replace('hello().catch((err) => report("startup failed: " + (err?.stack || err)));', "");
 
 function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false, realGit = false, clipboardReader = async () => "" } = {}) {
@@ -237,7 +238,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
   };
   document.createElement = (tag) => new Element(tag);
   document.getElementById = (id) => document.querySelector(`#${id}`);
-  for (const id of ["appbar", "cards", "stage", "dividers", "drops", "rail", "sidebar", "status", "composer", "overlay", "probe", "tile-menu"]) {
+  for (const id of ["appbar", "cards", "stage", "dividers", "drops", "rail", "sidebar", "status", "composer", "overlay", "probe", "tile-menu", "voice-panel"]) {
     const node = new Element();
     node.id = id;
     document.body.appendChild(node);
@@ -386,9 +387,11 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     const gitSource = fs.readFileSync(path.join(__dirname, "..", "assets", "git.js"), "utf8").replace("export function createGitPanel", "function createGitPanel");
     vm.runInContext(gitSource, context);
   }
+  const voiceSource = fs.readFileSync(path.join(__dirname, "..", "assets", "voice.js"), "utf8").replace("export function createVoicePanel", "function createVoicePanel");
+  vm.runInContext(voiceSource, context);
   vm.runInContext(source + `
 measuredFont = fontIdentity({ family: "monospace", size: 14 });
-globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, browserFrames, gitPanel,
+globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, browserFrames, gitPanel, voicePanel,
   hello, measureCell, loadTerminalFont, syncConfiguredFont, overview, openOverview, closeOverview, fitOverview, zoomOverview, overviewKey, selectOverview, pasteClipboard, get state() { return state; } };`, context);
   const advance = (duration) => {
     const target = clock + duration;
@@ -500,6 +503,82 @@ function overviewState() {
   ];
   return snapshot;
 }
+
+test("voice reviews speech by default and executes only on Run", () => {
+  const app = runtime(); app.apply(state());
+  app.dispatch(byID(app, "voice-toggle"), "click");
+  assert.equal(byID(app, "voice-panel").hidden, false);
+  app.dispatch(byID(app, "voice-listen"), "click");
+  const listen = app.sent.find((m) => m.t === "voice" && m.do === "listen");
+  app.emit("feather:voice", { requestId: listen.requestId, type: "ready" });
+  app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "select window two" });
+  assert.equal(byID(app, "voice-transcript").value, "select window two");
+  assert.equal(app.sent.filter((m) => m.do === "run").length, 0);
+  app.dispatch(byID(app, "voice-run"), "click");
+  const run = app.sent.find((m) => m.do === "run");
+  assert.equal(run.text, "select window two");
+  app.emit("feather:voice", { requestId: run.requestId, type: "result", error: "unknown window" });
+  assert.equal(byID(app, "voice-run").disabled, false);
+  assert.equal(byID(app, "voice-result").textContent, "unknown window");
+});
+
+test("voice hands-free stop discards late transcripts and commands", () => {
+  const app = runtime(); app.apply(state());
+  app.dispatch(byID(app, "voice-toggle"), "click");
+  byID(app, "voice-auto").checked = true;
+  app.dispatch(byID(app, "voice-listen"), "click");
+  const listen = app.sent.find((m) => m.do === "listen");
+  app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "layout grid" });
+  assert.equal(app.sent.filter((m) => m.do === "run").length, 1);
+  app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "Stop listening." });
+  assert.equal(byID(app, "voice-status").textContent, "Microphone off");
+  assert.equal(byID(app, "voice-run").disabled, false);
+  app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "close window" });
+  assert.equal(app.sent.filter((m) => m.do === "run").length, 1);
+});
+
+test("voice dictation preserves its pane target across focus changes", () => {
+  const app = runtime(); app.apply(state([pane(1), pane(2)]));
+  app.dispatch(byID(app, "voice-toggle"), "click");
+  const dictation = byID(app, "voice-panel").querySelectorAll('[data-voice-mode]').find((b) => b.dataset.voiceMode === "dictate");
+  app.dispatch(dictation, "click");
+  const next = state([pane(1), pane(2)]); next.panes[0].focused = false; next.panes[1].focused = true;
+  app.apply(next);
+  byID(app, "voice-transcript").value = "Explain the API";
+  app.dispatch(byID(app, "voice-run"), "click");
+  const request = app.sent.find((m) => m.do === "dictate");
+  assert.equal(request.id, 1); assert.equal(request.owner, "1:1");
+  assert.equal(request.text, "Explain the API");
+});
+
+test("voice switches modes by speech without reopening the microphone", () => {
+  const app = runtime(); app.apply(state());
+  app.dispatch(byID(app, "voice-toggle"), "click");
+  byID(app, "voice-auto").checked = true;
+  app.dispatch(byID(app, "voice-listen"), "click");
+  const listen = app.sent.find((m) => m.do === "listen");
+  app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "Dictation mode." });
+  app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "Explain this code" });
+  const dictate = app.sent.find((m) => m.do === "dictate");
+  assert.equal(dictate.text, "Explain this code");
+  app.emit("feather:voice", { requestId: dictate.requestId, type: "result" });
+  app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "Command mode" });
+  app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "send" });
+  assert.equal(app.sent.find((m) => m.do === "run").text, "send");
+  assert.equal(app.sent.filter((m) => m.do === "listen").length, 1);
+  assert.equal(app.sent.filter((m) => m.do === "stop").length, 0);
+});
+
+test("voice keyboard focus stays in controls while terminals update", () => {
+  const app = runtime(); app.apply(state());
+  app.dispatch(byID(app, "voice-toggle"), "click");
+  byID(app, "voice-listen").focus();
+  app.apply(state());
+  assert.equal(app.document.activeElement, byID(app, "voice-listen"));
+  app.sent.length = 0;
+  app.dispatch(app.document, "keydown", { key: "Enter", target: byID(app, "voice-listen"), preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.sent.length, 0, "voice button key leaked into terminal");
+});
 
 test("overview keeps live terminals and restores focus without resizing", () => {
   const app = runtime(), snapshot = overviewState();

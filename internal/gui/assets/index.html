@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="/vendor/xterm.css">
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/workspace.css">
+<link rel="stylesheet" href="/voice.css">
 </head>
 <body>
   <!-- Window chrome -->
@@ -24,6 +25,7 @@
     <button id="overview-toggle" aria-controls="overview" aria-expanded="false" title="Overview · Ctrl+Shift+O / Cmd+Shift+O"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="11" y="2" width="5" height="4" rx="1"/><rect x="2" y="11" width="6" height="5" rx="1"/><rect x="11" y="9" width="5" height="7" rx="1"/></svg><span>Overview</span></button>
     <button id="sidebar-toggle" data-cmd="sidebar" aria-label="Show sidebar" aria-controls="sidebar" aria-expanded="false" title="Show sidebar">Sidebar</button>
     <div class="window-controls">
+      <button id="voice-toggle" aria-controls="voice-panel" aria-expanded="false" title="Voice controls · Ctrl+Shift+M">Voice</button>
       <button class="window-control" data-window="minimise" aria-label="Minimize window" title="Minimize"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
       <button class="window-control" data-window="maximise" aria-label="Maximize window" title="Maximize"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
       <button class="window-control" data-window="close" aria-label="Close window" title="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
@@ -59,6 +61,7 @@
   <div id="tile-menu" role="menu" aria-label="Tile actions" hidden></div>
   <div id="overlay" hidden></div>
   <div id="probe" aria-hidden="true"></div>
+  <section id="voice-panel" aria-label="Voice controls" hidden></section>
   <!-- Error reporting -->
   <script>
     window.__featherLog = function (what) {

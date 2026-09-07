@@ -11,7 +11,7 @@ func TestFrontendAssetsAndLogs(t *testing.T) {
 	for _, tt := range []struct {
 		path string
 		code int
-	}{{"/app.js", 200}, {logPath, 204}, {"/__net/1/https/example.com", 404}} {
+	}{{"/app.js", 200}, {"/voice.js", 200}, {"/voice.css", 200}, {logPath, 204}, {"/__net/1/https/example.com", 404}} {
 		r := httptest.NewRequest("GET", tt.path, http.NoBody)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)

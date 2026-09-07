@@ -132,6 +132,7 @@ func (b Browser) Accent() (color.RGBA, bool) {
 }
 
 type Config struct {
+	Voice         Voice
 	Leader        string
 	Gap           int
 	Border        BorderStyle
@@ -208,6 +209,7 @@ func (c *Cmd) UnmarshalTOML(v any) error {
 }
 
 type rawConfig struct {
+	Voice         Voice       `toml:"voice"`
 	Leader        *string     `toml:"leader"`
 	Gap           *int        `toml:"gap"`
 	Border        *string     `toml:"border"`
@@ -374,6 +376,7 @@ func Defaults() *Config {
 }
 
 func (c *Config) apply(raw rawConfig) {
+	c.Voice = raw.Voice
 	setString(&c.Leader, raw.Leader)
 	if raw.Gap != nil {
 		c.Gap = clamp(*raw.Gap, 0, 4)

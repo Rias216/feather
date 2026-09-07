@@ -14,6 +14,7 @@
 
 import { System, Events, Window } from "/wails/runtime.js";
 import { createGitPanel } from "/git.js";
+import { createVoicePanel } from "/voice.js";
 
 // Read lazily: the terminal library is a classic script, and reaching for it at
 // module-evaluation time would tie startup to script ordering.
@@ -165,6 +166,7 @@ function updateRailSize() {
 
 const send = (msg) => System.invoke(JSON.stringify(msg));
 const gitPanel = createGitPanel({ send, icon: chromeIcon, animate: animateSurface });
+const voicePanel = createVoicePanel({ send, getState: () => state });
 
 // A webview that fails early fails silently, so anything that goes wrong goes
 // back to Go over a channel that does not depend on the runtime bridge working.
@@ -342,6 +344,7 @@ const payload = (event) => (Array.isArray(event?.data) ? event.data[0] : event?.
 
 Events.On("feather:state", (event) => apply(payload(event)));
 Events.On("feather:git", (event) => gitPanel.handleResult(payload(event)));
+Events.On("feather:voice", (event) => voicePanel.handleResult(payload(event)));
 Events.On("feather:data", (event) => {
   const chunk = payload(event);
   if (chunk) write(chunk.id, chunk.b64,chunk.generation);
@@ -397,6 +400,7 @@ function apply(s) {
   if (!s) return;
   const sidebarNavigation = s.sidebar?.open && sidebarFace !== s.sidebar.tab && document.activeElement?.closest?.("button[data-tab],.web-back");
   state = s;
+  voicePanel.update(s);
   cell = { w: s.cellW || cell.w, h: s.cellH || cell.h };
 
   applyTheme(s);
@@ -3133,6 +3137,7 @@ const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "CapsLock", "D
 // A field in feather's own chrome — the address bar — keeps its keys. Anything
 // else on the page belongs to the session.
 function typingInChrome() {
+  if (document.activeElement?.closest?.("#voice-panel,#voice-toggle")) return true;
   const at = document.activeElement;
   // xterm parks the caret in a hidden textarea of its own whenever a terminal
   // has focus, which is almost always. Reading that as "typing in a field"
@@ -3145,6 +3150,7 @@ function typingInChrome() {
 document.addEventListener(
   "keydown",
   (e) => {
+    if (voicePanel.key(e)) return;
     if (overviewKey(e)) return;
     if (e.target?.closest?.("[data-git-ui]")) return;
     const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,#side-tabrail button,button[data-tab],#side-head [data-cmd],#rail-collapse,#status button");

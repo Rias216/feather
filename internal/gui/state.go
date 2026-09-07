@@ -17,16 +17,17 @@ import (
 
 // Render snapshot.
 type stateOut struct {
-	Cols           int     `json:"cols"`
-	Rows           int     `json:"rows"`
-	CellW          float64 `json:"cellW"`
-	CellH          float64 `json:"cellH"`
-	Pad            int     `json:"pad"`
-	TopInset       int     `json:"topInset"`
-	BottomInset    int     `json:"bottomInset"`
-	TitleHeight    int     `json:"titleHeight"`
-	ContentPadding int     `json:"contentPadding"`
-	TileArea       rectOut `json:"tileArea"`
+	Voice          voiceInfoOut `json:"voice"`
+	Cols           int          `json:"cols"`
+	Rows           int          `json:"rows"`
+	CellW          float64      `json:"cellW"`
+	CellH          float64      `json:"cellH"`
+	Pad            int          `json:"pad"`
+	TopInset       int          `json:"topInset"`
+	BottomInset    int          `json:"bottomInset"`
+	TitleHeight    int          `json:"titleHeight"`
+	ContentPadding int          `json:"contentPadding"`
+	TileArea       rectOut      `json:"tileArea"`
 
 	Theme    themeOut             `json:"theme"`
 	Font     fontOut              `json:"font"`
@@ -47,6 +48,13 @@ type stateOut struct {
 	Palette   *paletteOut   `json:"palette,omitempty"`
 	Help      []helpOut     `json:"help,omitempty"`
 	Welcome   *welcomeOut   `json:"welcome,omitempty"`
+}
+
+type voiceInfoOut struct {
+	Controller string `json:"controller"`
+	Speech     string `json:"speech"`
+	Model      string `json:"model"`
+	Config     string `json:"config"`
 }
 
 type rectOut struct {
@@ -430,6 +438,7 @@ func (b *bridge) state() stateOut {
 	tileArea := s.TilesArea()
 
 	out := stateOut{
+		Voice:    voiceInfo(s.Cfg),
 		Cols:     s.Area.Dx(),
 		Rows:     s.Area.Dy(),
 		CellW:    cellW,

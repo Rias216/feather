@@ -100,6 +100,7 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 	go b.browserLoop()
 	go b.loop()
 	defer b.stopGit()
+	defer b.stopVoice()
 	return app.Run()
 }
 
@@ -108,6 +109,7 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 // ---------------------------------------------------------------------------
 
 type bridge struct {
+	voice     voiceBridge
 	sessions  *core.Sessions
 	notifier  *core.Notifier
 	app       *application.App
@@ -197,6 +199,9 @@ func (b *bridge) onMessage(_ application.Window, message string, _ *application.
 		if msg.T == "git" {
 			b.emit("feather:git", gitReply(msg, "application queue is full"))
 		}
+		if msg.T == "voice" {
+			b.emit("feather:voice", map[string]any{"requestId": msg.RequestID, "type": "result", "error": "application queue is full"})
+		}
 		if msg.T == "browserAction" {
 			b.emit("feather:browser", browserReply(msg, nil, "application queue is full"))
 		}
@@ -262,6 +267,8 @@ type inbound struct {
 
 func (b *bridge) apply(msg inbound) {
 	switch msg.T {
+	case "voice":
+		b.applyVoice(msg)
 	case "git":
 		b.queueGit(msg)
 	case "browserAction":

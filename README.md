@@ -119,6 +119,130 @@ The mouse works too, and in window mode it does the whole of the tiling:
 - Click to focus, wheel to scroll back. A program that has asked for the mouse
   gets it; hold shift to reach past one that has.
 
+## Voice
+
+In window mode, click **Voice** or press **Ctrl+Shift+M** (Cmd+Shift+M on macOS).
+Click **Start listening**; wait for **Listening** before speaking. The same shortcut
+toggles the microphone while the panel is open. Nothing listens at startup.
+Closing the panel, pressing Escape, clicking Cancel, or saying **stop listening**
+stops capture and cancels any pending interpretation.
+
+**Commands** controls feather. **Dictation** inserts literal text into the selected
+agent; **Send + Enter** submits it. Dictation pins the pane and its current process
+generation when you open the panel, change modes, or start listening. Switching
+focus does not redirect a transcript; switching sessions or restarting that pane
+requires selecting the target again.
+
+By default, recognized text stays in an editable transcript until you click Run.
+Enable **Hands-free** to execute each completed utterance automatically. In
+dictation mode, hands-free inserts text without Enter. Switch to command mode and
+say **send** to submit. Say **command mode** or **dictation mode** to switch modes
+while listening. These two phrases and **stop listening** are reserved in both modes.
+Speech arriving while a command is running is rejected with a repeat instruction;
+commands are not silently queued against a changing workspace. Typed commands in
+the transcript work even without a microphone or speech provider.
+
+Built-in commands work without an LLM:
+
+| Say | Result |
+|---|---|
+| “Select window two” / “Select agent claude” | Focus a tile in the active session; duplicate names require a number |
+| “Select session two” / “Select session Research” | Switch sessions |
+| “New session called API” / “Rename session API” | Create or rename a session |
+| “New agent codex” / “Launch claude” | Launch a configured agent |
+| “Prompt: fix the tests” | Submit a prompt to the focused pane |
+| “Dictate: explain this function” | Insert text without Enter |
+| “Mark window” / “Mark all” / “Prompt marked: review this” | Mark panes and prompt them together |
+| “Layout grid” / “Split below” / “Balance” / “Zoom” | Arrange tiles |
+| “Show changes” / “Show review” / “Show browser” / “Hide sidebar” | Control the workspace panel |
+| “Change directory to C:\\work” / “Open browser https://example.com” | Change the launch directory or open a page |
+| “Press enter” / “Press tab” / “Press up” / “Interrupt agent” | Send terminal keys; interrupt sends Ctrl+C |
+| “Scroll up” / “Scroll down” / “Scroll bottom” | Read terminal output |
+| “Close window” / “Restart agent” / “Close session” / “Quit feather” | Manage running panes and sessions |
+
+“Window” here means a feather tile, not a window belonging to another application.
+Built-in commands accept one action per utterance. Text after **prompt** or
+**dictate** remains literal, including words that look like commands.
+
+### Choose any harness and model
+
+Speech recognition and command interpretation are separate providers. No LLM or
+model weights are bundled, and feather does not select a model for you. Add this
+section to the config (its path is shown under **Commands & providers**):
+
+```toml
+[voice]
+controller = ["your-harness", "--model", "{model}"]
+model = "your-model-id"
+speech_command = []
+speech_model = ""
+language = "en-US"
+```
+
+Replace the executable and arguments with your CLI's actual invocation. A
+controller receives instructions plus JSON containing the utterance and workspace
+on **stdin**. For a CLI that takes the prompt as an argument, include **{prompt}**
+in its argument array. **{model}** and **{language}** also expand within individual
+arguments. The same values are available as `FEATHER_VOICE_MODEL` and
+`FEATHER_VOICE_LANGUAGE`. Arguments are passed directly, without a shell.
+Restart feather after changing providers.
+
+Any harness can be connected directly if it prints its final JSON response to
+stdout, or through a small adapter if it emits events or other output. Keep logs
+on stderr. The controller is a configured, trusted executable with the same local
+permissions as feather; use its planning mode or disable its own tools if you want
+it to interpret commands only. Authentication stays with that executable.
+
+The controller must return just one object, for example:
+
+```json
+{"actions":[
+  {"kind":"session_new","text":"API"},
+  {"kind":"launch","value":"codex"},
+  {"kind":"prompt","text":"Implement the health endpoint"}
+]}
+```
+
+That supports requests such as “Create an API session, start a Codex agent, and
+ask it to implement the health endpoint.” Agent names come from your configured
+agent list. Session numbers are one-based; pane IDs come from the supplied
+workspace. Omit `pane` to use the focused pane, including the one just launched.
+Provider instructions include the complete action vocabulary, also defined in
+`internal/voice/plan.go`. Empty actions report an unrecognized command.
+
+Plans have a 60-second timeout, a 16-action limit, bounded output, and strict JSON
+validation. Feather checks all action kinds and simulated targets before applying
+a plan. Changed sessions, focus, marks, exits, or pane generations invalidate a
+delayed response. A runtime failure stops subsequent actions and reports how many
+completed; completed actions are not rolled back. Close and quit actions must be
+last. Terminal input uses the existing paste and submit path; an agent's own
+startup prompts and permissions still apply.
+
+### Lightweight speech to text
+
+With an empty `speech_command`, Windows uses its installed **System.Speech** engine
+and default microphone. This path runs locally, keeps one hidden recognition
+process while listening, and does not save or upload audio. It needs an installed
+speech recognizer for the chosen language and microphone access. An empty language
+uses the first installed recognizer. See Microsoft's
+[SpeechRecognitionEngine documentation](https://learn.microsoft.com/en-us/dotnet/api/system.speech.recognition.speechrecognitionengine?view=netframework-4.8.1).
+
+On another platform, or for a different STT model, set `speech_command` to your
+adapter's argument array. The adapter owns microphone capture and recognition,
+and streams UTF-8 newline-delimited JSON to stdout, flushing after each event:
+
+```json
+{"type":"ready"}
+{"type":"transcript","text":"select window two"}
+```
+
+Emit `ready` within 20 seconds, then only final utterances. Keep diagnostics on stderr and stop when the process
+is terminated. The speech command's `{model}` / `FEATHER_VOICE_MODEL` comes from
+`speech_model`, independently of the controller model. This contract can wrap a
+local Whisper/Vosk recognizer or a service of your choosing. Custom providers
+determine their own audio handling; a configured controller receives transcripts
+and session/pane metadata, not terminal output or microphone audio.
+
 ## Sessions
 
 A session is one tiled workspace: a layout, the panes in it, and a working

@@ -154,3 +154,18 @@ panes = ["claude", "shell", "shell"]
 name = "web"
 layout = "columns"
 panes = ["claude", "browser"]
+
+[voice]
+# No model is bundled or selected for you. Empty controller uses built-in
+# commands. Set any CLI's argv below; it receives instructions + workspace JSON
+# on stdin and must print only {"actions":[...]} on stdout. See README: Voice.
+controller = []
+model = ""
+# {model}, {language}, and {prompt} are literal argument placeholders.
+# Example shape: controller = ["my-harness", "--model", "{model}"]
+# Empty speech_command uses Windows' installed, local System.Speech recognizer.
+# Other platforms need an adapter. It owns microphone capture and streams NDJSON:
+# {"type":"ready"} then {"type":"transcript","text":"select window two"}.
+speech_command = []
+speech_model = ""
+language = ""

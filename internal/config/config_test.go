@@ -29,6 +29,25 @@ func TestSplitArgsHonoursQuotes(t *testing.T) {
 	}
 }
 
+func TestVoiceProvidersRemainIndependent(t *testing.T) {
+	var raw rawConfig
+	_, err := toml.Decode(`[voice]
+controller = ["my-harness", "--model", "{model}"]
+model = "chosen-controller-model"
+speech_command = ["my-stt", "{model}"]
+speech_model = "small-speech-model"
+language = "pl-PL"
+`, &raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Defaults()
+	c.apply(raw)
+	if len(c.Voice.Controller) != 3 || c.Voice.Model != "chosen-controller-model" || c.Voice.SpeechModel != "small-speech-model" || c.Voice.Language != "pl-PL" {
+		t.Fatalf("%+v", c.Voice)
+	}
+}
+
 func TestParseColor(t *testing.T) {
 	if c, ok := ParseColor("#7dd3fc"); !ok || c.R != 0x7d || c.G != 0xd3 || c.B != 0xfc {
 		t.Errorf("hex parse gave %v, %v", c, ok)
