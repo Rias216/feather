@@ -6,6 +6,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"image"
 	"image/color"
@@ -143,7 +144,7 @@ func drawPane(scr uv.Screen, s *core.Session, p *core.Pane, rect image.Rectangle
 			nameStyle = bold(fg(theme.Text))
 		}
 		room := max(rect.Dx()-14, 0)
-		left = append(left, sp(truncate(scr, p.DisplayName(), room), nameStyle), sp(" ", fg(edge)))
+		left = append(left, sp(truncate(scr, p.Heading(), room), nameStyle), sp(" ", fg(edge)))
 
 		drawBox(scr, rect, borderSets[s.Cfg.Border], fg(edge), left, badges(s, p, exitCode, finished))
 		inner = s.Inner(rect)
@@ -267,7 +268,7 @@ func paneChips(scr uv.Screen, s *core.Session, budget int) []span {
 		if p.Spec.Icon != "" {
 			icon = p.Spec.Icon + " "
 		}
-		chip := fmt.Sprintf(" %s%d %s%s ", mark, i+1, icon, p.Spec.Label)
+		chip := fmt.Sprintf(" %s%d %s%s ", mark, i+1, icon, cmp.Or(p.Spec.Name, p.Spec.Label))
 
 		// Stop before overflowing rather than letting the bar wrap.
 		if w := width(scr, chip); used+w > budget && i > 0 {

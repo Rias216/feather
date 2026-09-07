@@ -84,17 +84,21 @@ func TestDrawsPaneContentInsideItsFrame(t *testing.T) {
 
 	frame := waitForText(t, s, 80, 24, "HELLO-ALPHA")
 
-	// The frame is drawn around it, with the pane's number and name in the top
-	// border rather than costing a row of its own.
+	// The frame is drawn around it, with the pane's number, its own name and
+	// what it is running in the top border rather than costing a row of its own.
 	if !strings.Contains(frame, "╭") || !strings.Contains(frame, "╯") {
 		t.Errorf("no rounded frame in:\n%s", frame)
 	}
-	if !strings.Contains(frame, "1 ◆ alpha") {
+	name := s.Panes[0].Spec.Name
+	if name == "" {
+		t.Fatal("the pane was opened without a name")
+	}
+	if !strings.Contains(frame, "1 ◆ "+name+" · alpha") {
 		t.Errorf("pane title missing from:\n%s", frame)
 	}
-	// The status bar carries a chip for the pane.
+	// The status bar carries a chip for the pane, under the name it is called by.
 	lines := strings.Split(strings.TrimRight(frame, "\n"), "\n")
-	if bar := lines[len(lines)-1]; !strings.Contains(bar, "alpha") {
+	if bar := lines[len(lines)-1]; !strings.Contains(bar, name) {
 		t.Errorf("status bar = %q, want it to mention the pane", bar)
 	}
 }

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"image"
 	"image/color"
@@ -101,7 +102,7 @@ func sidebarTiles(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor 
 		p := s.Pane(id)
 		label := "a tile"
 		if p != nil {
-			label = p.Spec.Label
+			label = cmp.Or(p.Spec.Name, p.Spec.Label)
 		}
 		text := fmt.Sprintf("%d %s needs you · %s", s.Number(id), label, shortDur(s.WorkSince(id)))
 		if n := s.Waiting(); n > 1 {
@@ -144,7 +145,7 @@ func sidebarTiles(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor 
 		}
 		room := max(inner.Dx()-spansWidth(scr, head)-width(scr, badge)-1, 4)
 		head = append(head,
-			sp(truncate(scr, p.DisplayName(), room), nameStyle),
+			sp(truncate(scr, p.Heading(), room), nameStyle),
 			sp(badge, fgbg(workColour(theme, work), theme.Surface)))
 		line(head)
 

@@ -613,7 +613,9 @@ func (s *Session) open(spec Spec, accent color.Color, target tiling.ID, axis *ti
 	if previous != nil {
 		s.LayoutHint = nil
 	}
-	s.Log(Info, id, "opened %s", spec.Label)
+	// The name, because that is what the log will be read against later; the
+	// spec is what it was asked for, the pane is what came back.
+	s.Log(Info, id, "opened %s · %s", pane.Spec.Name, spec.Label)
 	s.Relayout()
 	return id, nil
 }

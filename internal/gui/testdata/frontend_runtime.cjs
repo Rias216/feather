@@ -1123,7 +1123,8 @@ test("Git keeps partial changes in both groups and preserves live inputs", () =>
   const working = app.document.querySelector(".git-working .git-file");
   assert.equal(staged.dataset.path, working.dataset.path);
   assert.match(working.querySelector(".git-file-open").title, /partially staged/);
-  assert.equal(working.querySelector(".git-file-age").textContent, "2m");
+  assert.equal(working.querySelector(".git-file-dir").textContent, "src/");
+  assert.equal(working.querySelector(".git-file-name").textContent, "partial.js");
   gitInput(app, input, "Keep this draft");
   input.focus();
   input.selectionStart = 5;
@@ -1171,33 +1172,33 @@ test("Git diff escapes content and preserves selection surfaces during state ref
   const app = runtime({ realGit: true });
   const snapshot = gitState();
   app.apply(snapshot);
-  const trigger = app.document.querySelector(".git-working .git-file-open");
-  trigger.focus();
-  trigger.click();
+  // Opening from the changes list asks Go for the review face; the diff is read
+  // once the panel is actually showing it.
+  app.document.querySelector(".git-working .git-file-open").click();
+  assert.ok(app.sent.some(message => message.t === "side" && message.tab === "review"));
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
   const request = gitRequests(app).at(-1);
   assert.equal(request.action, "diff");
   assert.equal(request.staged, false);
   const diff = "diff --git a/src/partial.js b/src/partial.js\n--- a/src/partial.js\n+++ b/src/partial.js\n@@ -1,2 +1,2 @@\n-old\n+<script>alert(1)</script>\n+++ marker\n";
   gitResult(app, request, { diff, truncated: true });
-  const content = app.document.querySelector(".git-diff-content");
+  const content = app.document.querySelector(".git-review-scroll");
   assert.match(content.innerHTML, /&lt;script&gt;/);
   assert.equal(content.querySelector("script"), null);
   assert.equal(content.querySelectorAll(".is-add").length, 2);
-  assert.match(app.document.querySelector(".git-diff-note").textContent, /truncated/);
-  const firstLine = content.firstElementChild;
+  assert.match(app.document.querySelector(".git-review-note").textContent, /truncated/);
+  const firstFile = content.firstElementChild;
   content.scrollTop = 160;
   const writes = content.htmlWrites;
   for (let i = 0; i < 10; i++) app.apply(structuredClone(snapshot));
-  assert.equal(content.firstElementChild, firstLine);
+  assert.equal(content.firstElementChild, firstFile);
   assert.equal(content.htmlWrites, writes);
   assert.equal(content.scrollTop, 160);
   assert.equal(byID(app, "sidebar").inert, false);
-  app.document.querySelector(".git-dialog-close").click();
-  assert.equal(byID(app, "sidebar").inert, false);
-  assert.equal(app.document.activeElement, trigger);
 });
 
-test("Review has its own tab and retains the diff while Changes stays independent", () => {
+test("Review has its own column and opening a file from Changes lands on it there", () => {
   const app = runtime({ realGit: true });
   const snapshot = gitState();
   app.apply(snapshot);
@@ -1206,40 +1207,35 @@ test("Review has its own tab and retains the diff while Changes stays independen
   const rows = app.document.querySelectorAll(".git-file");
   assert.equal(rows.filter(row => !row.hidden).length, 1);
   rows.find(row => !row.hidden).querySelector(".git-file-open").click();
-  assert.equal(gitRequests(app).at(-1).path, "src/working.js");
   assert.equal(byID(app, "sidebar").inert, false);
   assert.equal(byID(app, "stage").inert, false);
-  const review = app.document.querySelector(".git-review-dock");
+  const review = app.document.querySelector(".git-review");
   assert.equal(review.parentNode, byID(app, "side-views"));
   assert.ok(app.sent.some(message => message.t === "side" && message.tab === "review"));
   assert.equal(review.hidden, true); // Wait for the backend's selected tab.
   snapshot.sidebar.tab = "review";
   app.apply(structuredClone(snapshot));
   assert.equal(byID(app, "sidebar").classList.contains("reviewing"), true);
+  assert.equal(review.hidden, false);
+  // The file that was clicked is the one open, on the side that was clicked.
+  assert.equal(app.document.querySelector(".git-scope span").textContent, "Unstaged");
+  const open = app.document.querySelectorAll(".git-review-file.is-open");
+  assert.equal(open.length, 1);
+  assert.equal(open[0].dataset.path, "src/working.js");
+  assert.equal(gitRequests(app).at(-1).path, "src/working.js");
+  assert.equal(gitRequests(app).at(-1).staged, false);
+  // The changes list keeps its own search while the column reads.
   snapshot.sidebar.tab = "tiles";
   app.apply(structuredClone(snapshot));
   assert.equal(review.hidden, true);
   assert.equal(app.document.querySelector(".git-filter"), search);
   assert.equal(search.value, "WORKING");
-  snapshot.sidebar.tab = "review";
-  app.apply(structuredClone(snapshot));
-  assert.equal(review.hidden, false);
-  gitInput(app, search, "");
-  const next = app.document.querySelectorAll("[data-diff-nav]").find(node => node.dataset.diffNav === "1");
-  next.click();
-  assert.equal(gitRequests(app).at(-1).path, "src/partial.js");
-  assert.equal(gitRequests(app).at(-1).staged, false);
-  app.apply(structuredClone(snapshot));
   assert.equal(app.document.querySelectorAll(".git-file.is-selected").length, 1);
   gitInput(app, search, "does-not-exist");
   assert.equal(app.document.querySelector(".git-filter-empty").hidden, false);
-  app.document.querySelector(".git-dialog-close").click();
-  assert.equal(byID(app, "stage").inert, false);
-  assert.equal(app.document.querySelector(".git-review-home").hidden, false);
-  assert.equal(app.document.activeElement, app.document.querySelector(".git-review-search"));
 });
 
-test("File lists show actual version counts and Review search is independent", () => {
+test("The review column reads one side of a file and shows the diff without gutters", () => {
   const app = runtime({ realGit: true });
   const snapshot = gitState();
   snapshot.sidebar.repo.files[0].workingStats = { known: true, added: 15, removed: 3 };
@@ -1248,34 +1244,45 @@ test("File lists show actual version counts and Review search is independent", (
   app.apply(snapshot);
   assert.match(app.document.querySelector(".git-working .git-file-stats").textContent, /\+15−3/);
   assert.match(app.document.querySelector(".git-staged .git-file-stats").textContent, /\+2−1/);
-  gitInput(app, app.document.querySelector(".git-filter"), "partial");
   snapshot.sidebar.tab = "review";
   app.apply(structuredClone(snapshot));
-  assert.equal(app.document.querySelectorAll(".git-review-list .git-picker-option").length, 2);
-  const search = app.document.querySelector(".git-review-search");
-  gitInput(app, search, "working");
-  const option = app.document.querySelector(".git-review-list .git-picker-option");
-  assert.match(option.textContent, /Binary/);
-  option.click();
-  assert.equal(gitRequests(app).at(-1).path, "src/working.js");
-  app.document.querySelector(".git-file-picker").click();
-  assert.equal(app.document.querySelectorAll(".git-picker-menu .git-picker-option").length, 2);
-  assert.equal(byID(app, "stage").inert, false);
+  // Every changed file is in the column, and the first one is already reading.
+  const files = app.document.querySelectorAll(".git-review-file");
+  assert.deepEqual(files.map(file => file.dataset.path), ["src/partial.js", "src/working.js"]);
+  assert.equal(app.document.querySelectorAll(".git-review-file.is-open").length, 1);
+  const working = gitRequests(app).at(-1);
+  assert.equal(working.path, "src/partial.js");
+  gitResult(app, working, { diff: "@@ -1,2 +5,3 @@\n-old\n+new one\n+new two\n context" });
+  const body = app.document.querySelector(".git-review-scroll");
+  // The four unchanged lines git left out are counted rather than dropped.
+  assert.match(body.innerHTML, /4 unmodified lines/);
+  assert.doesNotMatch(body.innerHTML, /@@/);
+  const lines = app.document.querySelectorAll(".git-diff-line");
+  assert.deepEqual(lines.map(line => line.querySelector(".git-line-text").textContent), ["old", "new one", "new two", "context"]);
+  assert.deepEqual(lines.map(line => line.querySelector(".git-line-number").textContent), ["1", "5", "6", "7"]);
+  assert.equal(lines.filter(line => line.querySelectorAll(".git-line-number").length !== 1).length, 0);
 });
 
-test("Git diff tabs ignore late responses and stage the selected file", () => {
+test("Review scope keeps each side's diff apart and stages the file it is showing", () => {
   const app = runtime({ realGit: true });
-  app.apply(gitState());
-  app.document.querySelector(".git-working .git-file-open").click();
+  const snapshot = gitState();
+  app.apply(snapshot);
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
   const working = gitRequests(app).at(-1);
-  const stagedTab = app.document.querySelectorAll("[data-diff-staged]").find((tab) => tab.dataset.diffStaged === "true");
-  stagedTab.click();
+  assert.equal(working.staged, false);
+  const scope = app.document.querySelector(".git-scope");
+  scope.click();
+  app.document.querySelectorAll("[data-scope]").find(item => item.dataset.scope === "staged").click();
+  assert.equal(app.document.querySelector(".git-scope span").textContent, "Staged");
   const staged = gitRequests(app).at(-1);
-  gitResult(app, staged, { diff: "@@ -1 +1 @@\n-old\n+staged version" });
-  gitResult(app, working, { diff: "wrong old result" });
-  assert.match(app.document.querySelector(".git-diff-content").innerHTML, /staged version/);
-  assert.doesNotMatch(app.document.querySelector(".git-diff-content").innerHTML, /wrong old result/);
-  app.document.querySelector(".git-diff-action").click();
+  assert.equal(staged.staged, true);
+  // The working read comes back late; it belongs to the side nobody is on.
+  gitResult(app, staged, { diff: "@@ -1 +1 @@\n+staged version" });
+  gitResult(app, working, { diff: "@@ -1 +1 @@\n+wrong old result" });
+  assert.match(app.document.querySelector(".git-review-scroll").innerHTML, /staged version/);
+  assert.doesNotMatch(app.document.querySelector(".git-review-scroll").innerHTML, /wrong old result/);
+  app.document.querySelector(".git-review-head .git-file-action").click();
   const request = gitRequests(app).at(-1);
   assert.equal(request.action, "unstage");
   assert.equal(request.path, "src/partial.js");
@@ -1438,34 +1445,42 @@ test("Git mismatched responses stay pending and delayed operations cannot be rep
   assert.equal(gitAction(app, "fetch").disabled, false);
 });
 
-test("Git review allows focus to leave and dismisses pending reads without leaking errors", () => {
+test("A diff that fails after its row is closed says so there and nowhere else", () => {
   const app = runtime({ realGit: true });
-  app.apply(gitState());
-  const trigger = app.document.querySelector(".git-working .git-file-open");
-  trigger.focus();
-  trigger.click();
+  const snapshot = gitState();
+  app.apply(snapshot);
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
   const request = gitRequests(app).at(-1);
-  const backdrop = app.document.querySelector(".git-dialog-backdrop");
-  const close = app.document.querySelector(".git-dialog-close");
-  close.focus();
-  let prevented = false;
-  app.dispatch(backdrop, "keydown", { key: "Tab", shiftKey: true, preventDefault() { prevented = true; }, stopPropagation() {} });
-  assert.equal(prevented, false);
-  assert.equal(app.document.activeElement, close);
-  app.dispatch(backdrop, "keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
-  assert.equal(app.document.querySelector(".git-dialog"), null);
-  assert.equal(app.document.activeElement, trigger);
-  gitResult(app, request, { ok: false, error: "Old dialog error" });
-  assert.doesNotMatch(app.document.querySelector(".git-feedback").textContent, /Old dialog error/);
+  assert.equal(request.action, "diff");
+  const toggle = app.document.querySelector(".git-review-toggle");
+  toggle.focus();
+  toggle.click();
+  assert.equal(app.document.querySelectorAll(".git-review-file.is-open").length, 0);
+  gitResult(app, request, { ok: false, error: "Old read error" });
+  assert.doesNotMatch(app.document.querySelector(".git-feedback").textContent, /Old read error/);
+  // Reopening the row shows what went wrong where it was asked for.
+  app.document.querySelector(".git-review-toggle").click();
+  assert.match(app.document.querySelector(".git-review-scroll").innerHTML, /Old read error/);
 });
 
 test("Git external branch changes invalidate open diffs and refresh branch selection", () => {
   const app = runtime({ realGit: true });
-  app.apply(gitState());
-  app.document.querySelector(".git-working .git-file-open").click();
-  app.apply(gitState({ branch: "topic" }));
-  assert.equal(app.document.querySelector(".git-dialog"), null);
-  assert.match(app.document.querySelector(".git-feedback").textContent, /branch changed/);
+  const snapshot = gitState();
+  app.apply(snapshot);
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
+  const first = gitRequests(app).at(-1);
+  gitResult(app, first, { diff: "@@ -1 +1 @@\n+before the switch" });
+  assert.match(app.document.querySelector(".git-review-scroll").innerHTML, /before the switch/);
+  // The tree the diff describes is gone, so it is read again rather than kept.
+  const branched = gitState({ branch: "topic" });
+  branched.sidebar.tab = "review";
+  app.apply(branched);
+  assert.doesNotMatch(app.document.querySelector(".git-review-scroll").innerHTML, /before the switch/);
+  const again = gitRequests(app).at(-1);
+  assert.equal(again.action, "diff");
+  assert.equal(again.path, first.path);
   gitAction(app, "branches").click();
   gitResult(app, gitRequests(app).at(-1), { branches: [{ name: "main", current: false }, { name: "topic", current: true }] });
   app.apply(gitState({ branch: "main" }));
@@ -1634,55 +1649,55 @@ test("workspace status actions focus waiting terminals and route layout controls
   }
 });
 
-test("sidebar file picker navigates changes and line wrapping survives navigation", () => {
+test("the review column opens every diff at once and wraps long lines on request", () => {
   const app = runtime({ realGit: true });
-  app.apply(gitState());
-  app.document.querySelector(".git-file-open").click();
-  const content = app.document.querySelector(".git-diff-content");
-  assert.equal(content.classList.contains("wrap-lines"), true);
-  const wrap = app.document.querySelector(".git-wrap");
-  app.dispatch(wrap, "click", { currentTarget: wrap });
-  assert.equal(content.classList.contains("wrap-lines"), false);
-  const picker = app.document.querySelector(".git-file-picker");
-  picker.click();
-  const search = app.document.querySelector(".git-picker-search");
-  gitInput(app, search, "working");
-  app.document.querySelector(".git-picker-option").click();
-  assert.equal(gitRequests(app).at(-1).path, "src/working.js");
-  assert.equal(app.document.querySelector(".git-diff-content").classList.contains("wrap-lines"), false);
+  const snapshot = gitState();
+  app.apply(snapshot);
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
+  const column = app.document.querySelector(".git-review-scroll");
+  assert.equal(column.classList.contains("wrap-lines"), true);
+  const wrap = app.document.querySelector(".git-review-wrap");
+  wrap.click();
+  assert.equal(column.classList.contains("wrap-lines"), false);
+  assert.equal(wrap.getAttribute("aria-pressed"), "false");
+  // One key opens every file in the column, and the next closes them again.
+  const fold = app.document.querySelector(".git-review-fold");
+  fold.click();
+  assert.equal(app.document.querySelectorAll(".git-review-file.is-open").length, 0);
+  fold.click();
+  assert.equal(app.document.querySelectorAll(".git-review-file.is-open").length, 2);
+  assert.deepEqual(gitRequests(app).filter(request => request.action === "diff").map(request => request.path),
+    ["src/partial.js", "src/working.js"]);
+  assert.equal(app.document.querySelector(".git-review-scroll").classList.contains("wrap-lines"), false);
   assert.equal(byID(app, "stage").inert, false);
 });
 
-test("themed file picker supports keyboard search, Escape, outside dismissal and reduced motion", () => {
+test("the review scope menu answers the keyboard, closes on an outside press and respects reduced motion", () => {
   const app = runtime({ realGit: true });
-  app.apply(gitState());
-  app.document.querySelector(".git-file-open").click();
-  const picker = app.document.querySelector(".git-file-picker");
-  picker.click();
-  const popup = app.document.querySelector(".git-picker-menu");
-  const search = app.document.querySelector(".git-picker-search");
-  assert.equal(app.document.activeElement, search);
-  assert.equal(picker.getAttribute("aria-expanded"), "true");
-  assert.ok(app.animations.some(animation => animation.target === popup));
-  gitInput(app, search, "NO-MATCH");
-  assert.equal(app.document.querySelectorAll(".git-picker-option").length, 0);
-  assert.equal(app.document.querySelector(".git-picker-empty").hidden, false);
-  app.dispatch(popup, "keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
-  assert.equal(app.document.activeElement, picker);
-  assert.equal(popup.inert, true);
-  assert.ok(app.document.querySelector(".git-review-dock"));
-  picker.click(); // Reopening cancels the pending close animation.
-  app.advance(200);
-  assert.equal(popup.hidden, false);
+  const snapshot = gitState();
+  app.apply(snapshot);
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
+  const scope = app.document.querySelector(".git-scope");
+  const menu = app.document.querySelector(".git-scope-menu");
+  scope.click();
+  assert.equal(menu.hidden, false);
+  assert.equal(scope.getAttribute("aria-expanded"), "true");
+  assert.ok(app.animations.some(animation => animation.target === menu));
+  app.dispatch(app.document.querySelector(".git-review"), "keydown", { key: "Escape", target: menu, preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.document.activeElement, scope);
+  assert.equal(menu.hidden, true);
+  scope.click();
   app.dispatchWindow("pointerdown", { target: byID(app, "stage") });
+  assert.equal(menu.hidden, true);
   app.setReducedMotion(true);
-  assert.equal(popup.hidden, true);
   const count = app.animations.length;
-  picker.click();
+  scope.click();
   assert.equal(app.animations.length, count);
-  gitInput(app, search, "WORKING");
-  app.dispatch(popup, "keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
-  assert.equal(gitRequests(app).at(-1).path, "src/working.js");
+  app.document.querySelectorAll("[data-scope]").find(item => item.dataset.scope === "unstaged").click();
+  assert.equal(app.document.querySelector(".git-scope span").textContent, "Unstaged");
+  assert.equal(menu.hidden, true);
   assert.equal(byID(app, "stage").inert, false);
 });
 

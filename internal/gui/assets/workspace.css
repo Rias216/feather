@@ -1,6 +1,10 @@
 /* Quiet workspace chrome; terminal applications retain their own colors. */
 :root {
   --radius: 8px;
+  /* Go rounds the header up to whole terminal rows, so anything over one cell
+   * costs the tile a second row of chrome for nothing. One row is the whole
+   * point: a line of name, and the terminal starts. */
+  --title-h: 21px;
   --side-gut: 16px;
   --sheen: none;
   --sheen-soft: none;
@@ -40,20 +44,29 @@ body { background: var(--bg); }
 .rail-new em, #rail-floor { display: none; }
 
 .card, .card.focused { background: var(--terminal-bg, var(--bg)); box-shadow: none; border: 0; border-radius: 0; }
-.card .title, .card.focused .title { background: var(--surface); box-shadow: none; border-bottom-color: var(--line-soft); padding: 0 10px; gap: 10px; }
-.card.focused .title { background: color-mix(in srgb, var(--surface-hi) 50%, var(--surface)); }
-.card .title::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; background: color-mix(in srgb, var(--card-accent) 65%, var(--text)); opacity: 0; transform: scaleX(.85); transform-origin: left; transition: opacity 160ms, transform 220ms var(--motion-ease); }
-.card.focused .title::after { opacity: .75; transform: scaleX(1); }
-.title .grip { gap: 9px; height: 100%; overflow: hidden; }
-.terminal-identity { display: grid; place-items: center; flex: 0 0 25px; width: 25px; height: 25px; border: 1px solid var(--line-soft); border-radius: 7px; color: var(--muted); background: var(--bg); transition: color 160ms, border-color 160ms, background 160ms; }
-.terminal-identity .ui-icon { width: 14px; height: 14px; }
-.card.focused .terminal-identity { color: var(--card-accent); border-color: color-mix(in srgb, var(--card-accent) 25%, var(--line)); background: color-mix(in srgb, var(--card-accent) 7%, var(--surface)); }
-.terminal-caption { display: flex; min-width: 0; align-items: baseline; gap: 8px; }
-.title .num, .card.focused .title .num { height: 18px; min-width: 18px; padding: 0 4px; margin-left: 2px; background: transparent; border: 1px solid var(--line-soft); border-radius: 4px; box-shadow: none; color: var(--muted); font-size: 9px; }
-.title .name { font-size: 12px; font-weight: 550; flex-shrink: 0; max-width: 150px; }
-.title .sub { font-family: var(--ui); font-size: 10px; }
-.title .badges { padding-left: 4px; }
-.title .tools { opacity: .6; margin-left: 0; }
+
+/* The header is a caption, not a chrome bar. It stands on the terminal's own
+ * ground with no fill, no rule and no box around anything in it, and focus is
+ * carried by the weight of the name and the tile's number taking its colour —
+ * which is one less painted thing than a bar that lights up. */
+.card .title, .card.focused .title { background: transparent; box-shadow: none; border-bottom: 0; padding: 0 5px 0 9px; gap: 8px; }
+.card .title::after { content: none; }
+.title .grip { gap: 8px; height: 100%; overflow: hidden; }
+.terminal-identity { display: none; }
+.terminal-caption { display: flex; min-width: 0; align-items: baseline; gap: 7px; }
+.title .num, .card.focused .title .num { height: auto; min-width: 9px; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--muted); font: 10px var(--font); font-variant-numeric: tabular-nums; }
+.card.focused .title .num { color: var(--card-accent); }
+.title .name { font-size: 12px; font-weight: 500; color: var(--ink); flex-shrink: 0; max-width: 170px; }
+.card.focused .title .name { color: var(--text); font-weight: 550; }
+.title .sub { font-family: var(--ui); font-size: 10px; color: var(--muted); }
+.title .badges { padding-left: 2px; gap: 5px; }
+/* Nothing in the header is worth a permanent button. The three that matter —
+ * halve this tile beside, halve it below, everything else — arrive when the
+ * pointer does, and stay out while it is somewhere else. */
+.title .tools { opacity: 0; gap: 0; margin-left: 0; transition: opacity 140ms; }
+.card:hover .title .tools, .card.focused .title .tools, .card .title:focus-within .tools { opacity: 1; }
+.title .tool { width: 21px; height: 100%; max-height: 24px; border-radius: 4px; }
+.title .tool .ui-icon { width: 13px; height: 13px; }
 .title .badge.live { font-size: 7px; color: var(--muted); }
 .title .badge.activity { color: var(--ok); }
 .card .term { box-shadow: none; border: 0; }
@@ -80,18 +93,20 @@ body { background: var(--bg); }
 #side-head, #side-foot { display: none; }
 .side-title b { font-size: 13px; font-weight: 600; }
 .side-title .side-path { display: none; }
-#side-tabrail { display: flex; align-items: center; flex: 0 0 auto; margin: 0; padding: 0 8px; background: transparent; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; }
-#side-tabs { flex: 1; min-width: 0; }
+/* The face selector is four quiet words with the one you are on sitting on a
+ * pad of its own — no rule, no rail, no capsule around the set of them. */
+#side-tabrail { display: flex; align-items: center; flex: 0 0 auto; margin: 0; padding: 5px 6px; background: transparent; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; }
+#side-tabs { flex: 1; min-width: 0; gap: 1px; }
 .side-close { width: 26px; height: 26px; margin-left: 4px; }
 #sidebar.browsing #side-tabrail { display: flex; }
 #sidebar.browsing .web-back { display: none; }
 #side-resize { touch-action: none; }
 #side-resize:focus-visible::after { opacity: 1; }
-.tab-marker { display: block; border: 0; border-radius: 0; background: none; box-shadow: none; transition: transform var(--motion-panel) var(--motion-ease), width var(--motion-panel) var(--motion-ease), height var(--motion-panel) var(--motion-ease), opacity 120ms; }
-.tab-marker::after { content: ""; position: absolute; bottom: -1px; left: 10px; right: 10px; height: 2px; background: var(--text); }
-.side-tab { height: 40px; flex: 1 1 auto; border-radius: 0; font-size: 12px; }
+.tab-marker { display: block; border: 0; border-radius: 6px; background: var(--surface-hi); box-shadow: none; transition: transform var(--motion-panel) var(--motion-ease), width var(--motion-panel) var(--motion-ease), height var(--motion-panel) var(--motion-ease), opacity 120ms; }
+.side-tab { height: 28px; flex: 1 1 auto; border-radius: 6px; font-size: 12px; }
 .side-tab.on::after { content: none; }
-.side-tab i { background: var(--surface-hi); font-family: var(--ui); font-size: 10px; }
+.side-tab i { min-width: 0; padding: 0; border-radius: 0; background: transparent; color: var(--muted); font-family: var(--font); font-size: 10px; }
+.side-tab.on i { background: transparent; color: var(--ink); }
 .side-body { padding: 12px var(--side-gut); }
 .side-label { margin-top: 12px; font-size: 11px; }
 .side-label::after { display: none; }
@@ -137,15 +152,18 @@ body { background: var(--bg); }
 .git-group-head { min-height: 30px; margin-bottom: 4px; font-size: 11px; }
 .git-group-head i { font: 10px var(--ui); }
 .git-group-head button { font-size: 11px; }
+/* One line per file, the same shape the review column uses: what changed, the
+ * name, and what it cost. A second line for the directory doubled the height of
+ * the list to repeat what the file above it already said. */
 .git-file-list { max-height: none; overflow: visible; margin: 0 -7px; }
-.git-file { padding: 3px 7px; min-height: 45px; border-radius: 6px; }
+.git-file { padding: 0 7px; min-height: 0; border-radius: 6px; }
 .git-file.is-selected { background: var(--surface-hi); }
-.git-file-open { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 3px 8px; }
-.git-status { grid-row: 1 / 3; font-size: 11px; }
-.git-file-name { font: 12px var(--ui); }
-.git-file-dir { display: block; grid-column: 2; font: 10px var(--ui); direction: ltr; }
-.git-file-age { display: none; }
-.git-file-stats { grid-column: 3; grid-row: 1 / 3; align-self: center; }
+.git-file-open { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 4px; }
+.git-status { flex: 0 0 13px; font-size: 11px; }
+.git-file-path { display: flex; flex: 1; min-width: 0; align-items: baseline; white-space: nowrap; font: 12px var(--ui); }
+.git-file-dir { flex: 0 100 auto; min-width: 0; overflow: hidden; color: var(--muted); direction: ltr; font: inherit; text-align: left; text-overflow: ellipsis; }
+.git-file-name { flex: 0 1 auto; min-width: 0; overflow: hidden; font: inherit; font-weight: 500; text-overflow: ellipsis; }
+.git-file-stats { flex: 0 0 auto; }
 .git-line-counts { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; font: 10px var(--font); font-variant-numeric: tabular-nums; }
 .git-line-counts b { color: var(--ok); font-weight: 400; }
 .git-line-counts i { color: var(--error); font-style: normal; }
@@ -179,10 +197,9 @@ body { background: var(--bg); }
 .git-repo-meta { display: block; margin: 4px 0 12px; font: 10px/1.5 var(--ui); }
 .git-remote { margin-bottom: 12px; }
 .git-remote summary { font-size: 11px; }
-.git-search-field { min-height: 32px; margin-bottom: 10px; border-radius: 5px; }
+.git-search-field { min-height: 32px; margin-bottom: 8px; border-radius: 5px; }
 .git-search-field input { height: 30px; }
-.git-sort-label { padding-bottom: 6px; font-size: 11px; }
-.git-sort { min-width: 0; max-width: 65%; height: 28px; padding: 0 5px; color: var(--muted); background: var(--surface); border: 1px solid transparent; border-radius: 4px; font: 11px var(--ui); cursor: pointer; }
+.git-sort { flex: 0 1 auto; min-width: 0; max-width: 40%; height: 26px; padding: 0 3px; color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 4px; font: 11px var(--ui); cursor: pointer; }
 .git-sort:hover { border-color: var(--line); color: var(--text); }
 .git-repo > .git-files-scroll { flex: 1 1 0; min-height: 60px; overflow: auto; overscroll-behavior: contain; margin: 0 -7px; padding: 0 7px 8px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .git-file-list { margin: 0; }
@@ -191,10 +208,9 @@ body { background: var(--bg); }
 .git-group-head .git-group-toggle { margin-left: 0; padding-left: 0; color: var(--ink); font: 500 11px var(--ui); }
 .git-group-toggle svg { width: 13px; height: 13px; transition: transform 140ms; }
 .git-group-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
-.git-file { min-height: 40px; padding: 3px 5px; }
-.git-file-action { opacity: .45; width: 26px; height: 26px; }
+.git-file-action { opacity: 0; width: 26px; height: 26px; }
+.git-file:hover .git-file-action, .git-file:focus-within .git-file-action { opacity: 1; }
 .git-file-open:focus-visible { outline-offset: 1px; }
-.git-file-dir { font-size: 10px; }
 .git-clean { display: flex; min-height: 140px; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--ink); font: 500 13px var(--ui); text-align: center; }
 .git-clean::before { content: "✓"; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--surface-hi); color: var(--ok); font-size: 15px; }
 .git-clean::after { content: "New changes will appear here."; color: var(--muted); font: 11px var(--ui); }
@@ -207,8 +223,14 @@ body { background: var(--bg); }
 .git-commit-submit:hover:not(:disabled) { color: var(--bg); background: var(--ink); border-color: transparent; }
 .git-commit-submit:disabled { color: var(--muted); background: var(--surface-hi); opacity: 1; }
 .git-feedback { flex: 0 0 auto; max-height: 68px; overflow: auto; }
+/* Below this the scope is the thing worth keeping: it says what the column is
+ * showing, and the totals under it are a sum of what is already on screen. */
+@container sidebar (max-width: 270px) {
+  .git-review-total { display: none; }
+  .git-review-bar { gap: 4px; padding-left: 8px; }
+}
 @container sidebar (max-width: 360px) {
-  #side-tabrail { padding: 0 4px; }
+  #side-tabrail { padding: 5px 4px; }
   .side-tab { font-size: 11px; gap: 3px; }
   .git-panel { padding: 12px 10px 10px; }
   .git-heading { gap: 5px; }
@@ -224,74 +246,65 @@ body { background: var(--bg); }
   .git-commit-input { min-height: 48px; max-height: 72px; }
 }
 
-/* Selecting a file gives its diff the panel's full height. The picker keeps
-   every changed file within reach without a second scrolling pane. */
+/* Review is one column: a bar saying which changes are on show, then every
+ * file that has any, each opening its own diff where it stands. Nothing is
+ * boxed and nothing is nested — a file row and the code under it sit on the
+ * same ground, so the eye runs straight down the column. */
 #sidebar.reviewing #side-views { flex-direction: column; overflow: hidden; }
 #sidebar.reviewing #side-view { display: none; }
-.git-review-dock { position: relative; inset: auto; display: flex; flex: 1 1 0; min-height: 0; min-width: 0; width: 100%; padding: 0; border: 0; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; z-index: 1; }
-.git-review-dock .git-dialog { width: 100%; height: 100%; max-height: none; min-width: 0; border: 0; border-radius: 0; background: var(--bg); box-shadow: none; animation: none; }
-.git-review-dock .git-dialog-head { min-height: 38px; padding: 4px 12px; background: var(--surface); border: 0; }
-.git-review-dock .git-dialog-head h2 { font: 500 12px var(--ui); }
-.git-review-dock .git-dialog-close { order: -1; width: auto; padding: 0 8px 0 0; margin: 0 8px 0 0; font: 11px var(--ui); }
-.git-file-navigator { display: flex; gap: 4px; padding: 0 12px 10px; background: var(--surface); position: relative; z-index: 5; }
-.git-file-chooser { flex: 1; min-width: 0; }
-.git-file-chooser .git-file-picker { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 10px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font: 11px var(--ui); text-align: left; }
-.git-file-picker > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.git-file-picker > svg { flex: 0 0 14px; width: 14px; height: 14px; color: var(--muted); transition: transform 180ms var(--motion-ease); }
-.git-file-picker[aria-expanded="true"] { border-color: var(--line-bright); background: var(--surface-hi); }
-.git-file-picker[aria-expanded="true"] > svg { transform: rotate(180deg); }
-.git-review-dock .git-dialog-body { position: relative; }
-.git-review-dock .choosing-file .git-dialog-foot { display: none; }
-.git-file-navigator { position: static; }
-.git-picker-menu { position: absolute; inset: 0; display: flex; flex-direction: column; max-height: none; padding: 0 12px; color: var(--text); background: var(--surface); border: 0; border-radius: 0; box-shadow: none; transform-origin: top; z-index: 10; }
-.git-picker-menu .git-search-field { margin-top: 2px; }
-.git-picker-search { flex: 0 0 auto; width: 100%; height: 34px; padding: 0 10px; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 4px 4px 0 0; outline: none; background: transparent; color: var(--text); font: 12px var(--ui); }
-.git-picker-search::placeholder { color: var(--muted); }
-.git-picker-search:focus { border-bottom-color: var(--accent); }
-.git-picker-list { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; scrollbar-width: thin; scrollbar-color: var(--line-bright) transparent; }
-.git-picker-list .git-picker-option { display: flex; gap: 8px; align-items: center; width: 100%; min-height: 46px; padding: 8px 7px; border: 0; border-radius: 5px; color: var(--text); text-align: left; background: transparent; }
-.git-picker-option > .git-status { flex: 0 0 12px; }
-.git-picker-list .git-picker-option.active, .git-picker-list .git-picker-option:hover { background: var(--surface-hi); }
-.git-picker-file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--ui); }
-.git-picker-file small { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font: 10px var(--ui); }
-.git-picker-check { flex: 0 0 12px; width: 12px; color: var(--accent); }
-.git-picker-check svg { width: 15px; height: 15px; }
-.git-picker-footer { display: flex; flex: 0 0 auto; justify-content: space-between; gap: 8px; padding: 9px 8px 5px; border-top: 1px solid var(--line-soft); color: var(--muted); font: 9px var(--ui); }
-.git-picker-empty { padding: 16px 10px; color: var(--muted); font: 12px var(--ui); }
-.git-review-home { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; padding: 14px 12px 8px; }
-.git-review-empty { color: var(--muted); font: 12px/1.6 var(--ui); padding: 12px 7px; }
-.git-review-list .git-picker-check { display: none; }
-.git-file-navigator button, .git-wrap { flex: 0 0 auto; min-width: 28px; padding: 0 7px; color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 4px; cursor: pointer; font: 11px var(--ui); }
-.git-file-navigator button:hover, .git-wrap:hover { background: var(--surface-hi); color: var(--text); }
-.git-review-tools { display: flex; align-items: center; padding-right: 12px; border-bottom: 1px solid var(--line-soft); }
-.git-review-tools .git-diff-tabs { flex: 1; border: 0; }
-.git-wrap { height: 26px; }
-.git-wrap[aria-pressed="true"] { color: var(--text); background: var(--surface-hi); }
-.git-review-dock .git-diff-content { min-height: 0; font-size: 12px; padding-top: 0; }
-.git-review-dock .git-diff-line { grid-template-columns: 30px 30px minmax(0, 1fr); }
-.git-review-dock .git-line-number { padding-right: 5px; font-size: 9px; }
-.git-review-dock .git-line-text { padding-left: 5px; }
-.git-review-dock .git-diff-note { font-size: 10px; padding: 7px 12px; }
-.git-review-dock .git-diff-help { font-size: 10px; }
-.git-review-dock .git-dialog-foot { gap: 5px; }
-.git-diff-content { font-size: 12px; line-height: 1.8; background: var(--bg); color: var(--text); }
-.git-diff-line { min-height: 1.8em; }
-.git-diff-line.is-meta { font-size: 10px; }
-.git-review-dock .git-diff-line.is-meta { display: none; }
-.git-diff-content.wrap-lines .git-diff-line { width: 100%; padding-right: 8px; }
-.git-diff-content.wrap-lines .git-line-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.git-diff-line.is-add { background: color-mix(in srgb, var(--ok) 11%, transparent); }
-.git-diff-line.is-remove { background: color-mix(in srgb, var(--error) 11%, transparent); }
-.git-diff-tabs { padding: 0 8px; }
-.git-diff-tabs button { font: 12px var(--ui); }
-.git-diff-tabs button[aria-selected="true"]::after { background: var(--text); }
-.git-diff-note { display: flex; justify-content: space-between; gap: 12px; padding: 10px 16px; font-size: 11px; border-bottom: 1px solid var(--line-soft); }
-.git-diff-stats { display: flex; flex-shrink: 0; gap: 10px; font: 11px var(--font); }
-.git-diff-stats b { color: var(--ok); font-weight: 400; }
-.git-diff-stats i { color: var(--error); font-style: normal; }
-.git-review-dock .git-dialog-foot { min-height: 48px; padding: 8px 12px; background: var(--surface); }
-.git-review-dock .git-dialog-foot button { box-shadow: none; }
-.git-review-dock .git-diff-action { background: var(--text); color: var(--bg); }
+.git-review { display: flex; flex: 1 1 0; min-height: 0; min-width: 0; flex-direction: column; background: var(--bg); }
+.git-review-bar { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-height: 36px; padding: 0 6px 0 10px; }
+.git-scope-wrap { position: relative; flex: 0 1 auto; min-width: 0; }
+.git-scope { display: flex; align-items: center; gap: 3px; max-width: 100%; height: 26px; padding: 0 4px 0 0; border: 0; border-radius: 4px; color: var(--text); background: transparent; font: 500 12px var(--ui); cursor: pointer; }
+.git-scope > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-scope svg { width: 13px; height: 13px; flex: 0 0 13px; color: var(--muted); transition: transform 160ms var(--motion-ease); }
+.git-scope:hover { color: var(--text); background: var(--surface-hi); padding-left: 6px; padding-right: 6px; }
+.git-scope[aria-expanded="true"] svg { transform: rotate(180deg); }
+.git-scope-menu { position: absolute; z-index: 20; top: 30px; left: 0; display: flex; min-width: 168px; flex-direction: column; gap: 1px; padding: 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); box-shadow: 0 12px 28px rgba(0, 0, 0, .4); }
+.git-scope-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 28px; padding: 0 8px; border: 0; border-radius: 4px; color: var(--text); background: transparent; font: 12px var(--ui); text-align: left; cursor: pointer; }
+.git-scope-item:hover { background: var(--surface-hi); }
+.git-scope-item svg { width: 13px; height: 13px; flex: 0 0 13px; color: var(--muted); }
+.git-review-total { flex: 0 0 auto; }
+.git-review-tools { display: flex; flex: 0 0 auto; gap: 1px; margin-left: auto; }
+.git-review-icon { display: grid; width: 26px; height: 26px; place-items: center; padding: 0; border: 0; border-radius: 4px; color: var(--muted); background: transparent; cursor: pointer; }
+.git-review-icon:hover:not(:disabled) { color: var(--text); background: var(--surface-hi); }
+.git-review-icon:disabled { opacity: .35; cursor: default; }
+.git-review-icon svg { width: 14px; height: 14px; }
+.git-review-icon[aria-pressed="true"] { color: var(--text); }
+
+.git-review-scroll { flex: 1 1 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-bottom: 24px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.git-review-head { display: flex; align-items: center; gap: 2px; padding-right: 6px; }
+.git-review-head:hover { background: var(--surface); }
+.git-review-file.is-open > .git-review-head { background: var(--surface); }
+.git-review-toggle { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; min-height: 30px; padding: 0 4px 0 10px; border: 0; background: transparent; color: var(--text); font: 12px var(--ui); text-align: left; cursor: pointer; }
+.git-review-toggle .git-status { flex: 0 0 13px; }
+/* The directory gives way first — it shrinks a hundred times as readily as the
+ * name — but in a panel narrow enough the name has to give way too, or it runs
+ * straight under the line counts. */
+.git-review-path { display: flex; flex: 1; min-width: 0; align-items: baseline; white-space: nowrap; }
+.git-review-path small { flex: 0 100 auto; min-width: 0; overflow: hidden; color: var(--muted); font-size: inherit; text-overflow: ellipsis; }
+.git-review-path b { flex: 0 1 auto; min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; }
+.git-review-toggle .git-line-counts { flex: 0 0 auto; }
+.git-review-head .git-file-action { opacity: 0; }
+.git-review-head:hover .git-file-action, .git-review-head:focus-within .git-file-action { opacity: 1; }
+
+.git-review-body { padding: 2px 0 8px; color: var(--ink-quiet); background: var(--bg); font: 11.5px/1.75 var(--font); tab-size: 4; white-space: pre; user-select: text; -webkit-user-select: text; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.git-review-body .git-diff-line { display: grid; grid-template-columns: 40px minmax(0, 1fr); width: max-content; min-width: 100%; min-height: 1.75em; padding: 0; border-left: 2px solid transparent; }
+.git-review-body .git-line-number { padding-right: 9px; color: var(--muted); opacity: .55; font-size: 10px; text-align: right; user-select: none; -webkit-user-select: none; }
+.git-review-body .git-line-text { padding: 0 12px 0 8px; white-space: pre; }
+/* Colour marks a changed line and a bar down its edge says which way, so the
+ * "+" and "-" that unified diffs put in front of every line are left out. */
+.git-review-body .git-diff-line.is-add { border-left-color: color-mix(in srgb, var(--ok) 72%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+.git-review-body .git-diff-line.is-remove { border-left-color: color-mix(in srgb, var(--error) 72%, transparent); background: color-mix(in srgb, var(--error) 10%, transparent); }
+.git-review-body .git-diff-line.is-add .git-line-number { color: var(--ok); opacity: .8; }
+.git-review-body .git-diff-line.is-remove .git-line-number { color: var(--error); opacity: .8; }
+.git-diff-gap { padding: 3px 12px; margin: 0; color: var(--muted); background: var(--surface); font: 10px var(--ui); white-space: nowrap; }
+.git-review-scroll.wrap-lines .git-diff-line { width: 100%; }
+.git-review-scroll.wrap-lines .git-line-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.git-review-note { margin: 0; padding: 8px 12px 8px 42px; color: var(--muted); font: 11px var(--ui); white-space: normal; }
+.git-review-note.is-error { color: var(--error); }
+.git-review-file.is-open { border-bottom: 1px solid var(--line-soft); margin-bottom: 3px; }
+.git-review-empty { padding: 18px 12px; margin: 0; color: var(--muted); font: 12px/1.6 var(--ui); }
 
 /* Geometry animates between settled layouts. Direct manipulation follows the
    pointer without delay; terminal canvases are never scaled or interpolated. */

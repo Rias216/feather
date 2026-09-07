@@ -60,6 +60,12 @@ func (s *Session) spawn(o SpawnOptions) (*Pane, error) {
 	if e != nil {
 		return nil, e
 	}
+	// A restart arrives with the pane's existing name and keeps it; anything
+	// opening for the first time is given one here, so every route into a tile
+	// — agent, preset, bare argv, drop — goes through the same naming.
+	if spec.Name == "" {
+		spec.Name = s.PaneName()
+	}
 	s.generation++
 	o.Generation = s.generation
 	o.Theme = &s.Cfg.Theme

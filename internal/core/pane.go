@@ -57,10 +57,14 @@ func (k Kind) String() string {
 type Spec struct {
 	Kind  Kind
 	Label string
-	Icon  string
-	Argv  []string
-	Dir   string
-	Env   map[string]string
+	// Name is the tile's own name — a short word picked for it when it opens,
+	// so a wall of identical labels still has something to call each pane by.
+	// It lives on the spec rather than the pane so that a restart keeps it.
+	Name string
+	Icon string
+	Argv []string
+	Dir  string
+	Env  map[string]string
 	// Browser request
 	URL string
 }
@@ -571,6 +575,16 @@ func (p *Pane) DisplayName() string {
 		title = path.Base(strings.TrimRight(filepath.ToSlash(title), "/"))
 	}
 	return p.Spec.Label + " · " + title
+}
+
+// Heading is what to call the tile: its own name first, because that is what
+// tells two tiles of the same agent apart, then what it is running. Panes that
+// predate naming — or arrive without one — fall back to the label alone.
+func (p *Pane) Heading() string {
+	if p.Spec.Name == "" {
+		return p.DisplayName()
+	}
+	return p.Spec.Name + " · " + p.DisplayName()
 }
 
 // WantsMouse reports whether the child has asked to receive mouse events. When

@@ -141,7 +141,10 @@ type paneOut struct {
 	IW int `json:"iw"`
 	IH int `json:"ih"`
 
-	Label     string `json:"label"`
+	Label string `json:"label"`
+	// Name is the tile's own name, the one thing that tells three tiles of the
+	// same agent apart at a glance.
+	Name      string `json:"name"`
 	Icon      string `json:"icon"`
 	Title     string `json:"title"`
 	Accent    string `json:"accent"`
@@ -246,6 +249,7 @@ type attentionOut struct {
 	Pane   int    `json:"pane"`
 	Number int    `json:"n"`
 	Label  string `json:"label"`
+	Name   string `json:"name"`
 	State  string `json:"state"`
 	Since  string `json:"since"`
 	Text   string `json:"text"`
@@ -309,6 +313,7 @@ type sideItemOut struct {
 	Kind   string `json:"kind"`
 	Icon   string `json:"icon"`
 	Label  string `json:"label"`
+	Name   string `json:"name"`
 	Title  string `json:"title"`
 	Accent string `json:"accent"`
 	Work   string `json:"work"`
@@ -366,6 +371,7 @@ type chipOut struct {
 	Number   int    `json:"n"`
 	ID       int    `json:"id"`
 	Label    string `json:"label"`
+	Name     string `json:"name"`
 	Icon     string `json:"icon"`
 	Accent   string `json:"accent"`
 	Focused  bool   `json:"focused"`
@@ -507,6 +513,7 @@ func (b *bridge) state() stateOut {
 			IW:        inner.Dx(),
 			IH:        inner.Dy(),
 			Label:     p.Spec.Label,
+			Name:      p.Spec.Name,
 			Icon:      p.Spec.Icon,
 			Title:     p.DisplayName(),
 			Accent:    hex(p.Accent),
@@ -530,6 +537,7 @@ func (b *bridge) state() stateOut {
 			Number:   i + 1,
 			ID:       int(id),
 			Label:    p.Spec.Label,
+			Name:     p.Spec.Name,
 			Icon:     p.Spec.Icon,
 			Accent:   hex(p.Accent),
 			Focused:  id == s.Focus,
@@ -605,7 +613,7 @@ func (b *bridge) state() stateOut {
 					ID: int(p.ID), Number: other.Number(p.ID),
 					X: tile.Rect.Min.X, Y: tile.Rect.Min.Y, W: tile.Rect.Dx(), H: tile.Rect.Dy(),
 					IX: inner.Min.X, IY: inner.Min.Y, IW: inner.Dx(), IH: inner.Dy(),
-					Label: p.Spec.Label, Icon: p.Spec.Icon, Title: p.DisplayName(), Accent: hex(p.Accent),
+					Label: p.Spec.Label, Name: p.Spec.Name, Icon: p.Spec.Icon, Title: p.DisplayName(), Accent: hex(p.Accent),
 					Focused: p.ID == other.Focus, Marked: p.Marked, Activity: p.Activity,
 					Bell: p.Bell, Exited: !p.Running(), ExitCode: code, Scroll: p.Scroll(), WantMouse: p.WantsMouse(),
 				})
@@ -812,6 +820,7 @@ func (b *bridge) sidebar() sidebarOut {
 			Kind:     p.Spec.Kind.String(),
 			Icon:     p.Spec.Icon,
 			Label:    p.Spec.Label,
+			Name:     p.Spec.Name,
 			Title:    p.DisplayName(),
 			Accent:   hex(p.Accent),
 			Work:     work,
@@ -860,7 +869,7 @@ func (b *bridge) sidebar() sidebarOut {
 	if id, ok := s.Attention(); ok {
 		if p := s.Pane(id); p != nil {
 			out.Attention = &attentionOut{
-				Pane: int(id), Number: s.Number(id), Label: p.Spec.Label,
+				Pane: int(id), Number: s.Number(id), Label: p.Spec.Label, Name: p.Spec.Name,
 				State: s.Work(id), Since: since(s.WorkSince(id)),
 				Text: clip(s.Line(id), 120), Count: out.Space.Waiting,
 			}

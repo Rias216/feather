@@ -1829,22 +1829,28 @@ function drawTitle(pane, p) {
     );
   }
 
-  // The name is the agent; what it actually runs is quieter beside it. A row
-  // of identical "python.exe"s tells nobody which pane is which.
+  // A tile is called by its own name; the agent is what it is, quieter beside
+  // it. A row of identical "python.exe"s tells nobody which pane is which —
+  // and neither does a row of identical "claude"s.
   const runningTitle = subtitle(p.label, p.title);
   const shellAgent = p.label === "shell" && /^(OpenCode|Codex|Claude)(?:\b|$)/i.test(runningTitle);
-  const name = shellAgent ? runningTitle : p.label || p.title;
-  const sub = shellAgent ? "shell" : runningTitle;
+  const agent = shellAgent ? runningTitle : p.label || p.title;
+  const name = p.name || agent;
+  const sub = p.name ? agent : shellAgent ? "shell" : runningTitle;
+  const hint = [p.name ? runningTitle : "", p.dir || ""].filter(Boolean).join(" · ");
 
   const html =
     `<span class="grip" data-grip="${p.id}" title="drag onto another tile's edge to move it there">` +
-    `<span class="terminal-identity" aria-hidden="true">${chromeIcon("prompt")}</span>` +
-    `<span class="terminal-caption"><span class="name">${esc(name)}</span>` +
-    (sub ? `<span class="sub" title="${esc(p.dir || "")}">${esc(sub)}</span>` : "") + `</span>` +
     `<b class="num" title="Terminal ${p.n}">${p.n}</b>` +
+    `<span class="terminal-caption"><span class="name">${esc(name)}</span>` +
+    (sub ? `<span class="sub" title="${esc(hint)}">${esc(sub)}</span>` : "") + `</span>` +
     `</span>` +
     `<span class="badges">${badges.join("")}</span>` +
     `<span class="tools">` +
+    `<button class="tool" data-tile="${p.id}" data-do="splitBeside" title="Split beside — a new tile takes half this one" ` +
+    `aria-label="Split ${esc(name)} beside">${chromeIcon("columns")}</button>` +
+    `<button class="tool" data-tile="${p.id}" data-do="splitBelow" title="Split below — a new tile takes half this one" ` +
+    `aria-label="Split ${esc(name)} below">${chromeIcon("rows")}</button>` +
     `<button class="tool tile-menu-trigger" data-menu="${p.id}" title="Tile actions" ` +
     `aria-label="Actions for ${esc(name)}" aria-haspopup="menu" aria-expanded="false">${chromeIcon("more")}</button>` +
     `</span>`;
@@ -2182,7 +2188,7 @@ cards.addEventListener("pointerdown", (e) => {
   const id = Number(grip.dataset.grip);
   send({ t: "focus", id });
   const pane = (state?.panes || []).find((p) => p.id === id);
-  beginDrag("tile", e, id, pane ? `${pane.n} ${pane.title}` : "tile");
+  beginDrag("tile", e, id, pane ? `${pane.n} ${pane.name || pane.title}` : "tile");
 });
 
 cards.addEventListener("mousedown", (e) => {
@@ -2640,7 +2646,7 @@ function headlineHTML(side) {
     `<i class="dot"></i>` +
     `<span class="head-text">` +
     // One flex item, or the column would break the sentence after the name.
-    `<span><b>${want.n} ${esc(want.label)}</b> ` +
+    `<span><b>${want.n} ${esc(want.name || want.label)}</b> ` +
     `${gone ? "has exited" : "is waiting for you"}${others}</span>` +
     (want.text ? `<em>${esc(want.text)}</em>` : "") +
     `</span><u>${esc(want.since)}</u><span class="head-go">→</span></button>`
@@ -2688,7 +2694,9 @@ function tileRowHTML(item, i, opening = false) {
   const detail = item.kind === "browser" ? item.url || "new tab" : item.line || "";
   const badge = item.exited ? `exit ${item.exitCode}` : item.work;
   const since = item.since && item.since !== "0s" ? item.since : "";
-  const sub = subtitle(item.label, item.title);
+  // Named tiles read "Wren · claude"; the process title, which is usually the
+  // directory again, stays in the line underneath.
+  const sub = item.name ? item.label : subtitle(item.label, item.title);
 
   let body =
     `<div class="tile-row${item.focused ? " on" : ""}${item.exited ? " done" : ""}" ` +
@@ -2696,7 +2704,7 @@ function tileRowHTML(item, i, opening = false) {
     `<div class="row-top">` +
     `<b class="row-num">${item.n}</b>` +
     `<i class="row-icon">${esc(item.icon || "▪")}</i>` +
-    `<span class="row-name">${esc(item.label || item.title)}</span>` +
+    `<span class="row-name">${esc(item.name || item.label || item.title)}</span>` +
     (sub ? `<em class="row-sub">${esc(sub)}</em>` : "") +
     (item.marked ? `<i class="row-mark" title="marked for a shared prompt">◉</i>` : "") +
     (item.bell ? `<i class="row-bell" title="rang the bell">▲</i>` : "") +
@@ -2908,10 +2916,10 @@ function drawStatus(s) {
       else if (chip.activity) classes.push("activity");
       const mark = chip.marked ? "◉" : "";
       left +=
-        `<button class="${classes.join(" ")}" style="--chip-accent:${chip.accent}" data-focus="${chip.id}" aria-label="Focus terminal ${chip.n}: ${esc(chip.label)}" aria-pressed="${!!chip.focused}">` +
+        `<button class="${classes.join(" ")}" style="--chip-accent:${chip.accent}" data-focus="${chip.id}" aria-label="Focus terminal ${chip.n}: ${esc(chip.name || chip.label)}" title="${esc(chip.label)}" aria-pressed="${!!chip.focused}">` +
         `<span class="num">${mark}${chip.n}</span>` +
         (chip.icon ? `<span>${esc(chip.icon)}</span>` : "") +
-        `<span>${esc(chip.label)}</span></button>`;
+        `<span>${esc(chip.name || chip.label)}</span></button>`;
     }
     const space = s.sidebar?.space;
     const attention = s.sidebar?.attention;
