@@ -656,8 +656,17 @@ func (p *Pane) SendKey(k uv.KeyEvent) {
 	}
 	p.SetScroll(0)
 	p.screenMu.Lock()
+	defer p.screenMu.Unlock()
+	if kp, ok := k.(uv.KeyPressEvent); ok {
+		// The emulator only emits bytes for Mod==0 (plus ctrl chords and
+		// shift+tab), so a shifted printable — "H", "?", "!" — would vanish.
+		// Typing is the printed text, verbatim and unbracketed.
+		if kp.Text != "" && kp.Mod&(uv.ModCtrl|uv.ModAlt|uv.ModMeta|uv.ModHyper|uv.ModSuper) == 0 {
+			p.emu.SendText(kp.Text)
+			return
+		}
+	}
 	p.emu.SendKey(k)
-	p.screenMu.Unlock()
 }
 
 func (p *Pane) SendMouse(m uv.MouseEvent) {
