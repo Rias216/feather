@@ -301,7 +301,7 @@ func (b *bridge) apply(msg inbound) {
 		} else {
 			b.session().Cfg.Sidebar.Width = msg.X
 		}
-		b.session().Relayout()
+		b.session().RelayoutSoft()
 	case "directory":
 		var err error
 		if msg.Do == "restart" {

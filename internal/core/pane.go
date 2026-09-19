@@ -87,6 +87,10 @@ type Pane struct {
 
 	tty pty.Pty
 	cmd *pty.Cmd
+	ptyMu       sync.Mutex
+	ttyTimer    *time.Timer
+	lastTTYCols int
+	lastTTYRows int
 	// tee mirrors the child's output to a second consumer; see SpawnOptions.
 	tee func(tiling.ID, uint64, []byte)
 	// input is the emulator's own input pipe, held so that closing the pane can
@@ -210,9 +214,11 @@ func Spawn(o SpawnOptions) (*Pane, error) {
 		tty:        tty,
 		cursorOn:   true,
 		mouseModes: map[ansi.DECMode]bool{},
-		cols:       cols,
-		rows:       rows,
-		started:    time.Now(),
+		cols:        cols,
+		rows:        rows,
+		lastTTYCols: cols,
+		lastTTYRows: rows,
+		started:     time.Now(),
 	}
 	p.emu.SetScrollbackSize(o.Scrollback)
 	if o.Theme != nil {
@@ -630,17 +636,69 @@ func (p *Pane) ScrollBy(delta int) { p.SetScroll(p.Scroll() + delta) }
 // Resize tells both the pty and the emulator about a new size. Sizes are in
 // cells; anything under one cell is nonsense no child can cope with.
 func (p *Pane) Resize(cols, rows int) {
+	p.resizeInternal(cols, rows, false)
+}
+
+// ResizeSoft updates the in-memory emulator and logical dimensions immediately
+// while debouncing the operating system pty resize. During continuous drag
+// or resize interactions, this keeps layout tracking real-time and fluid without
+// flooding ConPTY with full-screen redraws on every pixel.
+func (p *Pane) ResizeSoft(cols, rows int) {
+	p.resizeInternal(cols, rows, true)
+}
+
+func (p *Pane) resizeInternal(cols, rows int, soft bool) {
 	cols, rows = max(cols, 1), max(rows, 1)
 	p.stateMu.Lock()
 	unchanged := p.cols == cols && p.rows == rows
 	p.cols, p.rows = cols, rows
 	p.stateMu.Unlock()
-	if unchanged || p.emu == nil {
+
+	if soft && unchanged {
 		return
 	}
-	p.screenMu.Lock()
-	p.emu.Resize(cols, rows)
-	p.screenMu.Unlock()
+
+	if !unchanged && p.emu != nil {
+		p.screenMu.Lock()
+		p.emu.Resize(cols, rows)
+		p.screenMu.Unlock()
+	}
+
+	p.ptyMu.Lock()
+	defer p.ptyMu.Unlock()
+	if p.tty == nil {
+		return
+	}
+	if p.lastTTYCols == cols && p.lastTTYRows == rows {
+		if p.ttyTimer != nil {
+			p.ttyTimer.Stop()
+			p.ttyTimer = nil
+		}
+		return
+	}
+
+	if soft {
+		if p.ttyTimer != nil {
+			p.ttyTimer.Stop()
+		}
+		targetCols, targetRows := cols, rows
+		p.ttyTimer = time.AfterFunc(120*time.Millisecond, func() {
+			p.ptyMu.Lock()
+			defer p.ptyMu.Unlock()
+			if !p.closed.Load() && p.tty != nil && (p.lastTTYCols != targetCols || p.lastTTYRows != targetRows) {
+				p.lastTTYCols, p.lastTTYRows = targetCols, targetRows
+				_ = p.tty.Resize(targetCols, targetRows)
+			}
+			p.ttyTimer = nil
+		})
+		return
+	}
+
+	if p.ttyTimer != nil {
+		p.ttyTimer.Stop()
+		p.ttyTimer = nil
+	}
+	p.lastTTYCols, p.lastTTYRows = cols, rows
 	_ = p.tty.Resize(cols, rows)
 }
 
@@ -726,9 +784,15 @@ func (p *Pane) Close() {
 	if p.input != nil {
 		_ = p.input.CloseWithError(io.EOF)
 	}
+	p.ptyMu.Lock()
+	if p.ttyTimer != nil {
+		p.ttyTimer.Stop()
+		p.ttyTimer = nil
+	}
 	if p.tty != nil {
 		_ = p.tty.Close()
 	}
+	p.ptyMu.Unlock()
 }
 
 // ---------------------------------------------------------------------------

@@ -81,6 +81,31 @@ func TestResizeMovesWeightFromTheNeighbor(t *testing.T) {
 	}
 }
 
+func TestResizeNegativeDeltaShrinksTowardThatSide(t *testing.T) {
+	root := Leaf(1)
+	root.Split(1, 2, Horizontal)
+
+	before := root.Geometry(area(), 0)
+	if !root.Resize(1, Right, -0.2) {
+		t.Fatal("shrinking reported no movement")
+	}
+	after := root.Geometry(area(), 0)
+	if after[0].Rect.Dx() >= before[0].Rect.Dx() {
+		t.Errorf("pane did not shrink: %v vs %v", before[0].Rect, after[0].Rect)
+	}
+	if after[1].Rect.Dx() <= before[1].Rect.Dx() {
+		t.Errorf("neighbour did not grow: %v vs %v", before[1].Rect, after[1].Rect)
+	}
+
+	// A pane can never shrink itself below the minimum either.
+	for i := 0; i < 20; i++ {
+		root.Resize(1, Right, -0.2)
+	}
+	if w := root.Geometry(area(), 0)[0].Rect.Dx(); w < 1 {
+		t.Errorf("pane squeezed to %d columns", w)
+	}
+}
+
 func TestDirectionalFocusPrefersOverlap(t *testing.T) {
 	// A left column, and two stacked tiles on the right.
 	root := Leaf(1)

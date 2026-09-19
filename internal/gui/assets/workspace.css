@@ -306,12 +306,16 @@ body { background: var(--bg); }
 .git-review-file.is-open { border-bottom: 1px solid var(--line-soft); margin-bottom: 3px; }
 .git-review-empty { padding: 18px 12px; margin: 0; color: var(--muted); font: 12px/1.6 var(--ui); }
 
-/* Geometry animates between settled layouts. Direct manipulation follows the
-   pointer without delay; terminal canvases are never scaled or interpolated. */
-#cards .card, #rail, #sidebar, #dividers .divider, #composer {
+/* Chrome around the tiles animates between settled layouts. The tiles themselves
+ * snap: a terminal only has whole cells to be, so easing its card from one
+ * grid to the next leaves the widget snapping inside an animating frame and
+ * the contents visibly flicker for the length of the transition. Direct
+ * manipulation follows the pointer without delay; terminal canvases are never
+ * scaled or interpolated. */
+#rail, #sidebar, #dividers .divider, #composer {
   transition: left var(--motion-panel) var(--motion-ease), top var(--motion-panel) var(--motion-ease), width var(--motion-panel) var(--motion-ease), height var(--motion-panel) var(--motion-ease), background 160ms, border-color 160ms;
 }
-body.resizing :is(#cards .card, #rail, #sidebar, #dividers .divider), body.dragging #cards .card { transition: none; }
+body.resizing :is(#rail, #sidebar, #dividers .divider) { transition: none; }
 #rail-collapse .ui-icon, .git-file-action, .git-file, .status-action, .git-file-navigator button, .git-wrap, .git-picker-option { transition: transform 160ms var(--motion-ease), opacity 140ms, color 140ms, background 140ms, border-color 140ms; }
 .status-action:active, .tool:active, .git-file-navigator > button:active { transform: translateY(1px); }
 .git-review-dock .git-dialog { animation: reviewEnter 180ms var(--motion-ease); }

@@ -382,7 +382,7 @@ func (s *Session) SidebarWidth() int {
 		}
 		want = s.BrowserWidth
 		if want <= 0 {
-			want = s.Area.Dx() * 65 / 100
+			want = s.Area.Dx() * 35 / 100
 		}
 		return min(max(16, want), room)
 	}
@@ -459,6 +459,22 @@ func (s *Session) Relayout() {
 		if p := s.Pane(t.Pane); p != nil {
 			inner := s.Inner(t.Rect)
 			p.Resize(inner.Dx(), inner.Dy())
+		}
+	}
+	s.Dirty = true
+}
+
+// RelayoutSoft re-tiles and updates pane sizes in-memory immediately while
+// debouncing the operating system pty resize. During continuous drag or
+// window resize interactions, this keeps layout tracking real-time and fluid
+// without flooding ConPTY with full-screen redraws on every frame.
+func (s *Session) RelayoutSoft() {
+	s.Selection = nil
+	s.Geom = s.computeGeom()
+	for _, t := range s.Geom {
+		if p := s.Pane(t.Pane); p != nil {
+			inner := s.Inner(t.Rect)
+			p.ResizeSoft(inner.Dx(), inner.Dy())
 		}
 	}
 	s.Dirty = true
@@ -919,7 +935,7 @@ func (s *Session) OnTick() {
 func (s *Session) OnResize(area image.Rectangle) {
 	if s.Area != area {
 		s.Area = area
-		s.Relayout()
+		s.RelayoutSoft()
 	}
 }
 
@@ -1451,7 +1467,9 @@ func (s *Session) SelectedText() (string, bool) {
 // dragResize tracks the pointer with a tile edge. Nested splits make the
 // relationship between a weight and a screen column awkward to invert, so this
 // nudges the weight until the edge lands where the pointer is: laying out the
-// tree is cheap, and only the final result reaches any pty.
+// tree is cheap, and the intermediate tries never reach a pty — only the final
+// geometry from this pointer position resizes one, so the terminals under the
+// drag update smoothly in real time.
 func (s *Session) dragResize(pane tiling.ID, dir tiling.Dir, x, y int) {
 	target := x
 	if dir.Axis() == tiling.Vertical {
@@ -1494,8 +1512,9 @@ func (s *Session) dragResize(pane tiling.ID, dir tiling.Dir, x, y int) {
 		if grow {
 			moved = s.Root.Resize(pane, dir, 0.01)
 		} else {
-			// Shrinking is the neighbour growing back toward us.
-			moved = s.Root.Resize(pane, dir.Opposite(), -0.01)
+			// Shrinking hands the same edge back: a negative delta on the
+			// same side, so the neighbour on that side grows toward us.
+			moved = s.Root.Resize(pane, dir, -0.01)
 		}
 		if !moved {
 			break
@@ -1503,6 +1522,14 @@ func (s *Session) dragResize(pane tiling.ID, dir tiling.Dir, x, y int) {
 	}
 	s.Geom = s.computeGeom()
 	s.LayoutHint = nil
+	// Cells move under a selection when the tiling changes, so it goes.
+	s.Selection = nil
+	for _, t := range s.Geom {
+		if p := s.Pane(t.Pane); p != nil {
+			inner := s.Inner(t.Rect)
+			p.ResizeSoft(inner.Dx(), inner.Dy())
+		}
+	}
 	s.Dirty = true
 }
 

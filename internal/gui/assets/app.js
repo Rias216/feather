@@ -321,15 +321,31 @@ function windowMetrics() {
 }
 
 let resizeTimer = null;
+let resizeQueued = false;
+let resizeEndTimer = null;
+function queueWindowMetrics() {
+  // One metrics message per frame while the window moves, so the tiles track
+  // the pointer instead of jumping once it stops. The cell size cannot change
+  // without the font changing, so measuring is cheap and Go coalesces the
+  // resulting resizes onto its own frame.
+  if (resizeQueued) return;
+  resizeQueued = true;
+  const flush = () => {
+    resizeQueued = false;
+    send({ t: "metrics", ...windowMetrics() });
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
+  else setTimeout(flush, 16);
+}
 window.addEventListener("resize", () => {
-  // Re-measuring on every pixel of a window drag would be wasteful; the cell
-  // size cannot change without the font changing anyway.
-  clearTimeout(resizeTimer);
   closeTileMenu();
   document.body.classList.add("resizing");
+  queueWindowMetrics();
+  clearTimeout(resizeTimer);
+  clearTimeout(resizeEndTimer);
   resizeTimer = setTimeout(() => {
     send({ t: "metrics", ...windowMetrics() });
-    setTimeout(() => document.body.classList.remove("resizing"), 60);
+    resizeEndTimer = setTimeout(() => document.body.classList.remove("resizing"), 60);
   }, 40);
 });
 
@@ -398,10 +414,20 @@ function decode(b64) {
 
 function apply(s) {
   if (!s) return;
-  const sidebarNavigation = s.sidebar?.open && sidebarFace !== s.sidebar.tab && document.activeElement?.closest?.("button[data-tab],.web-back");
   state = s;
-  voicePanel.update(s);
   cell = { w: s.cellW || cell.w, h: s.cellH || cell.h };
+
+  const isResizing = document.body.classList.contains("resizing");
+  if (isResizing) {
+    layoutStage(s);
+    syncPanes(s);
+    drawDividers(s);
+    drawStatus(s);
+    return;
+  }
+
+  const sidebarNavigation = s.sidebar?.open && sidebarFace !== s.sidebar.tab && document.activeElement?.closest?.("button[data-tab],.web-back");
+  voicePanel.update(s);
 
   applyTheme(s);
   syncConfiguredFont(s);
@@ -1587,6 +1613,7 @@ function tileBox(p) {
 function syncPanes(s) {
   const seen = new Set();
 
+  const visibleIDs = new Set((s.panes || []).map((p) => p.id));
   for (const terminal of s.terminals || []) {
     const pane = ensurePane({
       id: terminal.id,
@@ -1595,7 +1622,9 @@ function syncPanes(s) {
       iw: terminal.cols,
       ih: terminal.rows,
     }, s);
-    resizeTerm(pane, terminal.cols, terminal.rows);
+    if (!visibleIDs.has(terminal.id)) {
+      resizeTerm(pane, terminal.cols, terminal.rows);
+    }
   }
 
   if (overview.active) {
@@ -1624,7 +1653,7 @@ function syncPanes(s) {
     card.classList.toggle("exited", p.exited);
     card.classList.toggle("marked", p.marked);
 
-    drawTitle(pane, p);
+    if (!document.body.classList.contains("resizing")) drawTitle(pane, p);
     syncTerm(pane, p, revealed);
   }
 
@@ -1695,6 +1724,13 @@ function resizeTerm(pane, cols, rows) {
   pane.rows = rows;
   pane.pendingResizes++;
   const scroll = pane.lastScroll;
+  if (document.body.classList.contains("resizing") || !pane.pendingWrites) {
+    pane.scrollAfterRender = true;
+    pane.term.resize(cols, rows);
+    pane.pendingResizes--;
+    restoreScroll(pane, scroll);
+    return;
+  }
   afterWrites(pane, () => {
     pane.scrollAfterRender = true;
     pane.term.resize(cols, rows);
@@ -1706,6 +1742,7 @@ function resizeTerm(pane, cols, rows) {
 function observeViewport(pane) {
   pane.term.onRender(() => {
     if (!pane.scrollAfterRender || pane.card.hidden || pane.scrollFrame) return;
+    if (document.body.classList.contains("resizing")) return;
     const { cols, rows } = pane.term;
     pane.scrollFrame = requestAnimationFrame(() => {
       pane.scrollFrame = 0;
@@ -1752,6 +1789,7 @@ function buildTerm(pane, p, s) {
     disableStdin: true,
     cursorBlink: !motionPreference?.matches,
     allowProposedApi: true,
+    allowTransparency: true,
   });
   term.open(termEl);
   installTerminalRenderer(term);
@@ -1991,6 +2029,11 @@ function drawDividers(s) {
   }
 }
 
+let lastDragCell = null;
+let dragQueued = false;
+let pendingDragX = 0;
+let pendingDragY = 0;
+
 dividerLayer.addEventListener("pointerdown", (e) => {
   const handle = e.target.closest(".divider");
   if (!handle || e.button !== 0) return;
@@ -1998,9 +2041,9 @@ dividerLayer.addEventListener("pointerdown", (e) => {
   handle.setPointerCapture(e.pointerId);
   handle.classList.add("dragging");
   dividerLayer.classList.add("resizing");
-  // Tiles animate into a new layout, but not while a pointer is already
-  // moving the edge: there, the drag is the animation.
   document.body.classList.add("resizing");
+  lastDragCell = toCell(e);
+  dragQueued = false;
   send({ t: "dragStart", id: Number(handle.dataset.id), dir: handle.dataset.dir });
 });
 
@@ -2009,7 +2052,17 @@ dividerLayer.addEventListener("pointermove", (e) => {
   if (!handle?.classList.contains("dragging")) return;
   e.preventDefault();
   const at = toCell(e);
-  send({ t: "dragTo", x: at.x, y: at.y });
+  if (lastDragCell && lastDragCell.x === at.x && lastDragCell.y === at.y) return;
+  pendingDragX = at.x;
+  pendingDragY = at.y;
+  if (dragQueued) return;
+  dragQueued = true;
+  requestAnimationFrame(() => {
+    dragQueued = false;
+    if (lastDragCell && lastDragCell.x === pendingDragX && lastDragCell.y === pendingDragY) return;
+    lastDragCell = { x: pendingDragX, y: pendingDragY };
+    send({ t: "dragTo", x: pendingDragX, y: pendingDragY });
+  });
 });
 
 for (const kind of ["pointerup", "pointercancel", "lostpointercapture"]) {
@@ -2019,7 +2072,16 @@ for (const kind of ["pointerup", "pointercancel", "lostpointercapture"]) {
     handle.classList.remove("dragging");
     dividerLayer.classList.remove("resizing");
     document.body.classList.remove("resizing");
+    if (dragQueued) {
+      dragQueued = false;
+      if (!lastDragCell || lastDragCell.x !== pendingDragX || lastDragCell.y !== pendingDragY) {
+        lastDragCell = { x: pendingDragX, y: pendingDragY };
+        send({ t: "dragTo", x: pendingDragX, y: pendingDragY });
+      }
+    }
+    lastDragCell = null;
     send({ t: "dragEnd" });
+    if (state) apply(state);
   });
 }
 
@@ -4118,21 +4180,27 @@ for (const kind of ["pointercancel", "lostpointercapture"]) {
 // The panel's own edge is a resize handle. Go keeps the width in columns, so
 // the pointer's position becomes a column count on the way in.
 const sideResize = sidebar.querySelector("#side-resize");
+let lastSideWidth = null;
 sideResize.addEventListener("pointerdown", (e) => {
   e.preventDefault();
   sideResize.setPointerCapture(e.pointerId);
   sideResize.classList.add("dragging");
   document.body.classList.add("resizing");
+  lastSideWidth = null;
 });
 sideResize.addEventListener("pointermove", (e) => {
   if (!sideResize.hasPointerCapture(e.pointerId)) return;
-  send({ t: "sideWidth", x: Math.round((window.innerWidth - e.clientX - (state?.pad || 0)) / cell.w) });
+  const width = Math.round((window.innerWidth - e.clientX - (state?.pad || 0)) / cell.w);
+  if (width === lastSideWidth) return;
+  lastSideWidth = width;
+  send({ t: "sideWidth", x: width });
 });
 for (const kind of ["pointerup", "pointercancel", "lostpointercapture"]) {
   sideResize.addEventListener(kind, (event) => {
     if (sideResize.hasPointerCapture(event.pointerId)) sideResize.releasePointerCapture(event.pointerId);
     sideResize.classList.remove("dragging");
     document.body.classList.remove("resizing");
+    lastSideWidth = null;
   });
 }
 sideResize.addEventListener("keydown", (event) => {

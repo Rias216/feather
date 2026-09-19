@@ -643,3 +643,80 @@ func TestPresetWithNothingAvailableLeavesTheLayoutAlone(t *testing.T) {
 		t.Error("the surviving pane was killed")
 	}
 }
+
+func TestDividerDragMovesBothWays(t *testing.T) {
+	widthOf := func(s *Session, id tiling.ID) int {
+		for _, tile := range s.Geom {
+			if tile.Pane == id {
+				return tile.Rect.Dx()
+			}
+		}
+		return -1
+	}
+
+	t.Run("columns", func(t *testing.T) {
+		s := newSession(t, 120, 40)
+		s.Sidebar, s.Rail = false, false
+		s.Panes = []*Pane{{ID: 1}, {ID: 2}}
+		s.Root = tiling.Leaf(1)
+		s.Root.Split(1, 2, tiling.Horizontal)
+		s.Focus = 1
+		s.Relayout()
+
+		balanced := widthOf(s, 1)
+		midY := s.TilesArea().Min.Y + s.TilesArea().Dy()/2
+
+		// Dragging the right edge right grows the tile.
+		s.BeginDrag(1, tiling.Right)
+		s.DragTo(s.TilesArea().Max.X, midY)
+		s.EndDrag()
+		if grown := widthOf(s, 1); grown <= balanced {
+			t.Fatalf("dragging right did not grow: %d -> %d", balanced, grown)
+		}
+
+		// Dragging it back left has to shrink it again. This used to be a
+		// no-op: the shrink path asked the tree for a negative share of the
+		// wrong neighbour, which the tree always declined.
+		s.BeginDrag(1, tiling.Right)
+		s.DragTo(s.TilesArea().Min.X, midY)
+		s.EndDrag()
+		if shrunk := widthOf(s, 1); shrunk >= widthOf(s, 2) {
+			t.Fatalf("dragging left did not shrink: pane 1 is %d wide, pane 2 is %d", shrunk, widthOf(s, 2))
+		}
+	})
+
+	t.Run("rows", func(t *testing.T) {
+		s := newSession(t, 120, 40)
+		s.Sidebar, s.Rail = false, false
+		s.Panes = []*Pane{{ID: 1}, {ID: 2}}
+		s.Root = tiling.Leaf(1)
+		s.Root.Split(1, 2, tiling.Vertical)
+		s.Focus = 1
+		s.Relayout()
+
+		heightOf := func(id tiling.ID) int {
+			for _, tile := range s.Geom {
+				if tile.Pane == id {
+					return tile.Rect.Dy()
+				}
+			}
+			return -1
+		}
+		balanced := heightOf(1)
+		midX := s.TilesArea().Min.X + s.TilesArea().Dx()/2
+
+		s.BeginDrag(1, tiling.Down)
+		s.DragTo(midX, s.TilesArea().Max.Y)
+		s.EndDrag()
+		if grown := heightOf(1); grown <= balanced {
+			t.Fatalf("dragging down did not grow: %d -> %d", balanced, grown)
+		}
+
+		s.BeginDrag(1, tiling.Down)
+		s.DragTo(midX, s.TilesArea().Min.Y)
+		s.EndDrag()
+		if shrunk := heightOf(1); shrunk >= heightOf(2) {
+			t.Fatalf("dragging up did not shrink: pane 1 is %d tall, pane 2 is %d", shrunk, heightOf(2))
+		}
+	})
+}

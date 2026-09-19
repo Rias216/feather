@@ -339,7 +339,7 @@ The **?** button in the bottom bar opens the keymap.
 window viewport remains mounted while other sidebar views refresh.
 
 Tiles, Activity and Keys give way when the terminal is too narrow. Opening the
-Browser view defaults to 65% of the session width, keeping at least 24 columns
+Browser view defaults to 35% of the session width, keeping at least 24 columns
 for terminals. Its draggable width is separate from the other sidebar views.
 On very narrow screens the browser yields to the terminal. In terminal mode
 the browser view shows metadata and helper commands rather than a web viewport.

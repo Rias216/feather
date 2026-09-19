@@ -477,9 +477,13 @@ func (n *Node) at(path []int) *Node {
 }
 
 // Resize grows the tile holding id toward dir by delta, a fraction of its
-// parent. It walks up until it finds a split oriented the right way, so
-// resizing works from any depth.
+// parent. A negative delta shrinks it instead, handing that share to the
+// neighbour on that side. It walks up until it finds a split oriented the
+// right way, so resizing works from any depth.
 func (n *Node) Resize(id ID, dir Dir, delta float64) bool {
+	if math.IsNaN(delta) || delta == 0 {
+		return false
+	}
 	path := n.pathTo(id)
 	if path == nil {
 		return false
@@ -502,13 +506,23 @@ func (n *Node) Resize(id ID, dir Dir, delta float64) bool {
 			}
 			neighbor = idx - 1
 		}
-		room := math.Max(parent.Weights[neighbor]-minWeight, 0)
-		take := math.Min(delta, room)
+		if delta > 0 {
+			room := math.Max(parent.Weights[neighbor]-minWeight, 0)
+			take := math.Min(delta, room)
+			if take <= 0 {
+				return false
+			}
+			parent.Weights[idx] += take
+			parent.Weights[neighbor] -= take
+			return true
+		}
+		room := math.Max(parent.Weights[idx]-minWeight, 0)
+		take := math.Min(-delta, room)
 		if take <= 0 {
 			return false
 		}
-		parent.Weights[idx] += take
-		parent.Weights[neighbor] -= take
+		parent.Weights[idx] -= take
+		parent.Weights[neighbor] += take
 		return true
 	}
 	return false

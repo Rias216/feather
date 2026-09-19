@@ -582,9 +582,13 @@ body.dragging .title .grip { cursor: grabbing; }
 .menu-action.danger { color: var(--error); }
 .menu-action.danger:hover { background: color-mix(in srgb, var(--error) 10%, transparent); }
 
-.card .term { position: absolute; }
-.card .term .xterm { height: 100%; }
-.card .term .xterm-viewport { overflow-y: auto; scrollbar-width: none; }
+.card .term { position: absolute; transform-origin: 0 0; background: var(--terminal-bg, var(--bg)); }
+.card .term .xterm { height: 100%; background: transparent; }
+/* The vendor stylesheet paints the viewport black. During a resize the canvas
+ * is briefly smaller than its container (or cleared), and that black shows
+ * through as a flicker around and across the terminal. Keeping the viewport on
+ * the terminal's own ground removes the flash. */
+.card .term .xterm-viewport { overflow-y: auto; scrollbar-width: none; background-color: var(--terminal-bg, var(--bg)); }
 .card .term .xterm-viewport::-webkit-scrollbar { width: 0; height: 0; }
 
 /* Dividers */

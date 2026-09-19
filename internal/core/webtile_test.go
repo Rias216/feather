@@ -173,7 +173,7 @@ func TestBrowserRequiresAgent(t *testing.T) {
 func TestBrowserWidthKeepsTerminalRoom(t *testing.T) {
 	s := newSession(t, 200, 30)
 	s.Sidebar, s.SideTab = true, SideBrowser
-	if got := s.SidebarWidth(); got != 130 {
+	if got := s.SidebarWidth(); got != 70 {
 		t.Fatalf("default browser width = %d", got)
 	}
 	s.BrowserWidth = 110
