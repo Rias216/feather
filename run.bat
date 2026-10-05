@@ -35,6 +35,8 @@ if errorlevel 1 (
 rem  Go's build cache makes this near-instant when nothing has changed, so
 rem  there is no staleness check to get wrong.
 echo   Building feather...
+powershell.exe -NoProfile -File "%HERE%scripts\build-native.ps1"
+if errorlevel 1 exit /b 1
 go build -o "bin\feather.exe" ./cmd/feather
 if errorlevel 1 (
   echo.

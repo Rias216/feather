@@ -845,6 +845,7 @@ body.dragging .title .grip { cursor: grabbing; }
 }
 #sidebar.opening, #sidebar.opening *, #sidebar.closing, #sidebar.closing *, #side-views.switching, #side-views.switching * { pointer-events: none !important; }
 #sidebar.closing.browsing #browser-host[hidden] { display: flex !important; }
+#sidebar.closing.apping #app-host[hidden] { display: flex !important; }
 
 #side-resize { position: absolute; z-index: 10; top: 0; bottom: 0; left: -4px; width: 9px; cursor: ew-resize; }
 #side-resize::after {
@@ -1435,11 +1436,15 @@ body.dragging .title .grip { cursor: grabbing; }
 }
 
 /* Browser */
-#sidebar.browsing { background: var(--surface); box-shadow: none; }
+#sidebar.browsing, #sidebar.apping { background: var(--surface); box-shadow: none; }
 #sidebar.browsing #side-head,
 #sidebar.browsing #side-tabrail,
-#sidebar.browsing #side-foot { display: none; }
-#sidebar.browsing #side-views { margin: 0; overflow: hidden; border-radius: inherit; }
+#sidebar.browsing #side-foot,
+#sidebar.apping #side-head,
+#sidebar.apping #side-tabrail,
+#sidebar.apping #side-foot { display: none; }
+#sidebar.browsing #side-views,
+#sidebar.apping #side-views { margin: 0; overflow: hidden; border-radius: inherit; }
 #browser-host { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1 1 auto; flex-direction: column; gap: 0; padding: 0; font: 400 13px/1.5 var(--ui); container-type: inline-size; }
 #browser-host button, #browser-host input, #browser-host textarea { font-family: var(--ui); }
 #browser-host .ui-icon { width: 16px; height: 16px; flex: 0 0 auto; }
@@ -1567,6 +1572,53 @@ body.dragging .title .grip { cursor: grabbing; }
   -webkit-user-select: text;
   animation: swapIn 200ms var(--out);
 }
+
+/* App Host */
+#app-host { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1 1 auto; flex-direction: column; gap: 0; padding: 0; font: 400 13px/1.5 var(--ui); container-type: inline-size; }
+#app-host button { font-family: var(--ui); }
+#app-host .ui-icon { width: 16px; height: 16px; flex: 0 0 auto; }
+.app-strip { display: flex; min-width: 0; height: 41px; flex: 0 0 auto; align-items: center; gap: 7px; padding: 5px 10px 0; border-bottom: 1px solid var(--line-soft); }
+.app-back { display: inline-flex; height: 30px; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; padding: 0 9px 0 5px; border: 0; border-right: 1px solid var(--line-soft); border-radius: 6px 0 0 6px; color: var(--ink-quiet); background: transparent; font: 500 12px/1 var(--ui); cursor: pointer; white-space: nowrap; transition: background 120ms, color 120ms; }
+.app-back:hover { color: var(--text); background: var(--raise); }
+.app-tabs { display: flex; min-width: 0; flex: 1; align-items: center; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+.app-tabs::-webkit-scrollbar { display: none; }
+.app-tab { display: inline-flex; min-width: 0; max-width: 250px; flex: 0 0 auto; align-items: center; border: 1px solid transparent; border-radius: 8px; background: transparent; transition: background 120ms; }
+.app-tab.on { background: var(--raise); border-color: var(--line-soft); }
+.app-tab > button { display: inline-flex; min-width: 0; height: 29px; align-items: center; gap: 7px; padding: 0 7px 0 10px; border: 0; color: var(--ink-quiet); background: transparent; font: 450 12px var(--ui); cursor: pointer; white-space: nowrap; }
+.app-tab.on > button { color: var(--text); }
+.app-tab-title { max-width: 135px; overflow: hidden; text-overflow: ellipsis; }
+.app-tab-x { display: inline-flex; height: 29px; align-items: center; justify-content: center; width: 23px; padding: 0 6px 0 0 !important; border: 0; background: transparent; color: var(--ink-quiet); cursor: pointer; opacity: 0; transition: color 120ms; }
+.app-tab:hover .app-tab-x, .app-tab.on .app-tab-x, .app-tab:focus-within .app-tab-x { opacity: 1; }
+.app-tab-x:hover { color: var(--error) !important; }
+.app-marks { color: var(--accent); font-size: 10px; font-style: normal; }
+.app-view { position: relative; min-height: 160px; flex: 1 1 auto; overflow: auto; background: var(--deep); }
+#app-image, #app-canvas { width: 100%; height: auto; display: block; }
+#app-pins { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.app-pin { position: absolute; pointer-events: auto; display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 6px; background: var(--accent); color: var(--bg); font: 700 11px var(--ui); box-shadow: 0 2px 6px #0004; cursor: pointer; transform: translate(-50%, -50%); transition: transform 100ms; }
+.app-pin:hover { transform: translate(-50%, -50%) scale(1.15); }
+.app-blank { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; }
+.app-empty-icon { display: grid; width: 52px; height: 52px; margin-bottom: 5px; place-items: center; border: 1px solid var(--line-soft); border-radius: 16px; color: var(--accent); background: var(--surface); }
+.app-feedback { position: absolute; z-index: 8; bottom: 16px; left: 50%; max-width: calc(100% - 24px); transform: translateX(-50%); padding: 9px 14px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: var(--surface); box-shadow: 0 6px 24px #0003; font-size: 12px; text-align: center; pointer-events: none; }
+#app-note { flex: 0 0 auto; margin: 0; max-height: 50px; overflow: auto; padding: 7px 12px; color: var(--error); font-size: 12px; }
+#app-controls { flex: 0 1 42%; min-height: 120px; overflow: auto; border-top: 1px solid var(--line); background: var(--deep); }
+.app-open { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.app-open input { min-width: 40px; flex: 1; }
+.app-open input, .app-open button { border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; background: var(--surface); color: var(--ink); font: inherit; }
+.app-open button { cursor: pointer; }
+.app-controls-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: var(--surface); }
+.app-controls-head input { min-width: 60px; flex: 1; }
+#app-controls input, #app-controls button { border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--ink); padding: 5px 8px; font: inherit; }
+#app-controls button { cursor: pointer; }
+#app-controls button:disabled { opacity: .4; cursor: default; }
+.app-control { margin-left: calc(var(--control-depth) * 8px); padding: 8px 12px; border-bottom: 1px solid var(--line-soft); }
+.app-control-label { display: flex; justify-content: space-between; gap: 10px; }
+.app-control-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-control-label small { opacity: .6; }
+.app-control-actions { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+.app-control-actions input { min-width: 40px; flex: 1; }
+.app-control-value { max-height: 60px; overflow: auto; white-space: pre-wrap; font-size: 12px; opacity: .7; }
+.app-control-empty { padding: 12px; opacity: .6; }
+#app-guide { position: absolute; inset: 0; z-index: 4; overflow: auto; margin: 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--ink); background: var(--deep); font: 11px/1.65 var(--font); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 
 /* Status bar */
 

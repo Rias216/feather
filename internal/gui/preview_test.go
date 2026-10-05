@@ -104,6 +104,7 @@ func TestBrowserPreview(t *testing.T) {
 			commands: make(chan func(), 4096), started: make(chan struct{}),
 			pending: map[tiling.ID][]byte{}, generations: map[tiling.ID]uint64{},
 			browserQueue: make(chan browserJob, 64),
+			appQueue: make(chan appJob, 64),
 		}
 		b.emitEvent = func(name string, value any) {
 			data, err := json.Marshal(struct {
@@ -151,6 +152,7 @@ func TestBrowserPreview(t *testing.T) {
 		loopDone := make(chan struct{})
 		go func() { b.loop(); close(loopDone) }()
 		go b.browserLoop()
+		go b.appLoop()
 		defer func() {
 			b.stopVoice()
 			b.stopGit()
@@ -165,6 +167,7 @@ func TestBrowserPreview(t *testing.T) {
 			}
 			<-loopDone
 			close(b.browserQueue)
+			close(b.appQueue)
 		}()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")

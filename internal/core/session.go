@@ -2,11 +2,13 @@ package core
 
 import (
 	"fmt"
-	"github.com/Rias216/feather/internal/browse"
 	"image"
 	"image/color"
 	"os"
 	"path/filepath"
+
+	"github.com/Rias216/feather/internal/apphost"
+	"github.com/Rias216/feather/internal/browse"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -132,6 +134,11 @@ type Session struct {
 	Browser          *browse.Manager
 	BrowserOwner     string
 	BrowserWidth     int
+	App              *apphost.Manager
+	AppOwner         string
+	AppWidth         int
+	appChanged       atomic.Bool
+	appOpened        atomic.Pointer[string]
 	generation       uint64
 	DirectoryMode    string
 	DirectoryTarget  tiling.ID
@@ -216,8 +223,10 @@ type Session struct {
 
 func NewSession(cfg *config.Config, n *Notifier) *Session {
 	cwd, _ := os.Getwd()
-	return &Session{
-		Browser: browse.NewManager(), cwd: cwd,
+	s := &Session{
+		Browser:  browse.NewManager(),
+		App:      apphost.NewManager(),
+		cwd:      cwd,
 		Cfg:      cfg,
 		notifier: n,
 		Dirty:    true,
@@ -228,6 +237,18 @@ func NewSession(cfg *config.Config, n *Notifier) *Session {
 		states:   map[tiling.ID]*workState{},
 		lines:    map[tiling.ID]string{},
 	}
+	s.App.OnChange = func(ownerID, action string) {
+		// App workers never touch session state or re-enter the app registry.
+		if action == "launch" || action == "attach" {
+			s.appOpened.Store(&ownerID)
+		}
+		s.appChanged.Store(true)
+		if s.notifier != nil {
+			s.notifier.Wakeup()
+		}
+	}
+
+	return s
 }
 
 // ---------------------------------------------------------------------------
@@ -375,14 +396,21 @@ func (s *Session) SidebarWidth() int {
 		return 0
 	}
 	want := clamp(s.Cfg.Sidebar.Width, 20, 160)
-	if s.SideTab == SideBrowser {
+	if s.SideTab == SideBrowser || s.SideTab == SideApp {
 		room := s.Area.Dx() - 24
 		if room < 16 {
 			return 0
 		}
-		want = s.BrowserWidth
-		if want <= 0 {
-			want = s.Area.Dx() * 35 / 100
+		if s.SideTab == SideApp {
+			want = s.AppWidth
+			if want <= 0 {
+				want = s.Area.Dx() * 40 / 100
+			}
+		} else {
+			want = s.BrowserWidth
+			if want <= 0 {
+				want = s.Area.Dx() * 35 / 100
+			}
 		}
 		return min(max(16, want), room)
 	}
@@ -775,9 +803,16 @@ func (s *Session) OpenPreset(name string) error {
 func (s *Session) CloseAll() {
 	for _, p := range s.Panes {
 		s.Browser.Revoke(p.Owner())
+		s.App.Revoke(p.Owner())
 		p.Close()
 		if s.OnPaneClosed != nil {
 			s.OnPaneClosed(p.ID)
+		}
+	}
+	if s.SideTab == SideApp && len(s.App.Instances()) == 0 {
+		s.SideTab = SideTiles
+		if !s.Cfg.Sidebar.Open {
+			s.Sidebar = false
 		}
 	}
 	s.Panes = nil
@@ -792,9 +827,16 @@ func (s *Session) Close(id tiling.ID) {
 	for i, p := range s.Panes {
 		if p.ID == id {
 			s.Browser.Revoke(p.Owner())
+			s.App.Revoke(p.Owner())
 			p.Close()
 			s.Panes = append(s.Panes[:i], s.Panes[i+1:]...)
 			break
+		}
+	}
+	if s.SideTab == SideApp && len(s.App.Instances()) == 0 {
+		s.SideTab = SideTiles
+		if !s.Cfg.Sidebar.Open {
+			s.Sidebar = false
 		}
 	}
 	s.Root = s.Root.Without(id).Flatten()
@@ -869,6 +911,13 @@ func (s *Session) restart(id tiling.ID, directory string) error {
 		return err
 	}
 	s.Browser.Revoke(old.Owner())
+	s.App.Revoke(old.Owner())
+	if s.SideTab == SideApp && len(s.App.Instances()) == 0 {
+		s.SideTab = SideTiles
+		if !s.Cfg.Sidebar.Open {
+			s.Sidebar = false
+		}
+	}
 	if s.OnPaneClosed != nil {
 		s.OnPaneClosed(id)
 	}
@@ -893,7 +942,26 @@ func (s *Session) restart(id tiling.ID, directory string) error {
 
 // OnWake is called when a pane produced output. It refreshes the little
 // per-pane markers and asks for a redraw.
+func (s *Session) applyAppChanges() {
+	if !s.appChanged.Swap(false) {
+		return
+	}
+	if owner := s.appOpened.Swap(nil); owner != nil {
+		s.Sidebar = true
+		s.SideTab = SideApp
+		s.AppOwner = *owner
+	}
+	if s.SideTab == SideApp && len(s.App.Instances()) == 0 {
+		s.SideTab = SideTiles
+		if !s.Cfg.Sidebar.Open {
+			s.Sidebar = false
+		}
+	}
+	s.RelayoutSoft()
+}
+
 func (s *Session) OnWake() {
+	s.applyAppChanges()
 	for _, p := range s.Panes {
 		if p.TakeBell() && p.ID != s.Focus {
 			p.Bell = true
@@ -911,6 +979,13 @@ func (s *Session) OnExit(info ExitInfo) {
 		return
 	}
 	s.Browser.Revoke(p.Owner())
+	s.App.Revoke(p.Owner())
+	if s.SideTab == SideApp && len(s.App.Instances()) == 0 {
+		s.SideTab = SideTiles
+		if !s.Cfg.Sidebar.Open {
+			s.Sidebar = false
+		}
+	}
 	s.Dirty = true
 	s.Log(exitLevel(info.Code), info.Pane, "%s exited with %d", p.Spec.Label, info.Code)
 	// Panes are kept after they exit so the last output stays readable; that is
@@ -925,6 +1000,7 @@ func (s *Session) OnExit(info ExitInfo) {
 }
 
 func (s *Session) OnTick() {
+	s.applyAppChanges()
 	if s.Toast != nil && time.Since(s.Toast.At) > toastLife {
 		s.Toast = nil
 		s.Dirty = true

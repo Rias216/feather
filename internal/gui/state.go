@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rias216/feather/internal/apphost"
 	"github.com/Rias216/feather/internal/browse"
 	"github.com/Rias216/feather/internal/config"
 	"github.com/Rias216/feather/internal/core"
@@ -182,21 +183,26 @@ type dividerOut struct {
 // everything else: it is a few hundred bytes, and a panel that computes what
 // changed is a panel that can be wrong about it.
 type sidebarOut struct {
-	BrowserSession string        `json:"browserSession"`
-	BrowserTabs    []browse.Tab  `json:"browserTabs"`
-	BrowserOwner   string        `json:"browserOwner"`
-	Guide          string        `json:"guide"`
-	GuidePath      string        `json:"guidePath"`
-	Open           bool          `json:"open"`
-	X              int           `json:"x"`
-	W              int           `json:"w"`
-	Tab            string        `json:"tab"`
-	Space          spaceOut      `json:"space"`
-	Items          []sideItemOut `json:"items"`
-	Events         []eventOut    `json:"events"`
-	Keys           []helpOut     `json:"keys"`
-	Openers        []openerOut   `json:"openers"`
-	Bookmarks      []linkOut     `json:"bookmarks"`
+	BrowserSession string             `json:"browserSession"`
+	BrowserTabs    []browse.Tab       `json:"browserTabs"`
+	BrowserOwner   string             `json:"browserOwner"`
+	Guide          string             `json:"guide"`
+	GuidePath      string             `json:"guidePath"`
+	AppSession     string             `json:"appSession"`
+	AppInstances   []apphost.Instance `json:"appInstances"`
+	AppOwner       string             `json:"appOwner"`
+	AppGuide       string             `json:"appGuide"`
+	AppGuidePath   string             `json:"appGuidePath"`
+	Open           bool               `json:"open"`
+	X              int                `json:"x"`
+	W              int                `json:"w"`
+	Tab            string             `json:"tab"`
+	Space          spaceOut           `json:"space"`
+	Items          []sideItemOut      `json:"items"`
+	Events         []eventOut         `json:"events"`
+	Keys           []helpOut          `json:"keys"`
+	Openers        []openerOut        `json:"openers"`
+	Bookmarks      []linkOut          `json:"bookmarks"`
 	// Repo is what the agents have done to the files. It is the one thing in
 	// the panel that is not visible in any terminal.
 	Repo repoOut `json:"repo"`
@@ -776,6 +782,7 @@ func (b *bridge) sidebar() sidebarOut {
 		X:    rect.Min.X,
 		W:    rect.Dx(),
 		Tab:  s.SideTab.String(), BrowserSession: s.Browser.ID, BrowserTabs: s.Browser.Tabs(), BrowserOwner: s.BrowserOwner, Guide: browse.Guide, GuidePath: s.Browser.GuidePath,
+		AppSession: s.App.ID, AppInstances: s.App.Instances(), AppOwner: s.AppOwner, AppGuide: apphost.Guide, AppGuidePath: s.App.GuidePath,
 	}
 	space := s.Workspace()
 	name := s.Name
@@ -796,7 +803,7 @@ func (b *bridge) sidebar() sidebarOut {
 		out.Space.Layout = s.LayoutHint.String()
 	}
 	out.Repo = tree(s)
-	out.Repo.Session = b.gitSessionID(s)
+	out.Repo.Session = b.gitDisplaySessionID(s)
 	if !out.Open {
 		return out
 	}
@@ -856,12 +863,8 @@ func (b *bridge) sidebar() sidebarOut {
 
 	out.Keys = helpRows(s.Cfg.Leader)
 
-	for _, l := range s.Launchers() {
-		out.Openers = append(out.Openers, openerOut{
-			Kind: l.Kind, Name: l.Name, Icon: l.Icon, Key: l.Key,
-			Accent: l.Accent, Ready: l.Ready,
-		})
-	}
+	// The desktop launcher lives in the command palette. Enumerating executable
+	// availability here only fed an unused launcher wall on every state update.
 	for _, url := range s.Bookmarks() {
 		out.Bookmarks = append(out.Bookmarks, linkOut{URL: url, Label: core.PrettyURL(url)})
 	}

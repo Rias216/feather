@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Rias216/feather/internal/apphost"
 	"github.com/Rias216/feather/internal/browse"
 	"github.com/Rias216/feather/internal/config"
 	"github.com/Rias216/feather/internal/core"
@@ -27,6 +28,7 @@ USAGE
   feather ls                        list agents and presets
   feather init                      write a starter config
   feather browser --help            agent browser control
+  feather app --help                agent desktop app control
 
 OPTIONS
   -l, --layout LAYOUT   columns | rows | grid | main-stack
@@ -79,6 +81,9 @@ type options struct {
 func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "browser" {
 		return browse.CLI(os.Args[2:])
+	}
+	if len(os.Args) > 1 && os.Args[1] == "app" {
+		return apphost.CLI(os.Args[2:])
 	}
 	opts, done, err := parseArgs(os.Args[1:])
 	if err != nil || done {

@@ -21,6 +21,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/Rias216/feather/internal/apphost"
 	"github.com/Rias216/feather/internal/browse"
 	"github.com/Rias216/feather/internal/config"
 	"github.com/Rias216/feather/internal/core"
@@ -47,6 +48,7 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 		pending:      map[tiling.ID][]byte{},
 		generations:  map[tiling.ID]uint64{},
 		browserQueue: make(chan browserJob, 64),
+		appQueue:     make(chan appJob, 64),
 		started:      make(chan struct{}),
 	}
 	// The sidebar and the session rail are window-mode defaults. A terminal is
@@ -79,7 +81,7 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 	b.app = app
 
 	gui := session.Cfg.GUI
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:      "feather",
 		Title:     "feather",
 		Width:     gui.Cols*8 + gui.Padding*2,
@@ -97,7 +99,10 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 		},
 	})
 
+	b.window = win
+
 	go b.browserLoop()
+	go b.appLoop()
 	go b.loop()
 	defer b.stopGit()
 	defer b.stopVoice()
@@ -109,13 +114,15 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 // ---------------------------------------------------------------------------
 
 type bridge struct {
-	voice     voiceBridge
-	sessions  *core.Sessions
-	notifier  *core.Notifier
-	app       *application.App
-	seed      func() error
-	emitEvent func(string, any)
-	lastState time.Time
+	voice      voiceBridge
+	sessions   *core.Sessions
+	notifier   *core.Notifier
+	app        *application.App
+	window     *application.WebviewWindow
+	seed       func() error
+	emitEvent  func(string, any)
+	lastState  time.Time
+	parentHWND uintptr
 
 	// commands funnels work from the webview's threads onto the one goroutine
 	// allowed to touch the session.
@@ -129,6 +136,7 @@ type bridge struct {
 	pending      map[tiling.ID][]byte
 	generations  map[tiling.ID]uint64
 	browserQueue chan browserJob
+	appQueue     chan appJob
 	gitQueue     chan gitJob
 	gitContext   context.Context
 	gitCancel    context.CancelFunc
@@ -205,26 +213,31 @@ func (b *bridge) onMessage(_ application.Window, message string, _ *application.
 		if msg.T == "browserAction" {
 			b.emit("feather:browser", browserReply(msg, nil, "application queue is full"))
 		}
+		if msg.T == "appAction" {
+			b.emit("feather:app", appReply(msg, nil, "application queue is full"))
+		}
 		// The queue is thousands deep; if it is full the session goroutine is
 		// wedged and dropping one more event changes nothing.
 	}
 }
 
 type inbound struct {
-	T                string         `json:"t"`
-	Owner            string         `json:"owner"`
-	Request          browse.Request `json:"request"`
-	Confirm          bool           `json:"confirm"`
-	RequestID        string         `json:"requestId"`
-	Action           string         `json:"action"`
-	Root             string         `json:"root"`
-	Session          string         `json:"session"`
-	Path             string         `json:"path"`
-	Staged           bool           `json:"staged"`
-	Create           bool           `json:"create"`
-	ExpectedBranch   string         `json:"expectedBranch"`
-	ExpectedUpstream string         `json:"expectedUpstream"`
-	ExpectedHead     string         `json:"expectedHead"`
+	T                string          `json:"t"`
+	Owner            string          `json:"owner"`
+	App              string          `json:"app"`
+	Request          browse.Request  `json:"request"`
+	AppRequest       apphost.Request `json:"appRequest"`
+	Confirm          bool            `json:"confirm"`
+	RequestID        string          `json:"requestId"`
+	Action           string          `json:"action"`
+	Root             string          `json:"root"`
+	Session          string          `json:"session"`
+	Path             string          `json:"path"`
+	Staged           bool            `json:"staged"`
+	Create           bool            `json:"create"`
+	ExpectedBranch   string          `json:"expectedBranch"`
+	ExpectedUpstream string          `json:"expectedUpstream"`
+	ExpectedHead     string          `json:"expectedHead"`
 	// Metrics, sent on startup and on every window resize.
 	CellW            float64 `json:"cellW"`
 	CellH            float64 `json:"cellH"`
@@ -295,9 +308,53 @@ func (b *bridge) apply(msg inbound) {
 		}
 		b.session().BrowserOwner = msg.Owner
 		b.session().Dirty = true
+	case "appAction":
+		if msg.Session != b.session().App.ID || msg.RequestID == "" {
+			b.emit("feather:app", appReply(msg, nil, "app session changed; try again"))
+			return
+		}
+		if msg.Owner == "" {
+			if p := b.session().Focused(); p != nil {
+				msg.Owner = p.Owner()
+			}
+		}
+		if msg.AppRequest.Action == "launch" || msg.AppRequest.Action == "attach" || msg.AppRequest.Action == "select" {
+			b.session().AppOwner = msg.Owner
+		}
+		timeout := 15 * time.Second
+		if msg.AppRequest.Action == "wait" && msg.AppRequest.TimeoutMs > 0 {
+			timeout = time.Duration(msg.AppRequest.TimeoutMs)*time.Millisecond + time.Second
+		}
+		select {
+		case b.appQueue <- appJob{Message: msg, Manager: b.session().App, Deadline: time.Now().Add(timeout)}:
+		default:
+			b.emit("feather:app", appReply(msg, nil, "app queue is full"))
+		}
+	case "appSelect":
+		if msg.Session != b.session().App.ID {
+			return
+		}
+		if msg.Owner != "" {
+			b.session().AppOwner = msg.Owner
+		}
+		if msg.App != "" {
+			owner := msg.Owner
+			if owner == "" {
+				owner = b.session().AppOwner
+			}
+			appMgr := b.session().App
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_, _ = appMgr.Do(ctx, owner, apphost.Request{Action: "select", App: msg.App})
+				cancel()
+			}()
+		}
+		b.session().Dirty = true
 	case "sideWidth":
 		if b.session().SideTab == core.SideBrowser {
 			b.session().BrowserWidth = max(16, msg.X)
+		} else if b.session().SideTab == core.SideApp {
+			b.session().AppWidth = max(16, msg.X)
 		} else {
 			b.session().Cfg.Sidebar.Width = msg.X
 		}
@@ -350,7 +407,10 @@ func (b *bridge) apply(msg inbound) {
 	case "session":
 		switch msg.Do {
 		case "new":
-			b.sessions.New()
+			newSession := b.sessions.New()
+			if b.parentHWND != 0 {
+				newSession.App.SetParentHWND(b.parentHWND)
+			}
 		case "close":
 			b.sessions.Close(msg.Index)
 		case "rename":
@@ -552,6 +612,15 @@ func (b *bridge) resize() {
 func (b *bridge) loop() {
 	// Nothing can be sized until the page has measured a cell for us.
 	<-b.started
+	// NativeWindow is valid after WebView startup, rather than before app.Run.
+	if b.window != nil {
+		if ptr := b.window.NativeWindow(); ptr != nil {
+			b.parentHWND = uintptr(ptr)
+			for _, session := range b.sessions.All() {
+				session.App.SetParentHWND(b.parentHWND)
+			}
+		}
+	}
 	// The page has measured a cell, so the grid can be sized before anything is
 	// opened into it and no pty ever starts at the wrong size.
 	b.resize()
@@ -878,6 +947,96 @@ func (b *bridge) browserLoop() {
 		b.notifier.Wakeup()
 	}
 }
+
+type appJob struct {
+	Message  inbound
+	Manager  *apphost.Manager
+	Deadline time.Time
+}
+
+func appReply(msg inbound, value any, message string) map[string]any {
+	return map[string]any{"session": msg.Session, "requestId": msg.RequestID, "owner": msg.Owner, "app": msg.AppRequest.App, "action": msg.AppRequest.Action, "value": value, "error": message}
+}
+
+// Route work into ordered per-app lanes. Frame capture has a separate lane:
+// neither an inspection in another app nor a slow frame can hold up input.
+func (b *bridge) appLoop() {
+	lanes := map[string]chan appJob{}
+	var pending sync.WaitGroup
+	for job := range b.appQueue {
+		key := job.Manager.ID + "/" + job.Message.Owner + "/" + job.Message.AppRequest.App
+		switch job.Message.AppRequest.Action {
+		case "frame", "screenshot":
+			key += "/frames"
+		case "type", "key", "click", "scroll", "focus":
+			key += "/input"
+		case "exec":
+			key += "/exec"
+		}
+		lane := lanes[key]
+		if lane == nil {
+			lane = make(chan appJob, 64)
+			lanes[key] = lane
+			pending.Add(1)
+			go func(queue <-chan appJob) {
+				defer pending.Done()
+				for job := range queue {
+					b.runAppJob(job)
+				}
+			}(lane)
+		}
+		select {
+		case lane <- job:
+		default:
+			b.emit("feather:app", appReply(job.Message, nil, "app action queue is full"))
+		}
+	}
+	for _, lane := range lanes {
+		close(lane)
+	}
+	pending.Wait()
+}
+func (b *bridge) runAppJob(job appJob) {
+	ctx, cancel := context.WithDeadline(context.Background(), job.Deadline)
+	value, err := job.Manager.Do(ctx, job.Message.Owner, job.Message.AppRequest)
+	cancel()
+	b.emit("feather:app", appReply(job.Message, value, fmtError(err)))
+	if m, ok := value.(map[string]any); ok && m["closed"] != nil {
+		appMgr := job.Manager
+		b.commands <- func() {
+			for _, s := range b.sessions.All() {
+				if s.App == appMgr {
+					if s.SideTab == core.SideApp && len(s.App.Instances()) == 0 {
+						s.SideTab = core.SideTiles
+						if !s.Cfg.Sidebar.Open {
+							s.Sidebar = false
+						}
+						s.Dirty = true
+					}
+					break
+				}
+			}
+			b.push()
+		}
+	} else if err == nil && (job.Message.AppRequest.Action == "launch" || job.Message.AppRequest.Action == "attach") {
+		appMgr := job.Manager
+		owner := job.Message.Owner
+		b.commands <- func() {
+			for _, s := range b.sessions.All() {
+				if s.App == appMgr {
+					s.Sidebar = true
+					s.SideTab = core.SideApp
+					s.AppOwner = owner
+					s.Dirty = true
+					break
+				}
+			}
+			b.push()
+		}
+	}
+	b.notifier.Wakeup()
+}
+
 func fmtError(err error) string {
 	if err != nil {
 		return err.Error()

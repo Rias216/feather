@@ -43,8 +43,11 @@ const (
 	SideActivity
 	// SideKeys is the keymap, always one glance away.
 	SideKeys
-	// sideTabs is how many there are, for the key that cycles them.
+	// SideBrowser is the agent browser.
 	SideBrowser
+	// SideApp is the native desktop app runner.
+	SideApp
+	// sideTabs is how many there are, for the key that cycles them.
 	sideTabs
 	// SideReview is a desktop-only diff view, outside the terminal tab cycle.
 	SideReview
@@ -62,6 +65,8 @@ func (t SideTab) String() string {
 	switch t {
 	case SideReview:
 		return "review"
+	case SideApp:
+		return "app"
 	case SideBrowser:
 		return "browser"
 	case SideActivity:
@@ -77,6 +82,8 @@ func ParseSideTab(s string) SideTab {
 	switch s {
 	case "review":
 		return SideReview
+	case "app":
+		return SideApp
 	case "browser":
 		return SideBrowser
 	case "activity":
@@ -301,8 +308,8 @@ func (s *Session) readTree() {
 // repository at all.
 func (s *Session) Repo() repo.Status {
 	if status := s.tree.Load(); status != nil {
-		root, ok := repo.Root(s.Workspace().Path)
-		if !ok || !repo.SameRoot(status.Root, root) {
+		root := s.Workspace().Root
+		if root == "" || !repo.SameRoot(status.Root, root) {
 			return repo.Status{}
 		}
 		return *status
@@ -499,6 +506,7 @@ type Workspace struct {
 	Name   string
 	Path   string
 	Branch string
+	Root   string
 }
 
 func (s *Session) Workspace() Workspace {
@@ -508,7 +516,8 @@ func (s *Session) Workspace() Workspace {
 		s.cwd = dir
 	}
 	if s.workspace.Path != dir || time.Since(s.workspaceAt) >= time.Second {
-		s.workspace = Workspace{Name: filepath.Base(dir), Path: dir, Branch: branchOf(dir)}
+		root, _ := repo.Root(dir)
+		s.workspace = Workspace{Name: filepath.Base(dir), Path: dir, Branch: branchOf(dir), Root: root}
 		s.workspaceAt = time.Now()
 	}
 	return s.workspace

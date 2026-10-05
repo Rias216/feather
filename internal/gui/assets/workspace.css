@@ -98,8 +98,10 @@ body { background: var(--bg); }
 #side-tabrail { display: flex; align-items: center; flex: 0 0 auto; margin: 0; padding: 5px 6px; background: transparent; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; }
 #side-tabs { flex: 1; min-width: 0; gap: 1px; }
 .side-close { width: 26px; height: 26px; margin-left: 4px; }
-#sidebar.browsing #side-tabrail { display: flex; }
-#sidebar.browsing .web-back { display: none; }
+#sidebar.browsing #side-tabrail,
+#sidebar.apping #side-tabrail { display: flex; }
+#sidebar.browsing .web-back,
+#sidebar.apping .app-back { display: none; }
 #side-resize { touch-action: none; }
 #side-resize:focus-visible::after { opacity: 1; }
 .tab-marker { display: block; border: 0; border-radius: 6px; background: var(--surface-hi); box-shadow: none; transition: transform var(--motion-panel) var(--motion-ease), width var(--motion-panel) var(--motion-ease), height var(--motion-panel) var(--motion-ease), opacity 120ms; }

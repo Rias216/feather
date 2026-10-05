@@ -1,0 +1,1055 @@
+package apphost
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const Guide = `# Feather native app controls
+
+Use the APP tab or feather app to launch/attach Windows applications. Each
+window has an isolated resident MTA UI Automation worker. The shipped
+versioned native companion runs UIA operations without PowerShell or vision.
+
+Lifecycle:
+  feather app launch PATH [ARGS...]
+  feather app attach TITLE|PID
+  feather app list
+  feather app select ID
+  feather app close [ID]
+  feather app detach [ID]
+
+Controls:
+  feather app --app ID inspect [--max N]
+  feather app --app ID annotate
+  feather app --app ID get TARGET
+  feather app --app ID click TARGET
+  feather app --app ID type TARGET TEXT
+  feather app --app ID focus TARGET
+  feather app --app ID wait NAME [--timeout MS]
+  feather app --app ID key KEY [TARGET]
+  feather app --app ID scroll [up|down|left|right] [STEPS]
+
+Targets are ref:WORKER:ELEMENT, snapshot mark, hwnd:N, or exact name/AutomationId.
+Prefer ref from inspect: virtual controls often have no HWND or share one.
+Inspect returns a bounded tree (300 nodes, --max up to 2000), parentRef/depth,
+patterns, bounds and values, plus truncated when more controls exist. Providers
+that lose controls return a partial tree with incomplete and warnings.
+Duplicate names are rejected; inspect and use ref. References expire when the
+provider replaces a control or its worker restarts. Re-inspect after stale refs.
+Targeted type writes once and polls read-back for up to 1.5 seconds. Untargeted type/key are posted input;
+read back application state to verify delivery. Unsupported patterns are errors,
+not a reason to replay an action at old coordinates. Timed-out writes are never
+retried automatically. Supply --app to keep actions with the intended instance.
+
+Harness API:
+  feather app request JSON
+  feather app request                 # read a Request JSON object from stdin
+  POST FEATHER_APP_URL/action          # same Request JSON, Bearer FEATHER_APP_TOKEN
+  JSON example: {"action":"get","app":"a1","ref":"ref:WORKER:ELEMENT"}
+  Native scroll: {"action":"scroll","app":"a1","ref":"ref:WORKER:ELEMENT","delta":-3}
+
+Explicit window input / app scripting:
+  feather app click X Y [--button right|middle] [--clicks N]
+  feather app type TEXT
+  feather app exec [--shell powershell|pwsh|cmd] COMMAND
+  feather app screenshot [FILE]         # JPEG preview; .png files are encoded as PNG
+  feather app dock true WIDTH HEIGHT [X Y]
+  feather app dock false
+
+Chrome, Chromium, Edge, Brave and VS Code launches include rendering and
+accessibility flags for offscreen previews. Existing processes retain their
+original launch options: if an attached browser stops rendering, launch a new
+process with a separate --user-data-dir instead of reusing its existing session.
+
+The APP tab offers Launch/Attach and searchable Read/Invoke/Set controls that
+work even without a preview frame. Preview rendering is bounded and optional.
+Session cleanup closes apps it launched and restores attached windows. Explicit
+close requests WM_CLOSE on an attached app without force-killing its process.
+
+Native coverage depends on the app's accessibility provider. For custom canvas,
+GPU-only or inaccessible controls, use the app's CLI/API/scripting interface.
+A native control tree cannot invent semantics that an app does not expose.
+Never print connection tokens. After Feather restarts, refresh the harness env;
+connection recovery never sends a mutation to another agent's session.
+`
+
+var nextManager atomic.Int64
+
+type instanceInternal struct {
+	Instance
+	cmd        *exec.Cmd
+	targetHWND nativeHandle
+	capCtx     *captureContext
+	frameMu    sync.Mutex
+	retired    atomic.Bool
+	// mu serializes slow, state-mutating work (inspect/click/type/exec) per
+	// instance, so a hung app stalls only its own actions. Fast paths
+	// (frame/key/coordinate clicks) never take it, keeping the stream alive.
+	mu contextMutex
+}
+
+type owner struct {
+	mu        sync.Mutex
+	snapshot  atomic.Pointer[[]Instance]
+	token     string
+	id, label string
+	instances map[string]*instanceInternal
+	order     []string
+	active    string
+	ctx       context.Context
+	cancel    context.CancelFunc
+}
+
+type Manager struct {
+	ID         string
+	mu         sync.Mutex
+	owners     map[string]*owner
+	tokens     map[string]*owner
+	server     *http.Server
+	URL        string
+	GuidePath  string
+	parentHWND nativeHandle
+	nextInst   atomic.Int64
+	OnChange   func(ownerID, action string)
+}
+
+func NewManager() *Manager {
+	m := &Manager{
+		ID:     "app" + strconv.Itoa(int(nextManager.Add(1))),
+		owners: map[string]*owner{},
+		tokens: map[string]*owner{},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err == nil {
+		m.URL = "http://" + ln.Addr().String()
+		m.server = &http.Server{
+			Handler:           http.HandlerFunc(m.serve),
+			ReadHeaderTimeout: 3 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      125 * time.Second,
+		}
+		go m.server.Serve(ln)
+	}
+
+	if dir, e := os.MkdirTemp("", "feather-app-guide-"); e == nil {
+		m.GuidePath = filepath.Join(dir, "APP.md")
+		_ = os.WriteFile(m.GuidePath, []byte(Guide), 0o600)
+	}
+	return m
+}
+
+func (m *Manager) SetParentHWND(h uintptr) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.parentHWND = nativeHandle(h)
+}
+
+func (m *Manager) Register(id, label string) map[string]string {
+	m.Revoke(id)
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	token := hex.EncodeToString(b)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	o := &owner{
+		token:     token,
+		id:        id,
+		label:     label,
+		instances: map[string]*instanceInternal{},
+		ctx:       ctx,
+		cancel:    cancel,
+	}
+
+	m.mu.Lock()
+	m.owners[id] = o
+	m.tokens[token] = o
+	m.mu.Unlock()
+
+	exe, _ := os.Executable()
+	env := map[string]string{
+		"FEATHER_APP_URL":    m.URL,
+		"FEATHER_APP_TOKEN":  token,
+		"FEATHER_APP_HELPER": exe,
+		"FEATHER_APP_GUIDE":  m.GuidePath,
+		"PATH":               filepath.Dir(exe) + string(os.PathListSeparator) + os.Getenv("PATH"),
+	}
+	writeConnectionFile(m.URL+"|"+id, m.URL, token)
+	return env
+}
+
+// ---------------------------------------------------------------------------
+// Persisted connections
+//
+// A helper process (an agent harness, an editor extension) can outlive the
+// feather instance that issued its credentials: feather restarts, its port and
+// tokens change, and every FEATHER_APP_URL in inherited environments goes
+// stale through no fault of the caller. Writing each owner's connection to a
+// user-scoped file lets the CLI recover onto the live apphost instead of
+// dying with "unauthorized" or a refused dial.
+// ---------------------------------------------------------------------------
+
+// connectionDir holds one JSON file per registered owner.
+func connectionDir() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "feather", "app-connections")
+}
+
+// connectionFile maps an owner id to a stable filename; ids contain ':' and
+// other characters that are unwelcome in paths.
+func connectionFile(id string) string {
+	dir := connectionDir()
+	if dir == "" || id == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(id))
+	return filepath.Join(dir, hex.EncodeToString(sum[:16])+".json")
+}
+
+func writeConnectionFile(id, url, token string) {
+	path := connectionFile(id)
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	payload, err := json.Marshal(map[string]string{"url": url, "token": token})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, payload, 0o600)
+}
+
+func removeConnectionFile(id string) {
+	if path := connectionFile(id); path != "" {
+		_ = os.Remove(path)
+	}
+}
+
+// Connection is one persisted apphost endpoint a helper may recover onto.
+type Connection struct {
+	Path  string `json:"-"`
+	URL   string `json:"url"`
+	Token string `json:"token"`
+}
+
+// LoadConnections reads every persisted connection file, oldest first. Files
+// that do not parse are left in place: the manager removes them on revoke, so
+// a stray file means the feather that wrote it may still be running.
+func LoadConnections() []Connection {
+	dir := connectionDir()
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []Connection
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var c Connection
+		if json.Unmarshal(data, &c) != nil || c.URL == "" || c.Token == "" {
+			continue
+		}
+		c.Path = path
+		out = append(out, c)
+	}
+	return out
+}
+
+func (m *Manager) Revoke(id string) {
+	removeConnectionFile(m.URL + "|" + id)
+	m.mu.Lock()
+	o := m.owners[id]
+	if o != nil {
+		delete(m.tokens, o.token)
+		delete(m.owners, id)
+	}
+	m.mu.Unlock()
+	if o == nil {
+		return
+	}
+	o.cancel()
+	o.mu.Lock()
+	instances := make([]*instanceInternal, 0, len(o.instances))
+	for _, inst := range o.instances {
+		instances = append(instances, inst)
+	}
+	o.instances = map[string]*instanceInternal{}
+	o.order = nil
+	o.active = ""
+	o.publishSnapshot()
+	o.mu.Unlock()
+	for _, inst := range instances {
+		disposeInstance(inst, false)
+	}
+
+}
+
+func (m *Manager) Close() {
+	m.mu.Lock()
+	owners := make([]*owner, 0, len(m.owners))
+	for id, o := range m.owners {
+		removeConnectionFile(m.URL + "|" + id)
+		owners = append(owners, o)
+	}
+	m.owners = map[string]*owner{}
+	m.tokens = map[string]*owner{}
+	if m.server != nil {
+		_ = m.server.Close()
+	}
+	m.mu.Unlock()
+
+	for _, o := range owners {
+		o.cancel()
+		o.mu.Lock()
+		instances := make([]*instanceInternal, 0, len(o.instances))
+		for _, inst := range o.instances {
+			instances = append(instances, inst)
+		}
+		o.instances = map[string]*instanceInternal{}
+		o.order = nil
+		o.active = ""
+		o.publishSnapshot()
+		o.mu.Unlock()
+		for _, inst := range instances {
+			disposeInstance(inst, false)
+		}
+	}
+
+}
+
+func (m *Manager) pruneDead() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, o := range m.owners {
+		if !o.mu.TryLock() {
+			continue
+		}
+		var aliveOrder []string
+		for _, id := range o.order {
+			inst := o.instances[id]
+			if inst != nil && (inst.targetHWND == 0 || isWindowAlive(inst.targetHWND, inst.PID)) {
+				aliveOrder = append(aliveOrder, id)
+			} else if inst != nil {
+				go disposeInstance(inst, false)
+				delete(o.instances, id)
+			}
+		}
+		o.order = aliveOrder
+		if len(o.order) == 0 {
+			o.active = ""
+		} else if o.instances[o.active] == nil {
+			o.active = o.order[len(o.order)-1]
+		}
+		o.publishSnapshot()
+		o.mu.Unlock()
+	}
+}
+
+// publishSnapshot runs under the owner lock. The GUI can keep showing the last
+// complete registry while launch/attach is waiting for a native window.
+func (o *owner) publishSnapshot() {
+	list := make([]Instance, 0, len(o.order))
+	for i, id := range o.order {
+		if inst := o.instances[id]; inst != nil {
+			cp := inst.Instance
+			cp.Index, cp.Active = i+1, id == o.active
+			// Control trees travel on inspect replies, not every metadata update.
+			cp.Elements = nil
+			list = append(list, cp)
+		}
+	}
+	o.snapshot.Store(&list)
+}
+
+func (m *Manager) Instances() []Instance {
+	m.pruneDead()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var list []Instance
+	for _, o := range m.owners {
+		if snapshot := o.snapshot.Load(); snapshot != nil {
+			list = append(list, (*snapshot)...)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Owner != list[j].Owner {
+			return list[i].Owner < list[j].Owner
+		}
+		return list[i].Index < list[j].Index
+	})
+	return list
+}
+
+func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" || r.URL.Path != "/action" {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	m.mu.Lock()
+	o := m.tokens[auth]
+	m.mu.Unlock()
+	if o == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	var req Request
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	timeout := 30 * time.Second
+	if req.Action == "wait" && req.TimeoutMs > 0 {
+		timeout = time.Duration(req.TimeoutMs)*time.Millisecond + time.Second
+	}
+	if timeout > 120*time.Second {
+		timeout = 120 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	res, err := m.Do(ctx, o.id, req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(res)
+}
+
+// Do runs one app action. It is split into three tiers so the sidebar stays
+// responsive: registry mutations (launch/attach/close/select) hold the owner
+// lock briefly; slow app-facing work (inspect/click/type/exec/wait) runs
+// outside it, serialized only per-instance; fast paths (frame/key/coordinate
+// input) never wait on either.
+func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.pruneDead()
+	m.mu.Lock()
+	o := m.owners[ownerID]
+	m.mu.Unlock()
+	if o == nil {
+		return nil, fmt.Errorf("unknown owner %q", ownerID)
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(o.ctx, cancel)
+	defer stop()
+	if err := o.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if req.Action == "click" && (req.Coordinates || req.X != 0 || req.Y != 0) && !hasTarget(req) {
+		inst, _ := m.instanceFor(o, req.App)
+		if inst == nil {
+			return nil, fmt.Errorf("no active app instance")
+		}
+		if inst.retired.Load() {
+			return nil, errors.New("app instance is closed")
+		}
+		return map[string]any{"clickedAt": []float64{req.X, req.Y}}, sendWindowMouse(inst.targetHWND, req.X, req.Y, req.Button, req.Clicks)
+	}
+	switch req.Action {
+	case "list", "select", "launch", "attach", "close", "detach", "unannotate", "dock", "sync":
+		return m.doRegistry(ctx, o, ownerID, req)
+	case "inspect", "annotate", "click", "type", "get", "wait", "exec", "focus":
+		return m.doScoped(ctx, o, req)
+	case "frame", "screenshot":
+		return m.doFrame(o, req)
+	case "key", "scroll":
+		if hasTarget(req) {
+			return m.doScoped(ctx, o, req)
+		}
+		return m.doInput(o, req)
+	}
+	return nil, fmt.Errorf("unknown action %q", req.Action)
+}
+
+// instanceFor returns the target instance without holding any lock.
+func (m *Manager) instanceFor(o *owner, id string) (*instanceInternal, string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if id == "" {
+		id = o.active
+	}
+	return o.instances[id], id
+}
+
+// doRegistry serializes owner-registry mutations. Launch may wait for a native
+// window; Instances serves the last published snapshot during that wait.
+func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req Request) (any, error) {
+	if req.Action == "launch" {
+		return m.launch(ctx, o, ownerID, req)
+	}
+	var retiring *instanceInternal
+	o.mu.Lock()
+	changed := ""
+	defer func() {
+		o.publishSnapshot()
+		o.mu.Unlock()
+		if retiring != nil {
+			if req.Action == "detach" {
+				detachInstance(retiring)
+			} else {
+				disposeInstance(retiring, true)
+			}
+		}
+		if changed != "" && m.OnChange != nil {
+			m.OnChange(ownerID, changed)
+		}
+	}()
+
+	activeID := req.App
+	if activeID == "" {
+		activeID = o.active
+	}
+
+	switch req.Action {
+	case "list":
+		var list []Instance
+		for i, id := range o.order {
+			if in := o.instances[id]; in != nil {
+				cp := in.Instance
+				cp.Index = i + 1
+				cp.Active = id == o.active
+				list = append(list, cp)
+			}
+		}
+		return list, nil
+
+	case "select":
+		if o.instances[req.App] == nil {
+			return nil, fmt.Errorf("app %q not found", req.App)
+		}
+		o.active = req.App
+		return map[string]any{"active": req.App}, nil
+
+	case "unannotate":
+		if inst := o.instances[activeID]; inst != nil {
+			inst.Marks = 0
+		}
+		return map[string]any{"marks": 0}, nil
+
+	case "attach":
+		if req.Target == "" {
+			return nil, fmt.Errorf("attach requires target window title or PID")
+		}
+		pid, _ := strconv.Atoi(req.Target)
+		titleQuery := req.Target
+		if pid > 0 {
+			titleQuery = ""
+		}
+		hwnd, title, err := findWindow(pid, titleQuery)
+		if err != nil {
+			return nil, err
+		}
+		pid = windowPID(hwnd)
+		for _, existing := range o.instances {
+			if existing.targetHWND == hwnd {
+				return nil, fmt.Errorf("window already attached as %s", existing.ID)
+			}
+		}
+		id := "a" + strconv.Itoa(int(m.nextInst.Add(1)))
+		inst := &instanceInternal{
+			Instance: Instance{
+				ID: id, Owner: ownerID, Label: o.label, Name: title, Title: title,
+				PID: pid, HWND: uintptr(hwnd), Active: true, StartedAt: time.Now(),
+			},
+			targetHWND: hwnd,
+			capCtx:     newCaptureContext(),
+		}
+		if err := claimWindow(inst); err != nil {
+			return nil, err
+		}
+		isolateWindow(hwnd, m.parentHWND)
+		o.instances[id] = inst
+		o.order = append(o.order, id)
+		o.active = id
+		changed = "attach"
+		return inst.Instance, nil
+	case "close", "detach":
+		inst := o.instances[activeID]
+		if inst != nil {
+			retiring = inst
+			delete(o.instances, activeID)
+		}
+		var newOrder []string
+		for _, id := range o.order {
+			if id != activeID && o.instances[id] != nil {
+				newOrder = append(newOrder, id)
+			}
+		}
+		o.order = newOrder
+		if o.active == activeID {
+			if len(o.order) > 0 {
+				o.active = o.order[len(o.order)-1]
+			} else {
+				o.active = ""
+			}
+		}
+		changed = "close"
+		return map[string]any{"closed": activeID, "active": o.active}, nil
+
+	case "dock":
+		inst := o.instances[activeID]
+		if inst == nil {
+			return nil, fmt.Errorf("no active app instance")
+		}
+		shouldDock := true
+		if req.Docked != nil {
+			shouldDock = *req.Docked
+		} else {
+			shouldDock = !inst.Docked
+		}
+		if shouldDock {
+			if req.Width <= 0 || req.Height <= 0 {
+				return nil, errors.New("dock requires positive width and height; use app request with width and height")
+			}
+			if m.parentHWND == 0 || inst.targetHWND == 0 {
+				return nil, errors.New("dock requires live Feather and app windows")
+			}
+			if m.parentHWND != 0 && inst.targetHWND != 0 {
+				if err := dockWindow(inst.targetHWND, m.parentHWND, int(req.X), int(req.Y), req.Width, req.Height); err != nil {
+					return nil, err
+				}
+				inst.Docked = true
+			}
+		} else {
+			if inst.Docked && inst.targetHWND != 0 {
+				_ = undockWindow(inst.targetHWND)
+				inst.Docked = false
+			}
+		}
+		return map[string]any{"docked": inst.Docked}, nil
+
+	case "sync":
+		inst := o.instances[activeID]
+		if inst != nil && inst.Docked && inst.targetHWND != 0 {
+			visible := req.Width > 0 && req.Height > 0
+			_ = syncWindowPos(inst.targetHWND, int(req.X), int(req.Y), req.Width, req.Height, visible)
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	return nil, fmt.Errorf("unknown registry action %q", req.Action)
+}
+
+// doFrame streams window frames. It runs outside both locks except for a
+// short window while the GDI capture itself happens, so an idle or hung app
+// cannot stall input or other instances. Each caller supplies its own revision.
+func (m *Manager) doFrame(o *owner, req Request) (any, error) {
+	inst, activeID := m.instanceFor(o, req.App)
+	if inst == nil {
+		return nil, fmt.Errorf("no active app instance")
+	}
+
+	if req.Action == "frame" {
+		if !inst.frameMu.TryLock() {
+			return nil, fmt.Errorf("app frame capture is already in progress")
+		}
+	} else {
+		inst.frameMu.Lock()
+	}
+	defer inst.frameMu.Unlock()
+	if inst.retired.Load() {
+		return nil, errors.New("app instance is closed")
+	}
+	if inst.targetHWND != 0 && !isWindowAlive(inst.targetHWND, inst.PID) {
+		// The window is gone: reap the instance so the tab closes cleanly.
+		o.mu.Lock()
+		go disposeInstance(inst, false)
+		delete(o.instances, activeID)
+		var newOrder []string
+		for _, id := range o.order {
+			if id != activeID && o.instances[id] != nil {
+				newOrder = append(newOrder, id)
+			}
+		}
+		o.order = newOrder
+		if len(o.order) > 0 {
+			o.active = o.order[len(o.order)-1]
+		} else {
+			o.active = ""
+		}
+		o.publishSnapshot()
+		o.mu.Unlock()
+		return map[string]any{"closed": activeID, "active": o.active}, nil
+	}
+	if inst.targetHWND == 0 {
+		return nil, fmt.Errorf("app window not found")
+	}
+
+	quality := req.Quality
+	if quality <= 0 {
+		quality = 60
+	}
+	maxWidth := req.MaxWidth
+	if req.Action == "screenshot" && quality == 60 {
+		quality = 90
+	}
+
+	if inst.capCtx == nil {
+		inst.capCtx = newCaptureContext()
+	}
+	revision := req.Revision
+	if req.Action == "screenshot" {
+		revision = ""
+	}
+	frame, err := inst.capCtx.captureFrame(uintptr(activeWindow(inst.targetHWND)), quality, maxWidth, revision)
+	if err != nil {
+		return nil, err
+	}
+
+	o.mu.Lock()
+	inst.Width, inst.Height = frame.NativeWidth, frame.NativeHeight
+	o.publishSnapshot()
+	o.mu.Unlock()
+	if req.Action == "screenshot" && req.Path != "" {
+		data := frame.Data
+		if idx := strings.Index(data, ","); idx >= 0 {
+			data = data[idx+1:]
+		}
+		raw, derr := base64.StdEncoding.DecodeString(data)
+		if derr != nil {
+			return nil, derr
+		}
+		if strings.EqualFold(filepath.Ext(req.Path), ".png") {
+			img, _, err := image.Decode(bytes.NewReader(raw))
+			if err != nil {
+				return nil, err
+			}
+			var encoded bytes.Buffer
+			if err := png.Encode(&encoded, img); err != nil {
+				return nil, err
+			}
+			raw = encoded.Bytes()
+		}
+		if werr := os.WriteFile(req.Path, raw, 0o644); werr != nil {
+			return nil, werr
+		}
+		return map[string]any{"saved": req.Path, "width": frame.Width, "height": frame.Height}, nil
+	}
+
+	return frame, nil
+}
+
+// doInput is the lock-free fast path for keyboard and scroll input. It keeps
+// the agent-to-app loop feeling native even while a slow action runs.
+func (m *Manager) doInput(o *owner, req Request) (any, error) {
+	inst, _ := m.instanceFor(o, req.App)
+	if inst == nil {
+		return nil, fmt.Errorf("no active app instance")
+	}
+	if inst.retired.Load() {
+		return nil, errors.New("app instance is closed")
+	}
+	switch req.Action {
+	case "key":
+		if hasTarget(req) {
+			return nil, fmt.Errorf("targeted key must use the scoped input path")
+		}
+		return map[string]any{"key": req.Key}, sendWindowKey(inst.targetHWND, req.Key)
+	case "scroll":
+		delta := req.Delta
+		if delta == 0 {
+			delta = -3 // default: a few notches down
+		}
+		horizontal := strings.EqualFold(req.Key, "horizontal") || strings.EqualFold(req.Key, "h")
+		if err := sendWindowScroll(inst.targetHWND, req.X, req.Y, delta, horizontal); err != nil {
+			return nil, err
+		}
+		return map[string]any{"scrolled": delta, "x": req.X, "y": req.Y}, nil
+	}
+	return nil, fmt.Errorf("unknown input action %q", req.Action)
+}
+
+// doScoped runs the slow, app-facing actions outside the owner lock but
+// under the instance lock, so a hung app only stalls its own queue.
+func (m *Manager) doScoped(ctx context.Context, o *owner, req Request) (any, error) {
+	inst, _ := m.instanceFor(o, req.App)
+	if inst == nil {
+		return nil, fmt.Errorf("no active app instance")
+	}
+	if inst.retired.Load() {
+		return nil, errors.New("app instance is closed")
+	}
+
+	// exec does not need the instance lock: it is a standalone shell command.
+	if req.Action == "exec" {
+		return m.doExec(ctx, o, req)
+	}
+
+	if req.Action == "type" && !hasTarget(req) {
+		return m.scopedType(ctx, inst, req)
+	}
+	if err := inst.mu.LockContext(ctx); err != nil {
+		return nil, err
+	}
+	defer inst.mu.Unlock()
+	if inst.retired.Load() {
+		return nil, errors.New("app instance is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if req.Handle != 0 {
+		if err := validateControlHandle(inst.targetHWND, req.Handle); err != nil {
+			return nil, err
+		}
+	}
+
+	switch req.Action {
+	case "inspect", "annotate":
+		elements, truncated, warnings, err := uiaInspectDetailed(ctx, uintptr(inst.targetHWND), inst.PID, req.MaxElements)
+		if err != nil {
+			return nil, err
+		}
+		o.mu.Lock()
+		inst.Elements = elements
+		inst.Marks = len(elements)
+		o.mu.Unlock()
+		return map[string]any{"marks": len(elements), "elements": elements, "truncated": truncated, "incomplete": len(warnings) > 0, "warnings": warnings}, nil
+
+	case "click":
+		return m.scopedClick(ctx, inst, req)
+
+	case "type":
+		return m.scopedType(ctx, inst, req)
+
+	case "focus":
+		elem, err := resolveElement(inst, req, true)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"focused": true}, uiaFocus(ctx, uintptr(inst.targetHWND), elem)
+	case "key":
+		elem, err := resolveElement(inst, req, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := uiaFocus(ctx, uintptr(inst.targetHWND), elem); err != nil {
+			return nil, err
+		}
+		return map[string]any{"key": req.Key, "delivery": "posted"}, sendWindowKey(inst.targetHWND, req.Key)
+	case "scroll":
+		elem, err := resolveElement(inst, req, false)
+		if err != nil {
+			return nil, err
+		}
+		return uiaCall(ctx, "scroll", elementPayload(inst, elem, map[string]any{"delta": req.Delta, "key": req.Key}))
+	case "get":
+		return m.scopedGet(ctx, inst, req)
+
+	case "wait":
+		return m.scopedWait(ctx, inst, req)
+	}
+	return nil, fmt.Errorf("unknown scoped action %q", req.Action)
+}
+
+func hasTarget(req Request) bool {
+	return req.Ref != "" || req.Handle != 0 || req.Mark > 0 || req.ElementID != ""
+}
+
+// Never guess the first of duplicate names or HWNDs shared by virtual controls.
+func findElement(inst *instanceInternal, req Request) (UIElement, bool) {
+	var found UIElement
+	count := 0
+	for _, e := range inst.Elements {
+		match := false
+		switch {
+		case req.Ref != "":
+			match = e.Ref == req.Ref
+		case req.Handle != 0:
+			match = e.Handle == req.Handle
+		case req.Mark > 0:
+			match = e.Mark == req.Mark
+		case req.ElementID != "":
+			match = strings.EqualFold(e.ID, req.ElementID) || strings.EqualFold(e.Name, req.ElementID)
+		}
+		if match {
+			found = e
+			count++
+		}
+	}
+	return found, count == 1
+}
+func resolveElement(inst *instanceInternal, req Request, allowRoot bool) (UIElement, error) {
+	if req.Ref != "" {
+		return UIElement{Ref: req.Ref}, nil
+	}
+	if req.Handle != 0 {
+		return UIElement{Handle: req.Handle}, nil
+	}
+	if req.Mark > 0 {
+		if e, ok := findElement(inst, req); ok {
+			return e, nil
+		}
+		return UIElement{}, fmt.Errorf("mark %d unavailable; inspect again", req.Mark)
+	}
+	// Resolve live by exact name/id, even if a previous snapshot had a match.
+	if req.ElementID != "" {
+		return UIElement{ID: req.ElementID}, nil
+	}
+	if allowRoot {
+		return UIElement{}, nil
+	}
+	return UIElement{}, fmt.Errorf("action requires ref, mark, hwnd, or exact name/id")
+}
+func elementPayload(inst *instanceInternal, e UIElement, extra map[string]any) map[string]any {
+	if extra == nil {
+		extra = map[string]any{}
+	}
+	extra["hwnd"] = uintptr(inst.targetHWND)
+	extra["ref"] = e.Ref
+	extra["handle"] = e.Handle
+	extra["elementId"] = e.ID
+	return extra
+}
+func (m *Manager) scopedClick(ctx context.Context, inst *instanceInternal, req Request) (any, error) {
+	if !hasTarget(req) && (req.Coordinates || req.X != 0 || req.Y != 0) {
+		return map[string]any{"clickedAt": []float64{req.X, req.Y}}, sendWindowMouse(inst.targetHWND, req.X, req.Y, req.Button, req.Clicks)
+	}
+	e, err := resolveElement(inst, req, false)
+	if err != nil {
+		return nil, err
+	}
+	if req.Button != "" && req.Button != "left" || req.Clicks > 1 {
+		return nil, fmt.Errorf("native invoke supports one left click; use explicit coordinates for other mouse input")
+	}
+	return map[string]any{"invoked": true}, clickElement(ctx, inst.targetHWND, inst.PID, e)
+}
+func (m *Manager) scopedType(ctx context.Context, inst *instanceInternal, req Request) (any, error) {
+	if !hasTarget(req) {
+		return map[string]any{"text": req.Text, "delivery": "posted"}, typeDirect(inst.targetHWND, req.Text)
+	}
+	e, err := resolveElement(inst, req, false)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"typed": req.Text, "verified": true}, typeElement(ctx, inst.targetHWND, inst.PID, e, req.Text)
+}
+func (m *Manager) scopedGet(ctx context.Context, inst *instanceInternal, req Request) (any, error) {
+	e, err := resolveElement(inst, req, false)
+	if err != nil {
+		return nil, err
+	}
+	return uiaCall(ctx, "getvalue", elementPayload(inst, e, nil))
+}
+
+// scopedWait polls until an element matching the request exists (or the
+// window title contains the text). It turns "sleep 3; inspect" guesswork into
+// a deterministic wait, which is the single biggest reliability win for slow
+// launchers (IDA, Ghidra, JVM apps).
+func (m *Manager) scopedWait(ctx context.Context, inst *instanceInternal, req Request) (any, error) {
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	selector := req.ElementID
+	if selector == "" {
+		selector = req.Text
+	}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("wait: %w", err)
+		}
+		if inst.targetHWND != 0 {
+			if selector == "" {
+				return map[string]any{"found": true, "hwnd": uintptr(inst.targetHWND)}, nil
+			}
+			res, err := uiaCall(ctx, "find", elementPayload(inst, UIElement{ID: selector}, nil))
+			if err == nil {
+				res["found"] = true
+				return res, nil
+			}
+			var native *nativeError
+			if !errors.As(err, &native) {
+				return nil, err
+			}
+			if !strings.HasPrefix(native.Message, "control not found:") {
+				return nil, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("wait: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+// doExec runs a script in a subshell. Unlike the scoped actions it never
+// touches an instance lock, so a long-running script never freezes the app.
+func (m *Manager) doExec(ctx context.Context, o *owner, req Request) (any, error) {
+	if req.Text == "" {
+		return nil, fmt.Errorf("exec requires command or script text")
+	}
+	shell := strings.ToLower(req.Shell)
+	var cmd *exec.Cmd
+	switch shell {
+	case "cmd":
+		cmd = exec.CommandContext(ctx, "cmd.exe", "/c", req.Text)
+	case "pwsh", "pwsh.exe":
+		cmd = exec.CommandContext(ctx, "pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", req.Text)
+	default:
+		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", req.Text)
+	}
+	cmd.SysProcAttr = execHideWindow()
+	out, err := cmd.CombinedOutput()
+	result := map[string]any{"output": string(out)}
+	if err != nil {
+		result["error"] = err.Error()
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			result["exitCode"] = exitErr.ExitCode()
+		}
+	}
+	return result, nil
+}

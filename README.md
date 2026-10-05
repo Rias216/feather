@@ -4,7 +4,7 @@ A tiling harness for coding agents. Run Claude Code, Codex, opencode, Gemini,
 aider — or anything else with a command line — side by side in one tiled
 workspace, in your terminal or in a window of its own.
 
-Four things it does that a terminal multiplexer does not:
+Five things it does that a terminal multiplexer does not:
 
 - **Prompt several agents at once.** Mark the panes you want, type once, and the
   same question goes to all of them. Watch them work in parallel, compare the
@@ -16,6 +16,10 @@ Four things it does that a terminal multiplexer does not:
 - **Give agents a sidebar browser.** `ctrl+b b` opens the focused agent's
   isolated tab. Agents can navigate, inspect, click, type, evaluate JavaScript
   and capture screenshots through the bundled helper.
+- **Give agents native desktop apps in the sidebar.** Agents can launch or
+  attach to any desktop application (IDA Pro, Ghidra, debuggers, tools) in an
+  isolated APP tab. Agents inspect controls, click, type, and run headless
+  scripts via native UI Automation without fragile vision or coordinate guessing.
 - **Say which one needs you.** The panel down the right leads with whichever
   tile has stopped and is waiting on a person, then what each one is doing and
   the last line it printed, then every file the agents have changed. A window
@@ -261,8 +265,8 @@ session and says which of how many it is. The keys are the same in both.
 ## The sidebar
 
 Click **Sidebar** in the top bar to show or hide the right panel, or use
-`ctrl+b w`. The button stays visible when the panel is collapsed. It has four
-views, and `W` cycles them. Changes, Review, Browser, and Activity stay available
+`ctrl+b w`. The button stays visible when the panel is collapsed. It has five
+views, and `W` cycles them. Changes, Review, Browser, App, and Activity stay available
 across the top of the panel, including while browsing. Focus a tab and use the
 arrow keys, Home, or End to switch views. The close button hides the panel
 without closing its pages. Opening, closing, and view changes
@@ -428,6 +432,72 @@ extensions, downloads, native file pickers and additional popup targets are not
 yet exposed. Agents can use ordinary links, forms, DOM inspection and JavaScript
 in their owned page. This is process-level ownership, not an operating-system
 sandbox between coding agents sharing the same user account.
+
+## The app host
+
+Native desktop applications live in the sidebar under the **App** tab. Agents
+can launch programs directly or attach to running windows (such as IDA Pro,
+Ghidra, system utilities, or debuggers) without relying on fragile
+vision-based "computer use" or coordinate guesswork.
+
+Feather connects to the Windows UI Automation tree, enabling agents to inspect
+control hierarchies, click buttons, activate menus, fill inputs, and execute
+headless scripts directly from their terminal session.
+
+```sh
+feather app launch "C:\path\to\app.exe" [args...]
+feather app attach "IDA: "          # or attach by PID
+feather app list
+feather app select a1
+feather app inspect --max 300       # bounded tree, control refs and capabilities
+feather app click ref:WORKER:ELEMENT # exact virtual control, even without a HWND
+feather app request                 # structured Request JSON from stdin
+feather app annotate                # numbered pins in the sidebar
+feather app wait "Open" --timeout 20000   # no blind sleeps
+feather app click 3
+feather app click "OK"
+feather app click 412 96 --button right   # coordinate click
+feather app get 3                   # read a control's value back
+feather app type "SearchQuery" "main"
+feather app key "F5"
+feather app scroll down 5
+feather app exec --shell cmd "analyzeHeadless.exe ..."
+feather app screenshot app.png
+feather app dock true
+feather app detach a1               # restore the window without closing it
+feather app close a1
+```
+Commands without `--app` target the agent's current instance. The APP tab
+includes Launch/Attach, a live preview and a searchable native controls panel.
+Read, Invoke, Select, Expand, Toggle and Set operate on exact UIA references,
+including controls with no window handle or usable screen bounds. Targeted text
+writes replace and verify the value. Explicit clicks and untargeted typing in
+the preview use window messages and require reading back state to verify them.
+
+Every app window gets a resident compiled UIA worker on an MTA thread. Cached
+properties and bounded traversal avoid full-tree scans during inspection.
+Workers and sidebar queues are isolated by app; timeout kills a stuck worker
+without replaying its action. References detect stale controls and duplicate
+names require an explicit reference. Closing a session restores attached windows
+and closes apps that session launched.
+
+On Windows, build the worker with `./scripts/build-native.ps1` and ship
+the versioned native executable and `bin/feather-native.json` alongside Feather.
+`run.bat` builds both. For tests or a
+custom package layout, set `FEATHER_NATIVE_HOST` to the compiled worker path or
+the directory containing its manifest.
+No compiler or PowerShell is used to execute UIA actions at runtime.
+
+Native coverage depends on the app's accessibility provider. Custom canvases and
+controls that expose no automation patterns need the app's CLI, API or scripting
+interface. A captured image does not provide native semantics. The
+[app skill](.agents/skills/feather-app/SKILL.md) explains targeting and verification.
+
+Similar to the browser helper, Feather exposes `FEATHER_APP_URL`,
+`FEATHER_APP_TOKEN`, `FEATHER_APP_HELPER`, and `FEATHER_APP_GUIDE` to agent
+panes. Credentials and tokens are managed per agent and revoked upon session
+shutdown or agent restart.
+
 
 ## Working directories
 

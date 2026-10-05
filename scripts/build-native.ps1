@@ -1,0 +1,31 @@
+param([string]$OutputDirectory = "$PSScriptRoot/../bin")
+$ErrorActionPreference = 'Stop'
+$framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
+if (!(Test-Path -LiteralPath "$framework/csc.exe")) {
+    $framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework/v4.0.30319'
+}
+New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+$source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../internal/apphost/native_host.cs')).Path
+$version = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.Substring(0,16).ToLowerInvariant()
+$directory = (Resolve-Path -LiteralPath $OutputDirectory).Path
+$name = "feather-native-$version.exe"
+$output = Join-Path $directory $name
+if (!(Test-Path -LiteralPath $output)) {
+& "$framework/csc.exe" /nologo /target:exe /optimize+ "/out:$output" `
+    "/r:$framework/WPF/UIAutomationClient.dll" `
+    "/r:$framework/WPF/UIAutomationTypes.dll" `
+    "/r:$framework/WPF/WindowsBase.dll" `
+    "/r:$framework/System.Drawing.dll" `
+    "/r:$framework/System.Web.Extensions.dll" $source
+if ($LASTEXITCODE -ne 0) { throw 'Native automation worker build failed' }
+}
+# Versioned executables can be built while an earlier worker is running.
+$manifest = Join-Path $directory 'feather-native.json'
+$temporaryManifest = Join-Path $directory ("feather-native-" + [Guid]::NewGuid().ToString('N') + '.tmp')
+[System.IO.File]::WriteAllText($temporaryManifest, (@{executable=$name} | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
+if (Test-Path -LiteralPath $manifest) {
+    [System.IO.File]::Replace($temporaryManifest, $manifest, [NullString]::Value)
+} else {
+    [System.IO.File]::Move($temporaryManifest, $manifest)
+}
+Write-Output $output

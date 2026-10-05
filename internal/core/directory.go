@@ -72,7 +72,7 @@ func (s *Session) spawn(o SpawnOptions) (*Pane, error) {
 	owner := fmt.Sprintf("%d:%d", o.ID, o.Generation)
 	env := map[string]string{}
 	for k, v := range spec.Env {
-		if !strings.HasPrefix(strings.ToUpper(k), "FEATHER_BROWSER_") {
+		if !strings.HasPrefix(strings.ToUpper(k), "FEATHER_BROWSER_") && !strings.HasPrefix(strings.ToUpper(k), "FEATHER_APP_") {
 			env[k] = v
 		}
 	}
@@ -88,12 +88,27 @@ func (s *Session) spawn(o SpawnOptions) (*Pane, error) {
 		}
 		env[k] = v
 	}
-	o.OnExit = func() { s.Browser.Revoke(owner) }
+	appConn := s.App.Register(owner, spec.Label)
+	for k, v := range appConn {
+		if k == "PATH" {
+			for old, val := range env {
+				if strings.EqualFold(old, "PATH") {
+					v = filepath.Dir(appConn["FEATHER_APP_HELPER"]) + string(os.PathListSeparator) + val
+					delete(env, old)
+				}
+			}
+		}
+		env[k] = v
+	}
+	o.OnExit = func() {
+		s.Browser.Revoke(owner)
+		s.App.Revoke(owner)
+	}
 	o.Spec = spec
 	o.Spec.Env = env
 	name := strings.TrimSuffix(strings.ToLower(filepath.Base(spec.Argv[0])), filepath.Ext(spec.Argv[0]))
 	if name == "claude" {
-		instruction := "Feather provides an isolated sidebar browser for this agent. Read the file at FEATHER_BROWSER_GUIDE or run the executable at FEATHER_BROWSER_HELPER with browser --help. Browser connection credentials are inherited; never print or share them."
+		instruction := "Feather provides an isolated sidebar browser and native app runner for this agent. Read FEATHER_BROWSER_GUIDE or run FEATHER_BROWSER_HELPER with browser --help. Run FEATHER_APP_HELPER with app --help. Connection credentials are inherited; never print or share them."
 		o.Spec.Argv = append([]string(nil), spec.Argv...)
 		found := false
 		for i, arg := range o.Spec.Argv {
@@ -110,12 +125,13 @@ func (s *Session) spawn(o SpawnOptions) (*Pane, error) {
 	p, e := Spawn(o)
 	if e != nil {
 		s.Browser.Revoke(owner)
+		s.App.Revoke(owner)
 		return nil, e
 	}
 	p.Spec = spec
 	return p, nil
 }
-func (s *Session) Shutdown() { s.CloseAll(); s.Browser.Close() }
+func (s *Session) Shutdown() { s.CloseAll(); s.Browser.Close(); s.App.Close() }
 func (s *Session) SetDirectory(input string) error {
 	dir, e := ResolveDirectory(s.cwd, input)
 	if e != nil {

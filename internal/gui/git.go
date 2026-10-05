@@ -17,6 +17,16 @@ type gitIdentity struct {
 	ID        string
 	Root      string
 	Directory string
+	Checked   time.Time
+}
+
+// Display metadata may reuse repository discovery for a second. Git actions
+// still call gitSessionID and repo.Root directly when validating their target.
+func (b *bridge) gitDisplaySessionID(s *core.Session) string {
+	if identity, ok := b.gitSessions[s]; ok && identity.Directory == s.Workspace().Path && time.Since(identity.Checked) < time.Second {
+		return identity.ID
+	}
+	return b.gitSessionID(s)
 }
 
 type gitJob struct {
@@ -46,8 +56,9 @@ func (b *bridge) gitSessionID(s *core.Session) string {
 		}
 		b.gitNext++
 		identity = gitIdentity{ID: strconv.FormatUint(b.gitNext, 10), Root: root, Directory: directory}
-		b.gitSessions[s] = identity
 	}
+	identity.Checked = time.Now()
+	b.gitSessions[s] = identity
 	return identity.ID
 }
 

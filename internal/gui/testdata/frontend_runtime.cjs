@@ -28,6 +28,8 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
   const gitCalls = { contexts: [], updates: [], results: [], branches: 0, focused: 0, destroyed: 0 };
   const timers = new Map();
   const terminals = [];
+  const images = [];
+  const observers = [];
   let clock = 1000;
   let nextTimer = 1;
   let document;
@@ -118,7 +120,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
         setTransform: record("setTransform"), clearRect: record("clearRect"), beginPath: record("beginPath"),
         moveTo: record("moveTo"), lineTo: record("lineTo"), closePath: record("closePath"), rect: record("rect"),
         fill: record("fill"), stroke: record("stroke"), fillRect: record("fillRect"), clip: record("clip"),
-        save: record("save"), restore: record("restore"),
+        save: record("save"), restore: record("restore"), drawImage: record("drawImage"),
         createRadialGradient: () => ({ addColorStop() {} }),
         createLinearGradient: () => ({ addColorStop() {} }),
         set fillStyle(value) {}, set strokeStyle(value) {}, set lineWidth(value) {},
@@ -369,7 +371,14 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       windowActions.push(action);
       return Promise.resolve();
     }])),
-    ResizeObserver: class { observe() {} },
+    ResizeObserver: class {
+      constructor(callback) { this.callback = callback; this.nodes = []; observers.push(this); }
+      observe(node) { this.nodes.push(node); }
+    },
+    Image: class {
+      constructor() { images.push(this); this.naturalWidth = 640; this.naturalHeight = 480; }
+      set src(value) { this.source = value; }
+    },
     setTimeout: setTimer,
     clearTimeout: (id) => timers.delete(id),
     setInterval: setTimer,
@@ -405,7 +414,7 @@ globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, 
     throw new Error("timer loop");
   };
   return {
-    ...context.frontend, document, counts, sent, gitCalls, terminals, advance, windowActions, fontLoads, pendingFonts, reports, mediaQueries, animations,
+    ...context.frontend, document, counts, sent, gitCalls, terminals, images, advance, windowActions, fontLoads, pendingFonts, reports, mediaQueries, animations,
     setReducedMotion(matches) {
       motionQuery.matches = matches;
       for (const listener of motionListeners) listener({ matches });
@@ -422,6 +431,7 @@ globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, 
     emit: (name, data) => events.get(name)({ data }),
     dispatchWindow: (name, event = {}) => (windowEvents.get(name) || []).forEach((fn) => fn(event)),
     dispatch: (node, name, event = {}) => (node.listeners.get(name) || []).forEach((fn) => fn(event)),
+    resize: (node) => observers.filter((observer) => observer.nodes.includes(node)).forEach((observer) => observer.callback()),
     resetCounts: () => Object.keys(counts).forEach((key) => { counts[key] = 0; }),
   };
 }
@@ -460,6 +470,18 @@ function browserState(owner = "1:1") {
   result.sidebar.browserOwner = owner;
   result.sidebar.browserSession = "b1";
   result.sidebar.browserTabs = ["1:1", "2:1"].map((owner, i) => ({ id: "t" + (i + 1), owner, label: owner, index: 1, active: true, open: true, width: 640, height: 480, notes: [], url: "https://example.com", title: "Example" }));
+  return result;
+}
+
+function appState(owner = "1:1") {
+  const result = state();
+  result.sidebar.tab = "app";
+  result.sidebar.appOwner = owner;
+  result.sidebar.appSession = "app1";
+  result.sidebar.appInstances = [
+    { id: "a1", owner, label: owner, index: 1, active: true, name: "Calculator", title: "Calculator", pid: 1234, width: 640, height: 480 },
+    { id: "a2", owner, label: owner, index: 2, active: false, name: "Notepad", title: "Notepad", pid: 5678, width: 640, height: 480 },
+  ];
   return result;
 }
 
@@ -914,6 +936,265 @@ test("browser returns to the previous sidebar view with keyboard focus and its p
   assert.equal(back.dataset.sideTab, "activity");
 });
 
+test("app sidebar switches between different tabs and returns to previous sidebar view", () => {
+  const app = runtime();
+  const snapshot = appState();
+  snapshot.sidebar.tab = "activity";
+  app.apply(snapshot);
+  app.advance(250);
+  const appTab = byID(app, "side-tabs").children.find((node) => node.dataset.tab === "app");
+  appTab.focus();
+  app.dispatch(app.document, "keydown", { key: "Enter", target: appTab, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(app.sent.at(-1), { t: "side", tab: "app" });
+  snapshot.sidebar.tab = "app";
+  app.apply(snapshot);
+
+  const host = byID(app, "app-host");
+  const back = host.querySelector(".app-back");
+  assert.equal(back.dataset.sideTab, "activity");
+  back.click();
+  assert.deepEqual(app.sent.at(-1), { t: "side", tab: "activity" });
+
+  const tabA2 = host.querySelectorAll("[data-app-id]").find((node) => node.dataset.appId === "a2");
+  assert.ok(tabA2);
+  tabA2.click();
+  assert.deepEqual(app.sent.findLast((m) => m.t === "appSelect"), { t: "appSelect", session: "app1", app: "a2", owner: "1:1" });
+});
+
+test("app sidebar opens even when no apps are running and stays open", () => {
+  const app = runtime();
+  const snapshot = state();
+  snapshot.sidebar.open = true;
+  snapshot.sidebar.tab = "tiles";
+  snapshot.sidebar.appInstances = [];
+  app.apply(snapshot);
+
+  const appTab = byID(app, "side-tabs").children.find((node) => node.dataset.tab === "app");
+  appTab.click();
+  assert.deepEqual(app.sent.at(-1), { t: "side", tab: "app" });
+
+  snapshot.sidebar.tab = "app";
+  app.apply(snapshot);
+
+  const host = byID(app, "app-host");
+  assert.equal(host.hidden, false);
+  const blank = host.querySelector("#app-blank");
+  assert.equal(blank.hidden, false);
+  assert.match(blank.textContent, /Native App Host/);
+  assert.equal(app.sent.at(-1)?.tab, "app");
+});
+
+const appActions = (app, action) => app.sent.filter((m) => m.t === "appAction" && (!action || m.appRequest.action === action));
+function appReply(app, request, value = {}, error = "") {
+  app.emit("feather:app", { session: request.session, requestId: request.requestId, app: request.appRequest.app, action: request.appRequest.action, value, error });
+}
+function paintedApp(app) {
+  app.apply(appState());
+  app.advance(450);
+  appReply(app, appActions(app, "frame").at(-1), { data: "data:image/jpeg;base64,frame", revision: "r1", width: 640, height: 480, nativeWidth: 1920, nativeHeight: 1440 });
+  app.images.at(-1).onload();
+  return byID(app, "app-viewport");
+}
+function appKey(app, viewport, key, options = {}) {
+  app.dispatch(viewport, "keydown", { key, preventDefault() {}, stopPropagation() {}, ...options });
+}
+
+test("native app input is sent once, in order, with native coordinates", () => {
+  const app = runtime();
+  const view = paintedApp(app);
+  const canvas = byID(app, "app-canvas");
+  canvas.rect = { left: 10, top: 20, width: 640, height: 480 };
+  const pointer = { target: canvas, clientX: 330, clientY: 260, button: 2, detail: 1, preventDefault() {} };
+  app.dispatch(view, "mousedown", pointer);
+  app.dispatch(view, "click", pointer);
+  assert.equal(appActions(app, "click").length, 1);
+  assert.deepEqual(appActions(app, "click")[0].appRequest, { action: "click", coordinates: true, app: "a1", x: 960, y: 720, button: "right", clicks: 1 });
+  appKey(app, view, "a");
+  appKey(app, view, "b");
+  appKey(app, view, "s", { ctrlKey: true });
+  assert.equal(appActions(app, "type").length, 0);
+  appReply(app, appActions(app, "click")[0]);
+  assert.equal(appActions(app, "type").length, 1);
+  assert.equal(appActions(app, "type")[0].appRequest.text, "ab");
+  assert.equal(appActions(app, "key").length, 0);
+  appReply(app, appActions(app, "type")[0]);
+  assert.equal(appActions(app, "key")[0].appRequest.key, "ctrl+s");
+  appReply(app, appActions(app, "key")[0]);
+  appKey(app, view, "F12", { shiftKey: true });
+  assert.equal(appActions(app, "key").at(-1).appRequest.key, "shift+f12");
+});
+
+test("native app paste, modifiers, and composition do not duplicate text", () => {
+  const app = runtime();
+  const view = paintedApp(app);
+  appKey(app, view, "Control");
+  appKey(app, view, "v", { ctrlKey: true });
+  appKey(app, view, "a", { isComposing: true });
+  assert.equal(appActions(app, "key").length, 0);
+  assert.equal(appActions(app, "type").length, 0);
+  app.dispatch(view, "paste", { clipboardData: { getData: () => "Zażółć\n世界" }, preventDefault() {}, stopPropagation() {} });
+  assert.equal(appActions(app, "type").length, 1);
+  assert.equal(appActions(app, "type")[0].appRequest.text, "Zażółć\n世界");
+  appReply(app, appActions(app, "type")[0]);
+  app.dispatch(view, "compositionend", { data: "猫" });
+  assert.equal(appActions(app, "type").at(-1).appRequest.text, "猫");
+});
+
+test("native frame revisions avoid decoding and pause hidden polling", () => {
+  const app = runtime();
+  paintedApp(app);
+  const canvas = byID(app, "app-canvas");
+  const draws = canvas.canvasCalls.filter(([name]) => name === "drawImage").length;
+  app.advance(200);
+  const next = appActions(app, "frame").at(-1);
+  assert.equal(next.appRequest.revision, "r1");
+  assert.equal(next.appRequest.maxWidth, 640);
+  appReply(app, next, { unchanged: true, revision: "r1" });
+  for (let i = 0; i < 20; i++) app.apply(appState());
+  assert.equal(app.images.length, 1);
+  assert.equal(canvas.canvasCalls.filter(([name]) => name === "drawImage").length, draws);
+  const hidden = appState();
+  hidden.sidebar.tab = "tiles";
+  app.apply(hidden);
+  const count = appActions(app, "frame").length;
+  app.advance(5000);
+  assert.equal(appActions(app, "frame").length, count);
+  app.apply(appState());
+  app.advance(1500);
+  assert.ok(appActions(app, "frame").length > count);
+});
+
+test("native input wakes an idle frame timer and timeout never retries input", () => {
+  const app = runtime();
+  const view = paintedApp(app);
+  for (let i = 0; i < 5; i++) {
+    app.advance(1300);
+    appReply(app, appActions(app, "frame").at(-1), { unchanged: true });
+  }
+  const count = appActions(app, "frame").length;
+  appKey(app, view, "a");
+  appKey(app, view, "b");
+  app.advance(100);
+  assert.equal(appActions(app, "frame").length, count + 1);
+  app.advance(6000);
+  appKey(app, view, "c");
+  assert.equal(appActions(app, "type").length, 1);
+  appReply(app, appActions(app, "type")[0]);
+  assert.equal(appActions(app, "type").length, 1);
+  appKey(app, view, "d");
+  assert.equal(appActions(app, "type").at(-1).appRequest.text, "d");
+});
+
+test("switching native tabs discards queued input and stale frame replies", () => {
+  const app = runtime();
+  const view = paintedApp(app);
+  appKey(app, view, "a");
+  appKey(app, view, "b");
+  const oldInput = appActions(app, "type")[0];
+  const oldFrame = appActions(app, "frame").at(-1);
+  const tab = byID(app, "app-host").querySelectorAll("[data-app-id]").find((node) => node.dataset.appId === "a2");
+  tab.click();
+  appReply(app, oldInput);
+  appReply(app, oldFrame, { data: "stale" });
+  assert.equal(appActions(app, "type").length, 1);
+  assert.equal(app.images.length, 1);
+  assert.equal(appActions(app, "select").length, 0);
+  appKey(app, view, "c");
+  assert.equal(appActions(app, "type").at(-1).appRequest.app, "a2");
+});
+
+test("native app controls follow scale changes and owner selection", () => {
+  const app = runtime();
+  paintedApp(app);
+  const inspect = byID(app, "app-inspect-btn");
+  inspect.click();
+  const request = appActions(app, "inspect").at(-1);
+  assert.equal(request.appRequest.app, "a1");
+  const elements = [{ mark: 1, name: "Save", type: "Button", x: 930, y: 690, width: 60, height: 60 }];
+  appReply(app, request, { elements });
+  const pins = byID(app, "app-pins");
+  assert.match(pins.innerHTML, /left:320px;top:240px/);
+  const canvas = byID(app, "app-canvas");
+  canvas.rect.width = 320;
+  canvas.rect.height = 240;
+  app.resize(canvas);
+  assert.match(pins.innerHTML, /left:160px;top:120px/);
+  assert.equal(inspect.getAttribute("aria-pressed"), "true");
+  inspect.click();
+  assert.equal(appActions(app, "unannotate").at(-1).appRequest.app, "a1");
+  appReply(app, appActions(app, "unannotate").at(-1));
+  assert.equal(pins.innerHTML, "");
+  const snapshot = appState();
+  snapshot.sidebar.appOwner = "2:1";
+  snapshot.sidebar.appInstances[1].owner = "2:1";
+  snapshot.sidebar.appInstances[1].active = true;
+  app.apply(snapshot);
+  const selected = byID(app, "app-host").querySelectorAll("[data-app-id]").find((node) => node.dataset.appId === "a2");
+  assert.equal(selected.getAttribute("aria-selected"), "true");
+});
+
+test("native controls use exact references and work without a frame", () => {
+  const app = runtime();
+  app.apply(appState());
+  byID(app, "app-inspect-btn").click();
+  const inspect = appActions(app, "inspect").at(-1);
+  appReply(app, inspect, { elements: [
+    { ref: "ref:worker:1", mark: 1, name: "Save", type: "Button", handle: 42, enabled: true, patterns: ["Invoke"], width: 0, height: 0 },
+    { ref: "ref:worker:2", mark: 2, name: "Name", type: "Edit", handle: 42, enabled: true, patterns: ["Value"], value: "old", width: 0, height: 0 }
+  ] });
+  const controls = byID(app, "app-controls");
+  assert.equal(controls.hidden, false);
+  const save = controls.querySelectorAll("[data-control-ref]").find((row) => row.dataset.controlRef === "ref:worker:1");
+  save.querySelectorAll("[data-control-action]").find((button) => button.dataset.controlAction === "click").click();
+  const click = appActions(app, "click").at(-1);
+  assert.equal(click.appRequest.ref, "ref:worker:1");
+  assert.equal(click.appRequest.handle, undefined);
+  appReply(app, click);
+  const field = controls.querySelectorAll("[data-control-ref]").find((row) => row.dataset.controlRef === "ref:worker:2");
+  field.querySelector("[data-control-value]").value = "new";
+  field.querySelectorAll("[data-control-action]").find((button) => button.dataset.controlAction === "type").click();
+  const type = appActions(app, "type").at(-1);
+  assert.equal(type.appRequest.ref, "ref:worker:2");
+  assert.equal(type.appRequest.text, "new");
+  appReply(app, type);
+  const search = byID(app, "app-control-search");
+  search.value = "Name";
+  app.dispatch(search, "input", {});
+  assert.equal(controls.querySelectorAll("[data-control-ref]").find((row) => row.dataset.controlRef === "ref:worker:1"), undefined);
+});
+
+test("native partial inspection notices survive frames and clear on refresh", () => {
+  const app = runtime();
+  paintedApp(app);
+  byID(app, "app-inspect-btn").click();
+  const request = appActions(app, "inspect").at(-1);
+  const elements = [{ ref: "ref:worker:1", name: "Name", type: "Edit", enabled: true, patterns: ["Value"] }];
+  appReply(app, request, { elements, truncated: true, incomplete: true });
+  const status = byID(app, "app-control-status");
+  assert.equal(status.hidden, false);
+  assert.match(status.textContent, /first 1 controls/);
+  assert.match(status.textContent, /unavailable/);
+  app.advance(500);
+  appReply(app, appActions(app, "frame").at(-1), { unchanged: true });
+  assert.match(status.textContent, /unavailable/, "frame updates must not erase provider warnings");
+  byID(app, "app-control-refresh").click();
+  appReply(app, appActions(app, "inspect").at(-1), { elements, truncated: false, incomplete: false });
+  assert.equal(status.hidden, true);
+});
+
+test("agent app selection follows changes within the same owner", () => {
+  const app = runtime();
+  const snapshot = appState();
+  snapshot.sidebar.appInstances[0].active = true;
+  snapshot.sidebar.appInstances[1].active = false;
+  app.apply(snapshot);
+  snapshot.sidebar.appInstances[0].active = false;
+  snapshot.sidebar.appInstances[1].active = true;
+  app.apply(snapshot);
+  const selected = byID(app, "app-host").querySelectorAll("[data-app-id]").find((node) => node.dataset.appId === "a2");
+  assert.equal(selected.getAttribute("aria-selected"), "true");
+});
+
 test("reduced motion skips and immediately finishes sidebar animations", () => {
   const app = runtime({ reducedMotion: true });
   const snapshot = state();
@@ -956,7 +1237,7 @@ test("compact sidebar retains its controls and mounted browser", () => {
   const tabs = byID(app, "side-tabs");
   assert.equal(css(sidebar, "width"), "168px");
   assert.equal(sidebar.hidden, false);
-  assert.deepEqual(tabs.children.map((node) => node.dataset.tab), ["tiles", "review", "browser", "activity"]);
+  assert.deepEqual(tabs.children.map((node) => node.dataset.tab), ["tiles", "review", "browser", "app", "activity"]);
   assert.equal(byID(app, "side-head").querySelector("[data-directory]").dataset.directory, "workspace");
   assert.deepEqual(byID(app, "side-foot").querySelectorAll("[data-cmd]").map((node) => node.dataset.cmd), ["palette", "prompt", "help"]);
   const browserTab = tabs.children.find((node) => node.dataset.tab === "browser");
@@ -990,7 +1271,7 @@ test("sidebar content and actions survive chrome refreshes", () => {
   const list = view.querySelector(".tile-list");
   const first = list.firstElementChild;
   const shellWrites = sidebar.htmlWrites;
-  assert.deepEqual(byID(app, "side-tabs").children.map((node) => node.dataset.tab), ["tiles", "review", "browser", "activity"]);
+  assert.deepEqual(byID(app, "side-tabs").children.map((node) => node.dataset.tab), ["tiles", "review", "browser", "app", "activity"]);
   assert.match(byID(app, "app-context").textContent, /main/);
   assert.equal(byID(app, "side-head").querySelector("[data-directory]").dataset.directory, "workspace");
   assert.equal(app.gitCalls.updates.at(-1).side.repo, snapshot.sidebar.repo);

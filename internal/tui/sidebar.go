@@ -52,7 +52,7 @@ func drawSidebar(scr uv.Screen, s *core.Session, rect image.Rectangle) {
 	// The tab strip names all three faces so that W is discoverable without
 	// opening the keymap for it.
 	var tabs []span
-	for _, tab := range []core.SideTab{core.SideTiles, core.SideBrowser, core.SideActivity, core.SideKeys} {
+	for _, tab := range []core.SideTab{core.SideTiles, core.SideBrowser, core.SideApp, core.SideActivity, core.SideKeys} {
 		style := fgbg(theme.Dim, theme.Surface)
 		if tab == s.SideTab {
 			style = bold(fgbg(theme.Surface, theme.Accent))
@@ -75,6 +75,25 @@ func drawSidebar(scr uv.Screen, s *core.Session, rect image.Rectangle) {
 		line([]span{sp("feather browser --help", fgbg(theme.Accent, theme.Surface))})
 		line([]span{sp("Run inside an agent terminal.", fgbg(theme.Dim, theme.Surface))})
 		line([]span{sp("Window mode shows the page.", fgbg(theme.Dim, theme.Surface))})
+	case core.SideApp:
+		for _, inst := range s.App.Instances() {
+			title := inst.Title
+			if title == "" {
+				title = inst.Name
+			}
+			line([]span{sp(inst.Label+" · "+title, fgbg(theme.Text, theme.Surface))})
+			line([]span{sp(fmt.Sprintf("PID %d · %s", inst.PID, inst.ID), fgbg(theme.Dim, theme.Surface))})
+			if inst.Marks > 0 {
+				line([]span{sp(fmt.Sprintf("%d native UI controls marked", inst.Marks), fgbg(theme.Accent, theme.Surface))})
+			}
+			if inst.Error != "" {
+				line([]span{sp(truncate(scr, inst.Error, inner.Dx()), fgbg(theme.Error, theme.Surface))})
+			}
+		}
+		line(nil)
+		line([]span{sp("feather app --help", fgbg(theme.Accent, theme.Surface))})
+		line([]span{sp("Run inside an agent terminal.", fgbg(theme.Dim, theme.Surface))})
+		line([]span{sp("Window mode shows the app GUI.", fgbg(theme.Dim, theme.Surface))})
 	case core.SideActivity:
 		sidebarActivity(scr, s, inner, &cursor, line)
 	case core.SideKeys:
