@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func fixtureGit(t *testing.T, root string, args ...string) string {
+func fixtureGit(t testing.TB, root string, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -25,7 +25,7 @@ func fixtureGit(t *testing.T, root string, args ...string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func fixture(t *testing.T, committed bool) string {
+func fixture(t testing.TB, committed bool) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
@@ -50,7 +50,7 @@ func fixture(t *testing.T, committed bool) string {
 	return canonical
 }
 
-func writeFixture(t *testing.T, root, path, content string) {
+func writeFixture(t testing.TB, root, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
 		t.Fatal(err)

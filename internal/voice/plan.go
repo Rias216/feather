@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -77,9 +78,13 @@ func Validate(p Plan, input Workspace) error {
 	if len(p.Actions) > 16 {
 		return fmt.Errorf("a voice command may contain at most 16 actions")
 	}
-	data, _ := json.Marshal(input)
-	var w Workspace
-	_ = json.Unmarshal(data, &w)
+	// Simulation changes sessions and panes. Copy those slices directly; agents
+	// and strings are read-only. A JSON round trip scales with all workspace text.
+	w := input
+	w.Sessions = slices.Clone(input.Sessions)
+	for i := range w.Sessions {
+		w.Sessions[i].Panes = slices.Clone(input.Sessions[i].Panes)
+	}
 	virtual := -1
 	for i, a := range p.Actions {
 		fail := func(msg string) error { return fmt.Errorf("action %d (%s): %s", i+1, a.Kind, msg) }

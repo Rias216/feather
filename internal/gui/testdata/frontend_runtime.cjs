@@ -734,13 +734,32 @@ test("overview respects modal state and removes closed terminals", () => {
 });
 
 if (process.argv.includes("--benchmark")) {
-  const app = runtime();
-  const snapshot = state([pane(1), pane(2), pane(3), pane(4)]);
-  app.apply(snapshot);
-  app.advance(800);
-  app.resetCounts();
-  for (let i = 0; i < 1000; i++) app.apply(structuredClone(snapshot));
-  console.log(JSON.stringify({ states: 1000, ...app.counts }));
+  for (const workload of ["idle4", "idle64", "activity64", "focus16", "resize16", "app-idle", "browser-idle"]) {
+    const app = runtime();
+    const count = workload.includes("64") ? 64 : workload.includes("16") ? 16 : 4;
+    const snapshot = workload === "app-idle" ? appState() : workload === "browser-idle" ? browserState() : state(Array.from({ length: count }, (_, i) => pane(i + 1)));
+    app.apply(snapshot);
+    app.advance(800);
+    const durations = [];
+    let counts;
+    for (let trial = 0; trial < 5; trial++) {
+      // Prepare distinct transport snapshots outside the rendering timer.
+      const frames = Array.from({ length: 500 }, (_, i) => {
+        const frame = structuredClone(snapshot);
+        if (workload === "activity64") frame.sidebar.items[0].line = "Build step " + i;
+        if (workload === "focus16") frame.panes.forEach((p) => { p.focused = p.id === (i % count) + 1; });
+        if (workload === "resize16") { frame.panes[0].iw += i % 2; frame.terminals[0].cols += i % 2; }
+        return frame;
+      });
+      app.resetCounts();
+      const start = performance.now();
+      for (const frame of frames) app.apply(frame);
+      durations.push((performance.now() - start) * 1000 / frames.length);
+      counts = { ...app.counts };
+    }
+    durations.sort((a,b) => a-b);
+    console.log(JSON.stringify({ workload, states: 500, medianUs: durations[2], counts }));
+  }
   process.exit(0);
 }
 

@@ -1,2 +1,0 @@
-ok  	github.com/Rias216/feather/internal/apphost	1.544s
-ok  	github.com/Rias216/feather/internal/core	18.250s

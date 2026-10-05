@@ -498,6 +498,11 @@ func (b *bridge) state() stateOut {
 		out.Status.Scroll = p.Scroll()
 	}
 
+	order := s.Order()
+	numbers := make(map[tiling.ID]int, len(order))
+	for i, id := range order {
+		numbers[id] = i + 1
+	}
 	for _, tile := range s.Geom {
 		p := s.Pane(tile.Pane)
 		if p == nil {
@@ -509,7 +514,7 @@ func (b *bridge) state() stateOut {
 			Kind:       p.Spec.Kind.String(),
 			Generation: p.Generation, Dir: p.WorkDir(),
 			ID:        int(p.ID),
-			Number:    s.Number(p.ID),
+			Number:    numbers[p.ID],
 			X:         tile.Rect.Min.X,
 			Y:         tile.Rect.Min.Y,
 			W:         tile.Rect.Dx(),
@@ -534,7 +539,7 @@ func (b *bridge) state() stateOut {
 		})
 	}
 
-	for i, id := range s.Order() {
+	for i, id := range order {
 		p := s.Pane(id)
 		if p == nil {
 			continue

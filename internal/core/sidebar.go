@@ -336,6 +336,12 @@ func (s *Session) SetRepoStatus(status repo.Status) {
 // The goroutine touches nothing but the two atomics, so it needs no lock and
 // nothing needs to wait for it — including a session that has already ended.
 func (s *Session) rescan() {
+	if s.sessions != nil {
+		if table := s.sessions.procs.Load(); table != nil {
+			s.procs.Store(table)
+		}
+		return
+	}
 	if !s.scanning.CompareAndSwap(false, true) {
 		return
 	}

@@ -74,8 +74,9 @@ func (t *Table) Descendants(pid, limit int) []Child {
 			}
 			seen[kid.PID] = true
 			child := Child{PID: kid.PID, Name: Pretty(kid.Name), Depth: at.Depth + 1}
-			if len(out) < limit {
-				out = append(out, child)
+			out = append(out, child)
+			if len(out) == limit {
+				return out
 			}
 			queue = append(queue, child)
 		}

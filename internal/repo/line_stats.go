@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -121,10 +122,7 @@ func untrackedLineStats(root, path string) LineStats {
 		if err != nil || !os.SameFile(info, opened) {
 			return LineStats{}
 		}
-		data, err = io.ReadAll(io.LimitReader(file, limit+1))
-		if err != nil || len(data) > limit {
-			return LineStats{}
-		}
+		return streamLineStats(file, limit)
 	}
 	if bytes.ContainsRune(data, 0) || !utf8.Valid(data) {
 		return LineStats{Binary: true}
@@ -134,4 +132,50 @@ func untrackedLineStats(root, path string) LineStats {
 		lines++
 	}
 	return LineStats{Added: lines, Known: true}
+}
+
+// Count without retaining the file. Preserve incomplete UTF-8 runes across read
+// boundaries, and still enforce the limit if a file grows after the size check.
+var lineStatsBuffers = sync.Pool{New: func() any { return new([64 * 1024]byte) }}
+
+func streamLineStats(reader io.Reader, limit int) LineStats {
+	buffer := lineStatsBuffers.Get().(*[64 * 1024]byte)
+	defer lineStatsBuffers.Put(buffer)
+	carry, total, lines := 0, 0, 0
+	var last byte
+	binary := false
+	for {
+		n, err := io.ReadFull(reader, buffer[carry:])
+		total += n
+		if total > limit || err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return LineStats{}
+		}
+		data := buffer[:carry+n]
+		carry = 0
+		if len(data) > 0 {
+			last = data[len(data)-1]
+			lines += bytes.Count(data, []byte{'\n'})
+			binary = binary || bytes.IndexByte(data, 0) >= 0
+			if !binary {
+				start := len(data) - 1
+				for start > 0 && len(data)-start < utf8.UTFMax && !utf8.RuneStart(data[start]) {
+					start--
+				}
+				if !utf8.FullRune(data[start:]) {
+					carry = len(data) - start
+				}
+				binary = !utf8.Valid(data[:len(data)-carry])
+				copy(buffer[:], data[len(data)-carry:])
+			}
+		}
+		if err != nil {
+			if binary || carry > 0 {
+				return LineStats{Binary: true}
+			}
+			if total > 0 && last != '\n' {
+				lines++
+			}
+			return LineStats{Added: lines, Known: true}
+		}
+	}
 }

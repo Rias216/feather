@@ -321,11 +321,32 @@ func changePaths(ctx context.Context, root, path string) ([]string, error) {
 }
 
 func readDiff(ctx context.Context, root, path string, staged bool) (Result, error) {
-	paths, err := changePaths(ctx, root, path)
-	if err != nil {
-		return Result{}, err
+	status := readContext(ctx, root, false)
+	if status.Err != "" {
+		return Result{}, errors.New(status.Err)
 	}
-	if !staged {
+	paths := []string{path}
+	known := false
+	for _, file := range status.Files {
+		if file.Path != path {
+			continue
+		}
+		known = true
+		if !staged && file.WorktreeCode == "?" {
+			return untrackedDiff(root, path)
+		}
+		if file.OriginalPath != "" {
+			original, err := validatePath(root, file.OriginalPath)
+			if err != nil {
+				return Result{}, err
+			}
+			paths = append(paths, original)
+		}
+		break
+	}
+	// Status already identifies changed tracked/untracked files. Keep the
+	// index lookup for paths absent from status (clean, ignored, or missing).
+	if !staged && !known {
 		_, trackedErr := runGit(ctx, root, nil, true, 4096, "ls-files", "--error-unmatch", "--", path)
 		if exitCode(trackedErr) == 1 {
 			return untrackedDiff(root, path)

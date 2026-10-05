@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Rias216/feather/internal/config"
+	"github.com/Rias216/feather/internal/proc"
 	"github.com/Rias216/feather/internal/tiling"
 )
 
@@ -35,6 +36,9 @@ type Sessions struct {
 	// area is the whole grid, kept so a session opened later can be sized
 	// before its first pane starts rather than after.
 	area image.Rectangle
+	// The operating system process table is shared by all sessions in a window.
+	procs    atomic.Pointer[proc.Table]
+	scanning atomic.Bool
 }
 
 // paneIDs hands out pane identifiers unique across every session in the
@@ -244,6 +248,12 @@ func (w *Sessions) Owner(id tiling.ID) *Session {
 // Tick advances every session. Ages, sparklines and process trees carry on in
 // the ones nobody is watching, because being able to look away is the point.
 func (w *Sessions) Tick() {
+	if w.scanning.CompareAndSwap(false, true) {
+		go func() {
+			defer w.scanning.Store(false)
+			w.procs.Store(proc.NewTable(proc.Snapshot()))
+		}()
+	}
 	for _, s := range w.list {
 		s.OnTick()
 	}

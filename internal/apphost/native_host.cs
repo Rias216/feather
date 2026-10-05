@@ -26,6 +26,14 @@ public static class FeatherNativeHost {
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr w, string text, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr process);
+    [DllImport("user32.dll", SetLastError=true)] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("user32.dll")] static extern IntPtr GetFocus();
+    [DllImport("user32.dll", SetLastError=true)] static extern IntPtr SetFocus(IntPtr window);
+    [DllImport("user32.dll", SetLastError=true)] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
+    [StructLayout(LayoutKind.Sequential)] struct GuiInfo { public uint Size,Flags; public IntPtr Active,Focus,Capture,MenuOwner,MoveSize,Caret; public Rect CaretRect; }
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
@@ -253,6 +261,28 @@ public static class FeatherNativeHost {
             Thread.Sleep((int)Math.Min(25,Math.Max(1,timeoutMs-clock.ElapsedMilliseconds)));
         }
     }
+    static IntPtr PrivateControl(AutomationElement e, params string[] classes) {
+        if(!PrivateDesktop) return IntPtr.Zero;
+        var handle=new IntPtr((long)(uint)e.Current.NativeWindowHandle);
+        if(handle==IntPtr.Zero || !IsChild(RootHandle,handle)) return IntPtr.Zero;
+        var name=new StringBuilder(256);GetClassName(handle,name,256);
+        foreach(string candidate in classes) if(string.Equals(name.ToString(),candidate,StringComparison.OrdinalIgnoreCase)) return handle;
+        return IntPtr.Zero;
+    }
+    static void FocusPrivateControl(IntPtr handle) {
+        // Both queues belong to this worker's private desktop. Never attach to
+        // the user's input desktop; virtual controls retain their UIA pattern.
+        GetFocus(); // Ensure that this thread has a USER message queue.
+        uint from=GetCurrentThreadId(),to=GetWindowThreadProcessId(handle,IntPtr.Zero);
+        bool attached=from!=to;
+        if(to==0 || attached && !AttachThreadInput(from,to,true)) throw new InvalidOperationException("cannot join private control input queue");
+        try {
+            SetFocus(handle);
+            if(GetFocus()!=handle) throw new InvalidOperationException("private control focus verification failed");
+        } finally { if(attached) AttachThreadInput(from,to,false); }
+        var info=new GuiInfo();info.Size=(uint)Marshal.SizeOf(typeof(GuiInfo));
+        if(!GetGUIThreadInfo(to,ref info) || info.Focus!=handle) throw new InvalidOperationException("private control focus did not persist after detaching input queue");
+    }
     static Dictionary<string, object> Dispatch(Dictionary<string, object> r) {
         string method=S(r,"method"); if (method=="ping") return Result("pong",true);
         if(method=="capture") return Capture(r);
@@ -269,7 +299,10 @@ public static class FeatherNativeHost {
         }
         if (!e.Current.IsEnabled) throw new InvalidOperationException("control is disabled");
         switch(method) {
-        case "focus": e.SetFocus(); return Result("focused",true);
+        case "focus":
+            var focusHandle=PrivateControl(e,"Edit","Button","ComboBox","ListBox","SysListView32","SysTreeView32");
+            if(focusHandle!=IntPtr.Zero) FocusPrivateControl(focusHandle); else e.SetFocus();
+            return Result("focused",true);
         case "invoke":
             var box=e.Current.BoundingRectangle;var origin=new Point();ClientToScreen(RootHandle,ref origin);
             var invoked=Result("invoked",true);
@@ -299,7 +332,14 @@ public static class FeatherNativeHost {
             var value=(ValuePattern)p; if (value.Current.IsReadOnly) throw new InvalidOperationException("control is read-only");
             string expected=S(r,"text");
             int timeout=r.ContainsKey("timeoutMs") ? (int)Math.Min(1500,Math.Max(0,N(r,"timeoutMs"))) : 1500;
-            if (!WriteAndVerify(()=>value.SetValue(expected),()=>value.Current.Value,expected,timeout)) return new Dictionary<string,object>{{"ok",false},{"code","verification_failed"},{"error","text verification failed after waiting for read-back; the write was not replayed"},{"handle",(long)(uint)e.Current.NativeWindowHandle}};
+            var editHandle=PrivateControl(e,"Edit");
+            Action write=()=>value.SetValue(expected);
+            if(editHandle!=IntPtr.Zero) write=()=>{
+                UIntPtr accepted;
+                if(SendMessageTimeout(editHandle,0x000C,UIntPtr.Zero,expected,0x0022,(uint)Math.Max(1,timeout),out accepted)==IntPtr.Zero || accepted==UIntPtr.Zero)
+                    throw new ActionRejected("private edit rejected text; the write was not replayed");
+            };
+            if (!WriteAndVerify(write,()=>value.Current.Value,expected,timeout)) return new Dictionary<string,object>{{"ok",false},{"code","verification_failed"},{"error","text verification failed after waiting for read-back; the write was not replayed"},{"handle",(long)(uint)e.Current.NativeWindowHandle}};
             return Result("verified",true);
         case "scroll":
             if (!e.TryGetCurrentPattern(ScrollPattern.Pattern,out p)) throw new Unsupported("control exposes no ScrollPattern");
