@@ -13,12 +13,14 @@ import (
 	"time"
 )
 
-const AppHelp = `feather app [--app ID] <command>
+const AppHelp = `feather app [--connection FILE] [--app ID] <command>
 
   Apps
-    launch PATH [ARGS...]  start an application and show it in the APP tab
+    launch [--mode isolated|compatibility] PATH [ARGS...]
+                          start in App Lab (private desktop by default)
     attach TITLE|PID       attach to an existing window by title substring or PID
     list                   list managed app instances
+    connections            list saved endpoint paths without credentials
     select ID              make an instance active
     close [ID]             close an app instance
     detach [ID]            restore an attached window without closing it
@@ -32,6 +34,7 @@ const AppHelp = `feather app [--app ID] <command>
     focus MARK|HWND|NAME   move focus to a control
     click MARK|HWND|NAME   click or invoke a control natively
     click X Y              click client coordinates
+    move X Y               move mouse cursor to client coordinates
     type MARK|HWND|NAME T  set text into an edit control or input field
     type TEXT              type at the focused control
     key KEY [MARK|HWND]    send a hotkey (Enter, Esc, Tab, F5, Ctrl+S)
@@ -47,6 +50,10 @@ const AppHelp = `feather app [--app ID] <command>
   Docking
     dock true W H [X Y]    dock into a positive-size native rectangle
     dock false            restore the isolated window's original placement
+
+  Child sessions (Windows isolation)
+    session-status         check Windows child session status
+    session-enable         legacy standalone admin command (no app connection)
 
   guide                    display the complete guide
 `
@@ -111,10 +118,23 @@ func CLI(args []string) error {
 		fmt.Print(Guide)
 		return nil
 	}
+	if args[0] == "connections" {
+		var connections []map[string]string
+		for _, c := range LoadConnections() {
+			connections = append(connections, map[string]string{"path": c.Path, "url": c.URL})
+		}
+		raw, _ := json.Marshal(connections)
+		return printResponse(raw)
+	}
 
 	req := Request{}
-	for len(args) >= 2 && (args[0] == "--app" || args[0] == "-a") {
-		req.App = args[1]
+	var connectionPath string
+	for len(args) >= 2 && (args[0] == "--app" || args[0] == "-a" || args[0] == "--connection") {
+		if args[0] == "--connection" {
+			connectionPath = args[1]
+		} else {
+			req.App = args[1]
+		}
 		args = args[2:]
 	}
 	if len(args) == 0 {
@@ -131,8 +151,15 @@ func CLI(args []string) error {
 
 	switch req.Action {
 	case "launch":
+		if len(args) >= 3 && args[1] == "--mode" {
+			req.Mode = args[2]
+			args = append([]string{args[0]}, args[3:]...)
+		}
 		if len(args) < 2 {
 			return fmt.Errorf("launch requires executable path")
+		}
+		if req.Mode != "" && req.Mode != "isolated" && req.Mode != "compatibility" {
+			return fmt.Errorf("launch mode must be isolated or compatibility")
 		}
 		req.Path = args[1]
 		if len(args) > 2 {
@@ -145,10 +172,12 @@ func CLI(args []string) error {
 		req.Target = args[1]
 	case "list", "unannotate", "guide":
 	case "select":
-		if len(args) < 2 {
+		if len(args) < 2 && req.App == "" {
 			return fmt.Errorf("select requires app ID")
 		}
-		req.App = args[1]
+		if len(args) >= 2 {
+			req.App = args[1]
+		}
 	case "close", "detach":
 		if len(args) >= 2 {
 			req.App = args[1]
@@ -177,6 +206,35 @@ func CLI(args []string) error {
 		if err = json.Unmarshal(raw, &req); err != nil {
 			return fmt.Errorf("invalid app request: %w", err)
 		}
+	case "session-status":
+		if os.Getenv("FEATHER_APP_URL") == "" {
+			status := GetChildSessionStatus()
+			raw, _ := json.MarshalIndent(status, "", "  ")
+			fmt.Println(string(raw))
+			return nil
+		}
+	case "session-enable":
+		if os.Getenv("FEATHER_APP_URL") == "" {
+			res, err := EnableChildSessions()
+			if err != nil {
+				return err
+			}
+			raw, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(raw))
+			return nil
+		}
+	case "move":
+		if len(args) < 3 {
+			return fmt.Errorf("move requires x y coordinates")
+		}
+		x, ex := strconv.ParseFloat(args[1], 64)
+		y, ey := strconv.ParseFloat(args[2], 64)
+		if ex != nil || ey != nil {
+			return fmt.Errorf("move coordinates must be numbers")
+		}
+		req.X = x
+		req.Y = y
+		req.Coordinates = true
 	case "click":
 		if len(args) < 2 {
 			return fmt.Errorf("click requires mark, handle, element name, ID, or x y coordinates")
@@ -310,12 +368,28 @@ func CLI(args []string) error {
 
 	endpoint := os.Getenv("FEATHER_APP_URL")
 	token := os.Getenv("FEATHER_APP_TOKEN")
+	if connectionPath != "" {
+		raw, err := os.ReadFile(connectionPath)
+		if err != nil {
+			return fmt.Errorf("read selected app connection: %w", err)
+		}
+		var c Connection
+		if json.Unmarshal(raw, &c) != nil || c.URL == "" || c.Token == "" {
+			return fmt.Errorf("invalid selected app connection")
+		}
+		endpoint, token = c.URL, c.Token
+	} else if endpoint == "" || token == "" {
+		if c, err := recoverConnection(body); err == nil {
+			endpoint = c.URL
+			token = c.Token
+		}
+	}
 
 	resp, respBytes, err := postAction(endpoint, token, body)
 	if err != nil {
 		// Delivery may already have happened. Never replay a write or probe
 		// another agent's connection with it. The harness must refresh its env.
-		return err
+		return fmt.Errorf("%w; if Feather restarted, use app connections and explicitly select the intended session with --connection FILE (the action was not retried)", err)
 	}
 	_ = resp
 	return printResponse(respBytes)

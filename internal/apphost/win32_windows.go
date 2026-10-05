@@ -4,10 +4,10 @@ package apphost
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/windows"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -107,6 +107,18 @@ var (
 	procBitBlt                 = modGdi32.NewProc("BitBlt")
 
 	procGetExitCodeProcess = modKernel32.NewProc("GetExitCodeProcess")
+
+	modDwmapi                 = syscall.NewLazyDLL("dwmapi.dll")
+	procDwmSetWindowAttribute = modDwmapi.NewProc("DwmSetWindowAttribute")
+
+	modOle32             = syscall.NewLazyDLL("ole32.dll")
+	procCoInitializeEx   = modOle32.NewProc("CoInitializeEx")
+	procCoCreateInstance = modOle32.NewProc("CoCreateInstance")
+)
+
+var (
+	clsidTaskbarList = windows.GUID{Data1: 0x56fdf344, Data2: 0xfd6d, Data3: 0x11d0, Data4: [8]byte{0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90}}
+	iidITaskbarList  = windows.GUID{Data1: 0x56fdf342, Data2: 0xfd6d, Data3: 0x11d0, Data4: [8]byte{0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90}}
 )
 
 const (
@@ -183,11 +195,18 @@ type bitmapInfo struct {
 }
 
 func findWindow(pid int, title string) (nativeHandle, string, error) {
+	return findWindowExcept(pid, title, nil)
+}
+
+func findWindowExcept(pid int, title string, exclude map[nativeHandle]bool) (nativeHandle, string, error) {
 	var bestHwnd uintptr
 	var bestTitle string
 	cleanTitle := strings.TrimSuffix(strings.ToLower(title), ".exe")
 
 	enumerateWindows(0, func(hwnd uintptr) uintptr {
+		if exclude[nativeHandle(hwnd)] {
+			return 1
+		}
 		ret, _, _ := procIsWindowVisible.Call(hwnd)
 		if ret == 0 {
 			return 1 // continue enumeration
@@ -242,6 +261,12 @@ func windowPID(h nativeHandle) int {
 	return int(pid)
 }
 
+func windowTitle(h nativeHandle) string {
+	var text [1024]uint16
+	procGetWindowTextW.Call(uintptr(h), uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)))
+	return windows.UTF16ToString(text[:])
+}
+
 func windowHandles() map[nativeHandle]bool {
 	out := map[nativeHandle]bool{}
 	enumerateWindows(0, func(h uintptr) uintptr { out[nativeHandle(h)] = true; return 1 })
@@ -251,7 +276,7 @@ func windowHandles() map[nativeHandle]bool {
 // Follow child processes and freshly created windows of the same executable.
 // Broker launchers such as calc.exe may exit before the real UI is created.
 func findLaunchedWindow(pid int, path string, before map[nativeHandle]bool) (nativeHandle, string, error) {
-	if h, t, err := findWindow(pid, ""); err == nil && !before[h] {
+	if h, t, err := findWindowExcept(pid, "", before); err == nil {
 		return h, t, nil
 	}
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
@@ -286,7 +311,7 @@ func findLaunchedWindow(pid int, path string, before map[nativeHandle]bool) (nat
 		if !family[p.id] && p.name != name && !(name == "calc.exe" && (p.name == "win32calc.exe" || p.name == "calculatorapp.exe")) {
 			continue
 		}
-		if h, t, e := findWindow(p.id, ""); e == nil && !before[h] {
+		if h, t, e := findWindowExcept(p.id, "", before); e == nil {
 			if candidate != 0 && candidate != h {
 				return 0, "", fmt.Errorf("launcher created multiple candidate windows")
 			}
@@ -354,15 +379,7 @@ func (c *captureContext) captureFrame(hwnd uintptr, quality, maxWidth int, revis
 	if err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(res)
-	if err != nil {
-		return nil, err
-	}
-	var frame FrameResult
-	if err := json.Unmarshal(raw, &frame); err != nil {
-		return nil, err
-	}
-	return &frame, nil
+	return nativeFrameResult(res), nil
 }
 
 type windowState struct {
@@ -450,6 +467,31 @@ func isolateWindow(h nativeHandle, parent nativeHandle) {
 	// Preserve the application's size. Forcing a fixed-size utility into a
 	// 1024x768 window leaves a tiny UI surrounded by a large blank preview.
 	procSetWindowPos.Call(hwnd, 0, ^uintptr(31999), ^uintptr(31999), 0, 0, 0x0001 /* SWP_NOSIZE */ |swpNoZOrder|swpNoActivate|swpFrameChanged|swpShowWindow)
+	removeFromTaskbar(hwnd)
+}
+
+func removeFromTaskbar(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	var exclude uint32 = 1
+	procDwmSetWindowAttribute.Call(hwnd, 12 /* DWMWA_EXCLUDED_FROM_PEEK */, uintptr(unsafe.Pointer(&exclude)), 4)
+
+	procCoInitializeEx.Call(0, 0x2 /* COINIT_APARTMENTTHREADED */)
+	var punk uintptr
+	hr, _, _ := procCoCreateInstance.Call(
+		uintptr(unsafe.Pointer(&clsidTaskbarList)),
+		0,
+		1, // CLSCTX_INPROC_SERVER
+		uintptr(unsafe.Pointer(&iidITaskbarList)),
+		uintptr(unsafe.Pointer(&punk)),
+	)
+	if hr == 0 && punk != 0 {
+		vtbl := *(**[8]uintptr)(unsafe.Pointer(punk))
+		syscall.SyscallN(vtbl[3], punk)       // HrInit
+		syscall.SyscallN(vtbl[5], punk, hwnd) // DeleteTab
+		syscall.SyscallN(vtbl[2], punk)       // Release
+	}
 }
 func postWindowClose(h nativeHandle) {
 	if h != 0 {
@@ -515,17 +557,22 @@ func inspectElements(ctx context.Context, h nativeHandle, pid int) ([]UIElement,
 // action before reporting an error. Only a definite unsupported pattern can
 // use a verified classic Win32 fallback.
 func clickElement(ctx context.Context, h nativeHandle, pid int, elem UIElement) error {
-	_, err := uiaInvoke(ctx, uintptr(h), pid, elem)
+	_, err := invokeElement(ctx, h, pid, elem)
+	return err
+}
+
+func invokeElement(ctx context.Context, h nativeHandle, pid int, elem UIElement) (map[string]any, error) {
+	res, err := uiaInvoke(ctx, uintptr(h), pid, elem)
 	if unsupportedPattern(err) && elem.Handle != 0 && elem.Ref == "" {
 		if err := validateControlHandle(h, elem.Handle); err != nil {
-			return err
+			return nil, err
 		}
 		if !strings.EqualFold(controlClass(elem.Handle), "Button") {
-			return err
+			return nil, err
 		}
-		return clickHandle(elem.Handle)
+		return map[string]any{"invoked": true}, clickHandle(elem.Handle)
 	}
-	return err
+	return res, err
 }
 func typeElement(ctx context.Context, h nativeHandle, pid int, elem UIElement, text string) error {
 	handle, err := uiaSetValue(ctx, uintptr(h), pid, elem, text)
@@ -860,10 +907,40 @@ func sendWindowClick(h nativeHandle, x, y float64) error {
 	return sendWindowMouse(h, x, y, "left", 1)
 }
 
+func sendWindowMouseMove(h nativeHandle, x, y float64) error {
+	hwnd := uintptr(activeWindow(h))
+	if hwnd == 0 {
+		return errors.New("no window target")
+	}
+	if err := validateMousePoint(hwnd, x, y); err != nil {
+		return err
+	}
+	target, pt := childAtPoint(hwnd, x, y)
+	lParam := (uintptr(uint16(pt.Y)) << 16) | uintptr(uint16(pt.X))
+	if ok, _, err := procPostMessageW.Call(target, wmMouseMove, 0, lParam); ok == 0 {
+		return fmt.Errorf("mouse move rejected: %w", err)
+	}
+	return nil
+}
+
+func validateMousePoint(hwnd uintptr, x, y float64) error {
+	var bounds rect
+	if ok, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&bounds))); ok == 0 {
+		return errors.New("app window unavailable")
+	}
+	if math.IsNaN(x) || math.IsNaN(y) || math.IsInf(x, 0) || math.IsInf(y, 0) || x < 0 || y < 0 || x >= float64(bounds.Right) || y >= float64(bounds.Bottom) || x > 32767 || y > 32767 {
+		return errors.New("mouse coordinates must be inside the app client area")
+	}
+	return nil
+}
+
 func sendWindowMouse(h nativeHandle, x, y float64, button string, clicks int) error {
 	hwnd := uintptr(activeWindow(h))
 	if hwnd == 0 {
 		return errors.New("no window target")
+	}
+	if err := validateMousePoint(hwnd, x, y); err != nil {
+		return err
 	}
 
 	target, pt := childAtPoint(hwnd, x, y)

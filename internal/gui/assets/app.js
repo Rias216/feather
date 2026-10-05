@@ -2586,7 +2586,7 @@ function drawSidebar(s, returnFocus = false) {
       tab(side.tab, "tiles", "Changes", side.repo?.total || 0) +
         tab(side.tab, "review", "Review", 0) +
         tab(side.tab, "browser", "Browser", (side.browserTabs || []).length) +
-        tab(side.tab, "app", "App", (side.appInstances || []).length) +
+        tab(side.tab, "app", "App Lab", (side.appInstances || []).length) +
         tab(side.tab, "activity", "Activity", 0),
     )
   ) {
@@ -3770,17 +3770,21 @@ appHost.innerHTML =
   `<button class="app-back" data-side-tab="tiles" aria-label="Back to sidebar" title="Back to sidebar — your apps stay open">${chromeIcon("back")}<span><span class="app-back-prefix">Back to </span>Sidebar</span></button>` +
   `<button class="app-help side-icon" id="app-help-btn" aria-label="Toggle Guide" title="Toggle Guide">?</button>` +
   `<button class="side-icon" id="app-inspect-btn" aria-label="Show app controls" title="Inspect app controls">${chromeIcon("select")}</button>` +
+  `<button id="app-fit-btn" class="app-fit" aria-pressed="false" title="Resize the app to fit this view, then follow changes to the view size">Fit app</button>` +
   `<div class="app-tabs" id="agent-app-tabs"></div>` +
+  `<span id="app-stream-status" class="app-stream-status" title="Time to capture and receive the latest preview">Connecting</span>` +
   `</div>` +
-  `<form id="app-open" class="app-open"><input id="app-open-target" placeholder="Executable, window title or PID" aria-label="Executable, window title or PID" required><button id="app-launch" type="submit">Launch</button><button id="app-attach" type="button">Attach</button></form>` +
+  `<form id="app-open" class="app-open"><input id="app-open-target" placeholder="Executable, window title or PID" aria-label="Executable, window title or PID" required><select id="app-launch-mode" aria-label="App launch mode"><option value="isolated">Private desktop</option><option value="compatibility">Compatibility</option></select><button id="app-launch" type="submit">Launch</button><button id="app-attach" type="button" title="Attach an existing window in compatibility mode">Attach</button></form>` +
+  `<div id="app-recents" class="app-recents" aria-label="Recently launched apps"></div>` +
+  `<p id="app-isolation" class="app-isolation" role="status">Private desktop keeps windows, focus and input away from your desktop. Apps retain file and network access.</p>` +
   `<div class="app-view" id="app-viewport" tabindex="0" aria-label="Native application view">` +
   `<canvas id="app-canvas" hidden></canvas>` +
   `<img id="app-image" draggable="false" alt="App frame" hidden>` +
   `<div id="app-pins"></div>` +
-  `<div class="app-blank" id="app-blank"></div>` +
+  `<div class="app-blank" id="app-blank"></div>` + `<div id="app-cursor" class="app-cursor" hidden aria-hidden="true"><svg class="app-cursor-arrow" viewBox="0 0 24 24" width="22" height="22"><path d="M4 2 L20 10 L12 13 L8 21 Z" fill="var(--accent)" stroke="#0b0f19" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="app-cursor-badge" id="app-cursor-badge"></span></div><div id="app-cursor-ripple" class="app-cursor-ripple" hidden aria-hidden="true"></div>` +
   `</div>` +
   `<section id="app-controls" hidden aria-label="Native controls">` +
-  `<div class="app-controls-head"><b>Controls</b><input id="app-control-search" type="search" placeholder="Find a control" aria-label="Find a native control"><button id="app-control-refresh" title="Refresh controls">Refresh</button></div>` +
+  `<div class="app-controls-head"><b>Controls</b><input id="app-control-search" type="search" placeholder="Find a control · Ctrl+Shift+F" aria-label="Find a native control"><button id="app-control-refresh" title="Refresh controls">Refresh</button></div>` +
   `<p id="app-control-status" role="status" hidden></p>` +
   `<div id="app-control-list"></div></section>` +
   `<div class="app-feedback" id="app-feedback" role="status" hidden></div>` +
@@ -3795,8 +3799,13 @@ const appImage = appHost.querySelector("#app-image");
 const appBlank = appHost.querySelector("#app-blank");
 const appTabsEl = appHost.querySelector("#agent-app-tabs");
 const appPins = appHost.querySelector("#app-pins");
+const appCursor = appHost.querySelector("#app-cursor");
+const appCursorBadge = appHost.querySelector("#app-cursor-badge");
+const appCursorRipple = appHost.querySelector("#app-cursor-ripple");
 const appFeedbackEl = appHost.querySelector("#app-feedback");
 const appNote = appHost.querySelector("#app-note");
+let appNoteAction = "";
+let appNoteTimer = 0;
 const appGuide = appHost.querySelector("#app-guide");
 const appHelpBtn = appHost.querySelector("#app-help-btn");
 const appInspectBtn = appHost.querySelector("#app-inspect-btn");
@@ -3804,11 +3813,36 @@ const appControls = appHost.querySelector("#app-controls");
 const appControlList = appHost.querySelector("#app-control-list");
 const appControlSearch = appHost.querySelector("#app-control-search");
 const appControlStatus = appHost.querySelector("#app-control-status");
+const appControlRefresh = appHost.querySelector("#app-control-refresh");
 const appInspectionDetails = new Map();
 const appOpen = appHost.querySelector("#app-open");
 const appOpenTarget = appHost.querySelector("#app-open-target");
+const appLaunchMode = appHost.querySelector("#app-launch-mode");
+const appIsolation = appHost.querySelector("#app-isolation");
+const appStreamStatus = appHost.querySelector("#app-stream-status");
+const appFitBtn = appHost.querySelector("#app-fit-btn");
+const appFitSizes = new Map();
+let appFitTimer = 0;
 const appLaunch = appHost.querySelector("#app-launch");
 const appAttach = appHost.querySelector("#app-attach");
+const appRecentsEl = appHost.querySelector("#app-recents");
+const appRecentKey = "feather.appRecents";
+let appRecents = [];
+try {
+  const saved = JSON.parse(localStorage.getItem(appRecentKey) || "[]");
+  if (Array.isArray(saved)) appRecents = saved.filter((item) => typeof item?.path === "string" && item.path.trim() && item.path.length <= 4096 && ["isolated", "compatibility"].includes(item.mode)).slice(0, 6);
+} catch { /* Launch history is optional. */ }
+function renderAppRecents() {
+  paint(appRecentsEl, appRecents.length
+    ? `<span>Recent</span>` + appRecents.map((item, index) => `<button type="button" data-app-recent="${index}" title="${esc(item.path)} · ${item.mode === "isolated" ? "Private desktop" : "Compatibility"}"${appOpenRequest ? " disabled" : ""}>${esc(item.path.split(/[\\/]/).pop())}</button>`).join("")
+    : `<button type="button" data-app-starter${appOpenRequest ? " disabled" : ""}>Try Notepad</button><span>Or enter an app above</span>`);
+}
+function rememberAppLaunch(job) {
+  if (job?.action !== "launch") return;
+  appRecents = [job, ...appRecents.filter((item) => item.path !== job.path || item.mode !== job.mode)].slice(0, 6);
+  try { localStorage.setItem(appRecentKey, JSON.stringify(appRecents.map(({ path, mode }) => ({ path, mode })))); } catch { /* Optional history. */ }
+  renderAppRecents();
+}
 
 if (appHelpBtn) {
   appHelpBtn.addEventListener("click", () => {
@@ -3837,11 +3871,61 @@ let appActivityTimer = 0;
 const appFrames = new Map();
 const appElements = new Map();
 const appFrameInfo = new Map();
+const appPaintedInfo = new Map();
 const appObservedActive = new Map();
+const appWindowIdentities = new Map();
+const appRequestWindows = new Map();
 const appInputQueue = [];
 let appInputRequest = "";
 let appInputWatchdog = 0;
 let appInputBlocked = false;
+let appGesture = null;
+let appHeldPointer = null;
+let appWheelRemainder = { x: 0, y: 0 };
+const appPointerSequences = new Map();
+let appCursorBadgeTimer = 0;
+let appDecodeJob = null;
+const appControlDrafts = new Map();
+const appControlPages = new Map();
+const appInspectRequests = new Map();
+
+function updateAppCursor(nativeX, nativeY, label = "", triggerRipple = false) {
+  if (!activeApp || appHost.hidden || !appCursor) return;
+  const target = (appCanvas && !appCanvas.hidden) ? appCanvas : appImage;
+  const rect = target.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const info = appPaintedInfo.get(activeApp);
+  const imgW = info?.nativeWidth || target.width || target.naturalWidth || 800;
+  const imgH = info?.nativeHeight || target.height || target.naturalHeight || 600;
+  if (!imgW || !imgH) return;
+
+  const scaleX = rect.width / imgW;
+  const scaleY = rect.height / imgH;
+  const vpRect = appViewport.getBoundingClientRect();
+  const screenX = (rect.left - vpRect.left) + nativeX * scaleX;
+  const screenY = (rect.top - vpRect.top) + nativeY * scaleY;
+
+  appCursor.style.transform = `translate(${Math.round(screenX)}px, ${Math.round(screenY)}px)`;
+  if (label && appCursorBadge) {
+    appCursorBadge.textContent = label;
+    setHidden(appCursorBadge, false);
+    clearTimeout(appCursorBadgeTimer);
+    appCursorBadgeTimer = setTimeout(() => setHidden(appCursorBadge, true), 1600);
+  } else if (appCursorBadge) {
+    setHidden(appCursorBadge, true);
+  }
+  setHidden(appCursor, false);
+
+  if (triggerRipple && appCursorRipple) {
+    appCursorRipple.style.transform = `translate(${Math.round(screenX)}px, ${Math.round(screenY)}px)`;
+    setHidden(appCursorRipple, false);
+    appCursorRipple.classList.remove("active");
+    void appCursorRipple.offsetWidth;
+    appCursorRipple.classList.add("active");
+    setTimeout(() => setHidden(appCursorRipple, true), 400);
+  }
+}
+
 
 const allApps = () => state?.sidebar?.appInstances || [];
 const appById = (id) => allApps().find((a) => a.id === id);
@@ -3850,22 +3934,45 @@ const appSend = (request, app = activeApp) => {
   const owner = appById(app)?.owner || focusedOwner();
   if (!owner) return;
   const requestId = "app-" + ++appSequence;
+  const window = request.window || appById(app)?.hwnd || 0;
+  if (app && window) {
+    request = { ...request, window };
+    appRequestWindows.set(requestId, { app, window });
+    if (appRequestWindows.size > 128) appRequestWindows.delete(appRequestWindows.keys().next().value);
+  }
   send({ t: "appAction", session: appSession, requestId, owner, appRequest: app ? { ...request, app } : request });
   return requestId;
 };
 let appOpenRequest = "";
+let appOpenJob = null;
+renderAppRecents();
 function openNativeApp(action) {
   const target = appOpenTarget.value.trim();
   if (!target || appOpenRequest) return;
-  appOpenRequest = appSend({ action, ...(action === "launch" ? { path: target } : { target }) }, "") || "";
+  appOpenJob = { action, path: target, mode: appLaunchMode.value || "isolated" };
+  appOpenRequest = appSend({ action, ...(action === "launch" ? { path: target, mode: appOpenJob.mode } : { target }) }, "") || "";
   appLaunch.disabled = appAttach.disabled = !!appOpenRequest;
+  appLaunch.textContent = appOpenRequest && action === "launch" ? "Launching…" : "Launch";
+  appAttach.textContent = appOpenRequest && action === "attach" ? "Attaching…" : "Attach";
+  renderAppRecents();
+  if (!appOpenRequest) appFeedback("Select an agent to open an app.");
 }
 appOpen.addEventListener("submit", (event) => { event.preventDefault(); openNativeApp("launch"); });
 appAttach.addEventListener("click", () => openNativeApp("attach"));
+appRecentsEl.addEventListener("click", (event) => {
+  const recent = event.target.closest("[data-app-recent]");
+  const item = recent ? appRecents[Number(recent.dataset.appRecent)] : event.target.closest("[data-app-starter]") ? { path: "notepad.exe", mode: "isolated" } : null;
+  if (!item || appOpenRequest) return;
+  appOpenTarget.value = item.path;
+  appLaunchMode.value = item.mode;
+  openNativeApp("launch");
+});
 
 // Inputs use a separate, acknowledged lane so click → text → shortcut stays
 // ordered without waiting for frame capture. Adjacent queued text is batched.
 function resetAppInput() {
+  cancelAppGesture();
+  appWheelRemainder = { x: 0, y: 0 };
   appInputQueue.length = 0;
   appInputRequest = "";
   appInputBlocked = false;
@@ -3875,7 +3982,12 @@ function resetAppInput() {
 function queueAppInput(request) {
   if (!appFrameReady() || appInputBlocked) return;
   const last = appInputQueue.at(-1);
-  if (request.action === "type" && !request.ref && !request.mark && !request.handle && !request.elementId && last?.request.action === "type" && !last.request.ref && !last.request.mark && !last.request.handle && !last.request.elementId && last.app === activeApp && last.request.text.length + request.text.length <= 4096) {
+  if (request.action === "pointer" && request.phase === "move" && last?.request.action === "pointer" && last.request.phase === "move" && last.app === activeApp) {
+    last.request = request;
+  } else if (request.action === "scroll" && last?.request.action === "scroll" && last.app === activeApp && last.request.key === request.key && Math.abs(last.request.wheelDelta + request.wheelDelta) <= 32767) {
+    last.request = { ...request, wheelDelta: last.request.wheelDelta + request.wheelDelta };
+    if (!last.request.wheelDelta) appInputQueue.pop();
+  } else if (request.action === "type" && !request.ref && !request.mark && !request.handle && !request.elementId && last?.request.action === "type" && !last.request.ref && !last.request.mark && !last.request.handle && !last.request.elementId && last.app === activeApp && last.request.text.length + request.text.length <= 4096) {
     last.request.text += request.text;
   } else {
     if (appInputQueue.length >= 256) {
@@ -3898,6 +4010,7 @@ function drainAppInput() {
       // Never retry an input whose outcome is unknown, or overtake it.
       appInputBlocked = true;
       appInputQueue.length = 0;
+      cancelAppGesture();
       appFeedback("App input timed out. Waiting for the application to respond.");
     }, 6000);
     return;
@@ -3906,7 +4019,7 @@ function drainAppInput() {
 
 function notifyAppActivity(delay = 100) {
   appLastInteract = Date.now();
-  appFrameInterval = 120;
+  appFrameInterval = 16;
   clearTimeout(appActivityTimer);
   appActivityTimer = setTimeout(() => {
     // A click or keypress should refresh promptly, but never stack a second
@@ -3937,12 +4050,28 @@ function syncAppSidebar(s) {
     resetAppInput();
     appFrames.clear();
     appFrameInfo.clear();
+    appPaintedInfo.clear();
     appElements.clear();
     appInspectionDetails.clear();
     appObservedActive.clear();
+    appWindowIdentities.clear();
+    appRequestWindows.clear();
+    appPointerSequences.clear();
+    appFitSizes.clear();
+    appControlDrafts.clear();
+    appControlPages.clear();
+    appInspectRequests.clear();
+    resetAppDecode();
+    appFrameInterval = 100;
+    appLastInteract = 0;
+    setHidden(appCursor, true);
     appRequestedSelection = "";
     appOpenRequest = "";
+    appOpenJob = null;
     appLaunch.disabled = appAttach.disabled = false;
+    appLaunch.textContent = "Launch";
+    appAttach.textContent = "Attach";
+    renderAppRecents();
     if (appImage.getAttribute("src")) appImage.removeAttribute("src");
     if (appCanvas && appCtx) appCtx.clearRect(0, 0, appCanvas.width, appCanvas.height);
   }
@@ -3952,6 +4081,34 @@ function syncAppSidebar(s) {
   setHidden(appHost, !(side.open && side.tab === "app"));
 
   const live = new Set(apps.map((a) => a.id));
+  for (const id of appFitSizes.keys()) if (!live.has(id)) appFitSizes.delete(id);
+  for (const id of appWindowIdentities.keys()) if (!live.has(id)) appWindowIdentities.delete(id);
+  for (const app of apps) {
+    const identity = `${app.pid || 0}:${app.hwnd || 0}`;
+    const previous = appWindowIdentities.get(app.id);
+    appWindowIdentities.set(app.id, identity);
+    if (previous === undefined || previous === identity) continue;
+    appFrames.delete(app.id);
+    appFrameInfo.delete(app.id);
+    appPaintedInfo.delete(app.id);
+    if (appFitSizes.has(app.id)) appFitSizes.set(app.id, "");
+    appElements.delete(app.id);
+    appInspectionDetails.delete(app.id);
+    appControlDrafts.delete(app.id);
+    appControlPages.delete(app.id);
+    appInspectRequests.delete(app.id);
+    appPointerSequences.delete(app.id);
+    if (appFrameTab === app.id) resetAppFrame();
+    if (app.id === activeApp) {
+      resetAppDecode();
+      resetAppInput();
+      previousApp = "";
+      renderAppControls(null);
+      paint(appPins, "");
+      setHidden(appCursor, true);
+      setHidden(appCursorRipple, true);
+    }
+  }
   if (appRequestedSelection && live.has(appRequestedSelection)) {
     resetAppFrame();
     activeApp = appRequestedSelection;
@@ -3960,7 +4117,10 @@ function syncAppSidebar(s) {
   for (const id of appFrames.keys()) if (!live.has(id)) appFrames.delete(id);
   for (const id of appElements.keys()) if (!live.has(id)) appElements.delete(id);
   for (const id of appInspectionDetails.keys()) if (!live.has(id)) appInspectionDetails.delete(id);
+  for (const cache of [appControlDrafts, appControlPages, appInspectRequests]) for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
   for (const id of appFrameInfo.keys()) if (!live.has(id)) appFrameInfo.delete(id);
+  for (const id of appPaintedInfo.keys()) if (!live.has(id)) appPaintedInfo.delete(id);
+  for (const id of appPointerSequences.keys()) if (!live.has(id)) appPointerSequences.delete(id);
   if (appFrameTab && !live.has(appFrameTab)) resetAppFrame();
 
   if (appOwner !== (side.appOwner || "")) {
@@ -3983,12 +4143,15 @@ function syncAppSidebar(s) {
   if (!live.has(activeApp)) {
     activeApp = apps.find((a) => a.active)?.id || apps[0]?.id || "";
   }
-  appInspectBtn.disabled = !activeApp;
+  appInspectBtn.disabled = !activeApp || appInspectRequests.has(activeApp);
+  appFitBtn.disabled = !activeApp;
+  appFitBtn.setAttribute("aria-pressed", String(appFitSizes.has(activeApp)));
   const markedApp = !!appElements.get(activeApp)?.length;
   appInspectBtn.setAttribute("aria-pressed", String(markedApp));
   appInspectBtn.setAttribute("aria-label", markedApp ? "Hide app controls" : "Show app controls");
 
   if (appHost.hidden) {
+    cancelAppGesture();
     clearTimeout(appFrameTimer);
     appFrameTimer = 0;
     appInputQueue.length = 0;
@@ -4011,10 +4174,19 @@ function syncAppSidebar(s) {
   );
 
   if (previousApp !== activeApp) {
+    resetAppDecode();
+    appFrameInterval = 100;
+    appLastInteract = 0;
+    appControlSearch.value = "";
+    clearTimeout(appNoteTimer);
+    setHidden(appNote, true);
     previousApp = activeApp;
     resetAppInput();
     appShown = "";
     appMarksShown = null;
+    setHidden(appCursor, true);
+    setHidden(appCursorRipple, true);
+    appPointerSequences.delete(activeApp);
     setHidden(appFeedbackEl, true);
     renderAppControls(appElements.get(activeApp));
     const saved = activeApp ? appFrames.get(activeApp) : "";
@@ -4026,11 +4198,12 @@ function syncAppSidebar(s) {
       setHidden(appBlank, false);
       paint(appPins, "");
     }
-    if (wasHidden && activeApp && !appHost.hidden) renderAppMarks(appElements.get(activeApp));
+  if (wasHidden && activeApp && !appHost.hidden) renderAppMarks(appElements.get(activeApp));
   }
 
   const has = Boolean(activeApp && appFrames.has(activeApp));
   if (!has) {
+    appStreamStatus.textContent = activeApp ? "Connecting" : "";
     setHidden(appCanvas || appImage, true);
     setHidden(appBlank, false);
     paint(appPins, "");
@@ -4039,8 +4212,8 @@ function syncAppSidebar(s) {
       apps.length
         ? `<b>Connecting to ${esc(appById(activeApp)?.title || appById(activeApp)?.name || "app")}…</b><span>Waiting for window frame</span>`
         : `<div class="app-empty-icon">${chromeIcon("app")}</div>` +
-          `<b>Native App Host</b>` +
-          `<span>Launch or attach apps from your agent terminal using <code>feather app launch &lt;path&gt;</code>.</span>`
+          `<b>App Lab</b>` +
+          `<span>Enter an executable above or try Notepad.<br>Click the preview to type, drag and scroll.</span>`
     );
   } else if (!appShown) {
     // A cached frame that has not been painted yet (tab switch, session
@@ -4052,7 +4225,17 @@ function syncAppSidebar(s) {
   }
 
   if (side.open && side.tab === "app" && activeApp && !appHost.hidden) {
+    const app = appById(activeApp);
+    appIsolation.textContent = app?.mode === "compatibility"
+      ? "Compatibility mode · offscreen window on your desktop. Native docking is available."
+      : "Private desktop · separate windows and input, no taskbar entry. Apps retain file and network access.";
+    const cursor = app?.cursor;
+    if (cursor && appFrames.has(activeApp) && appPointerSequences.get(activeApp) !== cursor.sequence) {
+      appPointerSequences.set(activeApp, cursor.sequence);
+      updateAppCursor(cursor.x, cursor.y, cursor.action === "click" ? "Agent click" : "Agent move", cursor.action === "click");
+    }
     scheduleAppFrame();
+    scheduleAppFit();
   } else {
     clearTimeout(appFrameTimer);
     appFrameTimer = 0;
@@ -4066,8 +4249,9 @@ function appFrameReady() {
 
 // Adaptive frame rate: near-real-time while the user is interacting, easing
 // back when the frame is unchanged so an idle app costs almost nothing.
-let appFrameInterval = 400;
+let appFrameInterval = 100;
 let appLastInteract = 0;
+const appInteracting = () => appLastInteract > 0 && Date.now() - appLastInteract < 2500;
 
 function scheduleAppFrame(delay = appFrameInterval) {
   if (!appFrameReady()) {
@@ -4075,17 +4259,19 @@ function scheduleAppFrame(delay = appFrameInterval) {
     appFrameTimer = 0;
     return;
   }
-  if (appFrameTimer || appFrameTab) return;
+  if (appFrameTimer || appFrameTab || appDecodeJob) return;
   // While the user is clicking/typing, poll briskly; idle, relax to a slow drip.
-  const interacting = Date.now() - appLastInteract < 2500;
-  const effDelay = interacting ? Math.min(delay, 120) : delay;
+  const interacting = appInteracting();
+  const effDelay = interacting ? Math.min(delay, 50) : delay;
   appFrameTimer = setTimeout(() => {
     appFrameTimer = 0;
-    if (!appFrameReady() || appFrameTab) return;
+    if (!appFrameReady() || appFrameTab || appDecodeJob) return;
     lastAppFrame = Date.now();
     appFrameTab = activeApp;
-    const maxWidth = Math.min(1280, Math.max(320, Math.round(appViewport.getBoundingClientRect().width * (window.devicePixelRatio || 1))));
-    appFrameRequest = appSend({ action: "frame", maxWidth, quality: 70, revision: appFrameInfo.get(appFrameTab)?.revision || "" }, appFrameTab);
+    // Spend less time encoding moving pixels; refine text after input settles.
+    const moving = appInteracting();
+    const maxWidth = Math.min(moving ? 1280 : 2048, Math.max(320, Math.round(appViewport.getBoundingClientRect().width * (window.devicePixelRatio || 1))));
+    appFrameRequest = appSend({ action: "frame", maxWidth, quality: moving ? 70 : 82, revision: appFrameInfo.get(appFrameTab)?.revision || "" }, appFrameTab);
     if (!appFrameRequest) {
       appFrameTab = "";
       return;
@@ -4097,6 +4283,11 @@ function scheduleAppFrame(delay = appFrameInterval) {
   }, Math.max(0, effDelay - (Date.now() - lastAppFrame)));
 }
 
+function resetAppDecode() {
+  if (appDecodeJob) clearTimeout(appDecodeJob.watchdog);
+  appDecodeJob = null;
+}
+
 function showAppFrame(src) {
   if (!src || src === appShown) return;
   // Decode only when the pixels actually changed. syncAppSidebar runs on
@@ -4104,10 +4295,17 @@ function showAppFrame(src) {
   // data URL there kept the main thread busy and made the tab feel stuck.
   appShown = src;
   const shownApp = activeApp, shownSession = appSession;
+  const shownInfo = appFrameInfo.get(shownApp);
   const temp = new Image();
+  temp.decoding = "async";
+  resetAppDecode();
+  const job = { app: shownApp, session: shownSession, started: Date.now(), watchdog: 0 };
+  appDecodeJob = job;
   temp.onload = () => {
-    if (appShown !== src || activeApp !== shownApp || appSession !== shownSession) return;
-    if (temp.naturalWidth <= 0 || temp.naturalHeight <= 0) return;
+    if (appDecodeJob !== job || appShown !== src || activeApp !== shownApp || appSession !== shownSession) return;
+    if (temp.naturalWidth <= 0 || temp.naturalHeight <= 0) { temp.onerror(); return; }
+    resetAppDecode();
+    appPaintedInfo.set(shownApp, shownInfo);
     if (appCanvas && appCtx) {
       if (appCanvas.width !== temp.naturalWidth || appCanvas.height !== temp.naturalHeight) {
         appCanvas.width = temp.naturalWidth;
@@ -4123,13 +4321,23 @@ function showAppFrame(src) {
       setHidden(appBlank, true);
     }
     renderAppMarks(appElements.get(activeApp));
+    const cursor = appById(activeApp)?.cursor;
+    if (cursor) updateAppCursor(cursor.x, cursor.y);
+    const decodeMs = Math.max(0, Date.now() - job.started);
+    appStreamStatus.title += ` · decode and paint: ${Math.round(decodeMs)} ms`;
+    // Capture follows painting: slow decoding cannot build a queue of images
+    // or keep replacing a frame before it ever reaches the canvas.
+    scheduleAppFrame();
   };
   temp.onerror = () => {
-    if (appShown !== src || activeApp !== shownApp || appSession !== shownSession) return;
+    if (appDecodeJob !== job || appShown !== src || activeApp !== shownApp || appSession !== shownSession) return;
+    resetAppDecode();
     appShown = "";
     appFrames.delete(shownApp);
     appFrameInfo.delete(shownApp);
+    scheduleAppFrame(200);
   };
+  job.watchdog = setTimeout(() => temp.onerror(), 6000);
   temp.src = src;
 }
 
@@ -4145,7 +4353,7 @@ function renderAppMarks(elements) {
   // The viewport can report zero while hidden or between frames; retry on the
   // next painted frame instead of pinning everything at the origin.
   if (rect.width <= 0 || rect.height <= 0) return;
-  const info = appFrameInfo.get(activeApp);
+  const info = appPaintedInfo.get(activeApp);
   const imgW = info?.nativeWidth || target.width || target.naturalWidth || 800;
   const imgH = info?.nativeHeight || target.height || target.naturalHeight || 600;
   if (!imgW || !imgH) return;
@@ -4175,17 +4383,29 @@ function renderAppMarks(elements) {
 }
 
 let appControlsRendered = "";
+let appControlsCache = null;
 function renderAppControls(elements) {
-  const query = (appControlSearch.value || "").toLowerCase();
+  const query = (appControlSearch.value || "").trim().toLowerCase();
   const details = appInspectionDetails.get(activeApp);
-  setHidden(appControls, !elements?.length && !details?.incomplete);
+  const limit = appControlPages.get(activeApp) || 80;
+  const inspecting = appInspectRequests.has(activeApp);
+  const previous = appControlsCache;
+  if (previous?.app === activeApp && previous.elements === elements && previous.details === details && previous.query === query && previous.limit === limit && previous.inspecting === inspecting) return;
+  appControlsCache = { app: activeApp, elements, details, query, limit, inspecting };
+  setHidden(appControls, elements == null && !details?.incomplete && !inspecting);
+  appControlRefresh.disabled = inspecting;
+  appControlRefresh.textContent = inspecting ? "Inspecting…" : "Refresh";
+  appInspectBtn.disabled = !activeApp || inspecting;
   const messages = [];
+  if (inspecting) messages.push("Finding app controls…");
   if (details?.truncated) messages.push(`Showing the first ${elements?.length || 0} controls.`);
   if (details?.incomplete) messages.push("Some controls were unavailable. Refresh to inspect again.");
+  const rows = (elements || []).filter((el) => [el.name, el.id, el.type, el.value, ...(el.patterns || [])].some((text) => String(text || "").toLowerCase().includes(query)));
+  if (rows.length > limit) messages.push(`Showing ${limit} of ${rows.length} matches. Search to narrow them down.`);
   appControlStatus.textContent = messages.join(" ");
   setHidden(appControlStatus, messages.length === 0);
-  const rows = (elements || []).filter((el) => [el.name, el.id, el.type, el.value].some((text) => String(text || "").toLowerCase().includes(query)));
-  const html = rows.map((el) => {
+  const drafts = appControlDrafts.get(activeApp);
+  const html = rows.slice(0, limit).map((el) => {
     const patterns = el.patterns || [];
     const invoke = patterns.some((p) => ["Invoke", "Toggle", "SelectionItem", "ExpandCollapse"].includes(p));
     const disabled = el.enabled === false ? " disabled" : "";
@@ -4195,19 +4415,65 @@ function renderAppControls(elements) {
       (el.value ? `<div class="app-control-value">${esc(el.value)}</div>` : "") +
       `<div class="app-control-actions"><button data-control-action="get"${disabled}>Read</button>` +
       (invoke ? `<button data-control-action="click"${disabled}>${patterns.includes("Toggle") ? "Toggle" : patterns.includes("SelectionItem") ? "Select" : patterns.includes("ExpandCollapse") ? "Expand" : "Invoke"}</button>` : "") +
-      (patterns.includes("Value") || ["Edit", "Document"].includes(el.type) || /edit/i.test(el.class || "") ? `<input data-control-value aria-label="Text for ${esc(label)}" value="${esc(el.value || "")}"${disabled}><button data-control-action="type"${disabled}>Set</button>` : "") +
+      (patterns.includes("Value") || ["Edit", "Document"].includes(el.type) || /edit/i.test(el.class || "") ? `<input data-control-value aria-label="Text for ${esc(label)}" value="${esc(drafts?.get(el.ref) ?? el.value ?? "")}"${disabled}><button data-control-action="type"${disabled}>Set</button>` : "") +
       `</div></div>`;
-  }).join("");
-  if (html !== appControlsRendered) { paint(appControlList, html || `<p class="app-control-empty">No matching controls</p>`); appControlsRendered = html; }
+  }).join("") + (rows.length > limit ? `<button class="app-control-more" data-control-more>Show next ${Math.min(80, rows.length - limit)} controls</button>` : "");
+  if (html !== appControlsRendered) { paint(appControlList, html || `<p class="app-control-empty">${inspecting ? "Inspecting…" : elements?.length ? "No matching controls" : "No native controls found. You can still use the preview."}</p>`); appControlsRendered = html; }
 }
-appControlSearch.addEventListener("input", () => renderAppControls(appElements.get(activeApp)));
-appHost.querySelector("#app-control-refresh").addEventListener("click", () => appSend({ action: "inspect" }));
+function requestAppInspect() {
+  if (!activeApp || appInspectRequests.has(activeApp)) return;
+  const request = appSend({ action: "inspect" });
+  if (request) appInspectRequests.set(activeApp, request);
+  renderAppControls(appElements.get(activeApp));
+}
+function focusAppControls() {
+  if (!activeApp) { appOpenTarget.focus(); return; }
+  if (!appElements.has(activeApp)) requestAppInspect();
+  appControlSearch.focus();
+  appControlSearch.select();
+}
+appControlSearch.addEventListener("input", () => {
+  appControlPages.delete(activeApp);
+  renderAppControls(appElements.get(activeApp));
+});
+appControlRefresh.addEventListener("click", requestAppInspect);
+appControlList.addEventListener("input", (event) => {
+  const input = event.target.closest("[data-control-value]");
+  const ref = input?.closest("[data-control-ref]")?.dataset.controlRef;
+  if (!ref) return;
+  if (!appControlDrafts.has(activeApp)) appControlDrafts.set(activeApp, new Map());
+  appControlDrafts.get(activeApp).set(ref, input.value);
+});
 appControlList.addEventListener("click", (e) => {
+  if (e.target.closest("[data-control-more]")) {
+    appControlPages.set(activeApp, (appControlPages.get(activeApp) || 80) + 80);
+    renderAppControls(appElements.get(activeApp));
+    return;
+  }
   const button = e.target.closest("[data-control-action]");
   const row = button?.closest("[data-control-ref]");
   if (!button || !row?.dataset.controlRef) return;
   const action = button.dataset.controlAction;
   queueAppInput({ action, ref: row.dataset.controlRef, ...(action === "type" ? { text: row.querySelector("[data-control-value]")?.value || "" } : {}) });
+});
+appHost.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "f") {
+    event.preventDefault(); event.stopPropagation(); focusAppControls();
+  } else if (event.key === "Escape" && event.target.closest("#app-controls")) {
+    event.preventDefault(); event.stopPropagation(); appViewport.focus();
+  } else if (event.key === "Enter" && !event.isComposing && event.target === appControlSearch) {
+    event.preventDefault(); event.stopPropagation();
+    const row = [...appControlList.querySelectorAll("[data-control-ref]")].find((item) => item.querySelector("[data-control-action]")?.disabled === false);
+    const invoke = row && [...row.querySelectorAll("[data-control-action]")].find((item) => item.dataset.controlAction === "click");
+    if (invoke) invoke.click();
+    else if (row?.querySelector("[data-control-value]")) row.querySelector("[data-control-value]").focus();
+    else row?.querySelector("[data-control-action]")?.click();
+  } else if (event.key === "Enter" && !event.isComposing && event.target.closest("[data-control-value]")) {
+    event.preventDefault(); event.stopPropagation();
+    const row = event.target.closest("[data-control-ref]");
+    const button = [...row.querySelectorAll("[data-control-action]")].find((item) => item.dataset.controlAction === "type");
+    button?.click();
+  }
 });
 
 function appFeedback(text) {
@@ -4218,20 +4484,20 @@ function appFeedback(text) {
 
 // appFramePoint maps a pointer event on the viewport to the app's native
 // client coordinates, accounting for the canvas/image letterboxing.
-function appFramePoint(e) {
+function appFramePoint(e, clamp = false) {
   const target = (appCanvas && !appCanvas.hidden) ? appCanvas : appImage;
   const rect = target.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
   if (target.hidden) return null;
-  const info = appFrameInfo.get(activeApp);
+  const info = appPaintedInfo.get(activeApp);
   const imgW = info?.nativeWidth || target.width || target.naturalWidth || 0;
   const imgH = info?.nativeHeight || target.height || target.naturalHeight || 0;
   if (!imgW || !imgH) return null;
   // The element may be letterboxed inside the viewport; map within the element.
   const x = (e.clientX - rect.left) * (imgW / rect.width);
   const y = (e.clientY - rect.top) * (imgH / rect.height);
-  if (x < 0 || y < 0 || x >= imgW || y >= imgH) return null;
-  return { x: Math.min(imgW - 1, Math.round(x)), y: Math.min(imgH - 1, Math.round(y)) };
+  if (!clamp && (x < 0 || y < 0 || x >= imgW || y >= imgH)) return null;
+  return { x: Math.max(0, Math.min(imgW - 1, Math.round(x))), y: Math.max(0, Math.min(imgH - 1, Math.round(y))) };
 }
 
 // Direct interaction: clicking, scrolling, and typing in the APP viewport
@@ -4256,33 +4522,115 @@ function appKeyCombo(e) {
   return mods.concat([key]).join("+");
 }
 
+function cancelAppGesture() {
+  if (!appHeldPointer) return;
+  const gesture = appGesture, held = appHeldPointer;
+  appGesture = null;
+  appHeldPointer = null;
+  for (let i = appInputQueue.length - 1; i >= 0; i--) {
+    if (appInputQueue[i].request.action === "pointer") appInputQueue.splice(i, 1);
+  }
+  // Release the original app, including when switching tabs or losing focus.
+  appSend({ action: "pointer", phase: "cancel", window: held.window }, held.app);
+  if (gesture && appViewport.hasPointerCapture?.(gesture.id)) appViewport.releasePointerCapture(gesture.id);
+}
+
+function scheduleAppFit() {
+  if (appFitTimer) return;
+  if (!appFrameReady() || !appFitSizes.has(activeApp) || appHeldPointer) return;
+  const app = activeApp, session = appSession;
+  appFitTimer = setTimeout(() => {
+    appFitTimer = 0;
+    if (app !== activeApp || session !== appSession || !appFrameReady() || !appFitSizes.has(app) || appHeldPointer) return;
+    const rect = appViewport.getBoundingClientRect(), scale = window.devicePixelRatio || 1;
+    const width = Math.min(4096, Math.max(64, Math.round(rect.width * scale)));
+    const height = Math.min(4096, Math.max(64, Math.round(rect.height * scale)));
+    const size = `${width}:${height}`;
+    if (appFitSizes.get(app) === size) return;
+    appFitSizes.set(app, size);
+    appSend({ action: "resize", width, height });
+  }, 120);
+}
+
+appFitBtn.addEventListener("click", () => {
+  if (!activeApp) return;
+  cancelAppGesture();
+  if (appFitSizes.has(activeApp)) appFitSizes.delete(activeApp);
+  else appFitSizes.set(activeApp, "");
+  appFitBtn.setAttribute("aria-pressed", String(appFitSizes.has(activeApp)));
+  scheduleAppFit();
+});
+new ResizeObserver(() => { scheduleAppFit(); notifyAppActivity(0); }).observe(appViewport);
+
 if (appViewport) {
-  appViewport.addEventListener("mousedown", (e) => {
-    if (!activeApp) return;
+  appViewport.addEventListener("pointerdown", (e) => {
+    if (!activeApp || appGesture || appInputBlocked || !appFrameReady()) return;
     appViewport.focus();
     const pt = appFramePoint(e);
     if (!pt) return;
     const pin = e.target.closest(".app-pin");
     if (pin) return; // pin buttons handle their own clicks
-    const button = e.button === 2 ? "right" : e.button === 1 ? "middle" : "left";
-    queueAppInput({ action: "click", coordinates: true, x: pt.x, y: pt.y, button, clicks: e.detail >= 2 ? 2 : 1 });
+    updateAppCursor(pt.x, pt.y, "", true); const button = e.button === 2 ? "right" : e.button === 1 ? "middle" : "left";
+    appGesture = { id: e.pointerId, app: activeApp, window: appById(activeApp)?.hwnd || 0 };
+    appHeldPointer = appGesture;
+    appViewport.setPointerCapture?.(e.pointerId);
+    queueAppInput({ action: "pointer", phase: "down", x: pt.x, y: pt.y, button, clicks: e.detail >= 2 ? 2 : 1 });
     notifyAppActivity(40);
     e.preventDefault();
   });
+  let appHoverSent = 0;
+  appViewport.addEventListener("pointermove", (e) => {
+    if (!activeApp) return;
+    const pt = appFramePoint(e, !!appGesture);
+    if (!pt) { setHidden(appCursor, true); return; }
+    updateAppCursor(pt.x, pt.y);
+    if (appGesture && appGesture.id === e.pointerId) {
+      queueAppInput({ action: "pointer", phase: "move", x: pt.x, y: pt.y });
+      notifyAppActivity(0);
+      return;
+    }
+    if (Date.now() - appHoverSent >= 50 && !appInputRequest && !appInputQueue.length) {
+      appHoverSent = Date.now();
+      queueAppInput({ action: "move", x: pt.x, y: pt.y });
+    }
+  });
+  appViewport.addEventListener("pointerup", (e) => {
+    if (!appGesture || appGesture.id !== e.pointerId) return;
+    const pt = appFramePoint(e, true);
+    const gesture = appGesture;
+    appGesture = null;
+    if (pt) queueAppInput({ action: "pointer", phase: "up", x: pt.x, y: pt.y });
+    else appSend({ action: "pointer", phase: "cancel", window: gesture.window }, gesture.app);
+    if (appViewport.hasPointerCapture?.(e.pointerId)) appViewport.releasePointerCapture(e.pointerId);
+    notifyAppActivity(0);
+    e.preventDefault();
+  });
+  appViewport.addEventListener("pointercancel", cancelAppGesture);
+  appViewport.addEventListener("lostpointercapture", cancelAppGesture);
+  appViewport.addEventListener("blur", cancelAppGesture);
+  window.addEventListener("blur", cancelAppGesture);
+  appViewport.addEventListener("mouseleave", () => setHidden(appCursor, true));
   appViewport.addEventListener("contextmenu", (e) => e.preventDefault());
   appViewport.addEventListener("wheel", (e) => {
     if (!activeApp) return;
     const pt = appFramePoint(e);
     if (!pt) return;
     if (!e.deltaX && !e.deltaY) return;
-    const delta = e.deltaY !== 0 ? (e.deltaY > 0 ? -3 : 3) : 0;
-    const horizontal = e.deltaY === 0 && e.deltaX !== 0;
-    queueAppInput({ action: "scroll", x: pt.x, y: pt.y, delta: horizontal ? (e.deltaX > 0 ? -3 : 3) : delta, key: horizontal ? "horizontal" : "" });
-    notifyAppActivity(120);
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? appViewport.clientHeight || 480 : 1;
+    const rawY = Math.max(-32767, Math.min(32767, -e.deltaY * unit + appWheelRemainder.y));
+    const rawX = Math.max(-32767, Math.min(32767, e.deltaX * unit + appWheelRemainder.x));
+    const vertical = Math.trunc(rawY), horizontal = Math.trunc(rawX);
+    appWheelRemainder = { x: rawX - horizontal, y: rawY - vertical };
+    if (vertical) queueAppInput({ action: "scroll", x: pt.x, y: pt.y, wheelDelta: vertical, key: "" });
+    if (horizontal) queueAppInput({ action: "scroll", x: pt.x, y: pt.y, wheelDelta: horizontal, key: "horizontal" });
+    notifyAppActivity(0);
     e.preventDefault();
   }, { passive: false });
   appViewport.addEventListener("keydown", (e) => {
     if (!activeApp || MODIFIER_KEYS.has(e.key) || e.isComposing) return;
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+      e.preventDefault(); e.stopPropagation(); focusAppControls(); return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return;
     const combo = appKeyCombo(e);
     if (!combo) return;
@@ -4338,6 +4686,7 @@ appTabsEl.addEventListener("click", (e) => {
       appElements.delete(id);
       if (appFrameTab === id) resetAppFrame();
       if (activeApp === id) {
+        resetAppDecode();
         activeApp = "";
         previousApp = "";
         appShown = "";
@@ -4357,7 +4706,7 @@ appTabsEl.addEventListener("click", (e) => {
 appHost.addEventListener("click", (e) => {
   if (e.target.closest("#app-inspect-btn")) {
     if (appElements.get(activeApp)?.length) appSend({ action: "unannotate" });
-    else appSend({ action: "inspect" });
+    else requestAppInspect();
     return;
   }
   const face = e.target.closest("[data-side-tab]");
@@ -4391,16 +4740,28 @@ appViewport.addEventListener("compositionend", (e) => {
 });
 new ResizeObserver(() => {
   appMarksShown = null;
-  if (!appHost.hidden) renderAppMarks(appElements.get(activeApp));
+  if (!appHost.hidden) {
+    renderAppMarks(appElements.get(activeApp));
+    const cursor = appById(activeApp)?.cursor;
+    if (cursor) updateAppCursor(cursor.x, cursor.y);
+  }
 }).observe(appCanvas || appImage);
 
 // App events handler from Go
 Events.On("feather:app", (event) => {
   const data = payload(event);
   if (!data || data.session !== appSession) return;
+  const requestedWindow = appRequestWindows.get(data.requestId);
+  appRequestWindows.delete(data.requestId);
+  if (requestedWindow && appById(requestedWindow.app)?.hwnd !== requestedWindow.window) return;
   if (data.requestId === appOpenRequest) {
+    if (!data.error) rememberAppLaunch(appOpenJob);
     appOpenRequest = "";
+    appOpenJob = null;
     appLaunch.disabled = appAttach.disabled = false;
+    appLaunch.textContent = "Launch";
+    appAttach.textContent = "Attach";
+    renderAppRecents();
     if (!data.error) appOpenTarget.value = "";
     if (!data.error && data.value?.id) {
       appRequestedSelection = data.value.id;
@@ -4412,15 +4773,32 @@ Events.On("feather:app", (event) => {
     clearTimeout(appInputWatchdog);
     appInputRequest = "";
     appInputBlocked = false;
-    if (data.error) appInputQueue.length = 0;
+    if (data.action === "pointer" && data.value?.phase === "up" && !appGesture) appHeldPointer = null;
+    if (data.error) {
+      appInputQueue.length = 0;
+      cancelAppGesture();
+    }
     drainAppInput();
+    scheduleAppFit();
+  }
+  if (appInspectRequests.get(data.app) === data.requestId) {
+    appInspectRequests.delete(data.app);
+    appControlsCache = null;
+    if (data.app === activeApp) renderAppControls(appElements.get(activeApp));
   }
 
   if (data.error) {
+    if (data.action === "resize") {
+      appFitSizes.delete(data.app);
+      if (data.app === activeApp) appFitBtn.setAttribute("aria-pressed", "false");
+    }
     appNote.textContent = data.error;
+    appNoteAction = data.action;
     setHidden(appNote, false);
-    setTimeout(() => setHidden(appNote, true), 5000);
-  } else if (data.action && !data.value?.closed) {
+    clearTimeout(appNoteTimer);
+    appNoteTimer = setTimeout(() => setHidden(appNote, true), 5000);
+  } else if (data.action && !data.value?.closed && (data.action !== "frame" || appNoteAction === "frame")) {
+    clearTimeout(appNoteTimer);
     setHidden(appNote, true);
   }
 
@@ -4428,11 +4806,13 @@ Events.On("feather:app", (event) => {
     const closedID = data.value.closed;
     appFrames.delete(closedID);
     appFrameInfo.delete(closedID);
+    appPaintedInfo.delete(closedID);
     if (closedID === activeApp) resetAppInput();
     appElements.delete(closedID);
     appInspectionDetails.delete(closedID);
     if (appFrameTab === closedID) resetAppFrame();
     if (activeApp === closedID) {
+      resetAppDecode();
       activeApp = data.value.active || "";
       previousApp = "";
       appShown = "";
@@ -4448,13 +4828,23 @@ Events.On("feather:app", (event) => {
     return;
   }
   if (data.action === "frame") {
+    const elapsed = Math.max(0, Date.now() - lastAppFrame);
     resetAppFrame();
+    if (!data.error) {
+      appStreamStatus.textContent = `${Math.round(elapsed)} ms`;
+      appStreamStatus.title = `Preview round trip: ${Math.round(elapsed)} ms · capture: ${Math.round(data.value?.captureMs || 0)} ms`;
+    } else {
+      appStreamStatus.textContent = "Waiting";
+      appStreamStatus.title = data.error;
+    }
     if (!data.error && data.value?.unchanged) {
       if (!appFrames.has(data.app)) appFrameInfo.delete(data.app);
       // Frame unchanged: ease the poll rate off toward a slow idle drip.
-      appFrameInterval = Math.min(1200, Math.round(appFrameInterval * 1.6) + 40);
+      appFrameInterval = Math.min(appInteracting() ? 50 : 1000, Math.round(appFrameInterval * 1.4) + 16);
     } else if (!data.error && data.value?.data && appById(data.app || activeApp)) {
-      appFrameInterval = 160;
+      // Keep animation smooth while frames change; unchanged frames back off
+      // above. One capture stays in flight, bounding work and avoiding a queue.
+      appFrameInterval = appInteracting() ? 16 : Math.min(250, Math.max(33, Math.ceil((data.value.captureMs || 0) * 2)));
       const src = data.value.data.startsWith("data:") ? data.value.data : "data:image/jpeg;base64," + data.value.data;
       appFrameInfo.set(data.app || activeApp, { width: data.value.width, height: data.value.height, nativeWidth: data.value.nativeWidth, nativeHeight: data.value.nativeHeight, revision: data.value.revision });
       appFrames.set(data.app || activeApp, src);
@@ -4466,6 +4856,8 @@ Events.On("feather:app", (event) => {
   }
   if (data.action === "inspect" || data.action === "annotate") {
     if (data.value?.elements) {
+      appControlDrafts.delete(data.app || activeApp);
+      appControlPages.delete(data.app || activeApp);
       appInspectionDetails.set(data.app || activeApp, { truncated: !!data.value.truncated, incomplete: !!data.value.incomplete });
       appElements.set(data.app || activeApp, data.value.elements);
       if ((data.app || activeApp) === activeApp) {
@@ -4484,13 +4876,15 @@ Events.On("feather:app", (event) => {
       appInspectBtn.setAttribute("aria-pressed", "false");
     }
   }
-  if (data.action === "click" || data.action === "type" || data.action === "key") {
-    notifyAppActivity(60);
+  if (data.value && (!data.app || data.app === activeApp)) { let cx = 0, cy = 0, hasCursor = false, isClick = false, label = ""; if (Array.isArray(data.value.cursor)) { cx = data.value.cursor[0]; cy = data.value.cursor[1]; hasCursor = true; isClick = data.action === "click" || !!data.value.invoked; label = isClick ? "Agent Click" : "Agent Move"; } else if (Array.isArray(data.value.clickedAt)) { cx = data.value.clickedAt[0]; cy = data.value.clickedAt[1]; hasCursor = true; isClick = true; label = "Agent Click"; } else if (Array.isArray(data.value.movedTo)) { cx = data.value.movedTo[0]; cy = data.value.movedTo[1]; hasCursor = true; label = "Agent Move"; } if (hasCursor) updateAppCursor(cx, cy, label, isClick); }
+  if (data.action === "resize" || data.action === "pointer" || data.action === "scroll" || data.action === "click" || data.action === "type" || data.action === "key") {
+    notifyAppActivity(0);
   }
   if (data.action === "get" && !data.error && (!data.app || data.app === activeApp)) appFeedback(data.value?.value || data.value?.name || "Empty value");
 });
 
 document.addEventListener("visibilitychange", () => {
+  if (document.hidden) cancelAppGesture();
   scheduleBrowserFrame();
   scheduleAppFrame();
   if (!document.hidden) scheduleBrowserResize(0);

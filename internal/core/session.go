@@ -951,12 +951,8 @@ func (s *Session) applyAppChanges() {
 		s.SideTab = SideApp
 		s.AppOwner = *owner
 	}
-	if s.SideTab == SideApp && len(s.App.Instances()) == 0 {
-		s.SideTab = SideTiles
-		if !s.Cfg.Sidebar.Open {
-			s.Sidebar = false
-		}
-	}
+	// An empty Lab still contains the launcher; closing an app should leave
+	// the user's selected view available for the next launch.
 	s.RelayoutSoft()
 }
 

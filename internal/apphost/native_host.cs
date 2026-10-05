@@ -13,11 +13,16 @@ using System.Web.Script.Serialization;
 using System.Windows.Automation;
 
 public static class FeatherNativeHost {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr OpenDesktop(string name, uint flags, bool inherit, uint access);
+    [DllImport("user32.dll", SetLastError=true)] static extern bool SetThreadDesktop(IntPtr desktop);
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16777216 };
     static readonly Dictionary<string, AutomationElement> Targets = new Dictionary<string, AutomationElement>();
     static readonly string Session = Guid.NewGuid().ToString("N").Substring(0, 12);
     static long Sequence;
     static IntPtr RootHandle;
+    static bool PrivateDesktop;
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int count);
+    [DllImport("user32.dll", SetLastError=true)] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
@@ -25,6 +30,7 @@ public static class FeatherNativeHost {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+    [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, uint operation);
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
     static string S(Dictionary<string, object> r, string key) { object v; return r.TryGetValue(key, out v) && v != null ? Convert.ToString(v) : ""; }
@@ -35,9 +41,25 @@ public static class FeatherNativeHost {
         return r;
     }
     static Dictionary<string,object> LastFrame;
+    static Bitmap CaptureOuter, CaptureClient, CaptureScaled;
+    static byte[] CapturePixels;
+    static readonly SHA256 CaptureHash = new SHA256Cng();
+    static readonly ImageCodecInfo JpegCodec = FindJpegCodec();
+    static ImageCodecInfo FindJpegCodec() {
+        foreach(var codec in ImageCodecInfo.GetImageEncoders()) if(codec.MimeType=="image/jpeg") return codec;
+        throw new InvalidOperationException("JPEG encoder unavailable");
+    }
+    static Bitmap CaptureBitmap(ref Bitmap bitmap, int width, int height) {
+        if(bitmap==null || bitmap.Width!=width || bitmap.Height!=height) {
+            if(bitmap!=null) bitmap.Dispose();
+            bitmap=new Bitmap(width,height,PixelFormat.Format32bppRgb);
+        }
+        return bitmap;
+    }
     // PrintWindow is synchronous. Capture runs in a separate disposable worker
     // process, so the harness can enforce a deadline without wedging native UIA.
     static Dictionary<string,object> Capture(Dictionary<string,object> r) {
+        var clock=Stopwatch.StartNew();
         IntPtr window=new IntPtr(N(r,"hwnd")); Rect client;
         if (!GetClientRect(window,out client)) throw new InvalidOperationException("window unavailable for preview");
         int width=client.Right-client.Left,height=client.Bottom-client.Top;
@@ -46,36 +68,53 @@ public static class FeatherNativeHost {
         if(!GetWindowRect(window,out bounds) || !ClientToScreen(window,ref origin)) throw new InvalidOperationException("window bounds unavailable");
         int outerWidth=bounds.Right-bounds.Left,outerHeight=bounds.Bottom-bounds.Top;
         if(outerWidth<=0 || outerHeight<=0 || outerWidth>4096 || outerHeight>4096) throw new InvalidOperationException("invalid outer preview dimensions");
-        using(var full=new Bitmap(outerWidth,outerHeight,PixelFormat.Format32bppRgb)) {
+        var full=CaptureBitmap(ref CaptureOuter,outerWidth,outerHeight);
+        var image=CaptureBitmap(ref CaptureClient,width,height);
             using(var graphics=Graphics.FromImage(full)) {
                 graphics.Clear(Color.Black);
                 IntPtr dc=graphics.GetHdc();
-                try { if(!PrintWindow(window,dc,2)) throw new InvalidOperationException("app cannot render preview"); }
+                try {
+                    if(!PrintWindow(window,dc,2)) throw new InvalidOperationException("app cannot render preview");
+                    // PrintWindow can reset a DC's viewport origin, so crop
+                    // explicitly. Reuse both buffers and use a GDI copy rather
+                    // than allocating/cloning or interpolating client pixels.
+                    using(var clientGraphics=Graphics.FromImage(image)) {
+                        IntPtr clientDC=clientGraphics.GetHdc();
+                        try { if(!BitBlt(clientDC,0,0,width,height,dc,origin.X-bounds.Left,origin.Y-bounds.Top,0x00CC0020)) throw new InvalidOperationException("preview crop failed"); }
+                        finally { clientGraphics.ReleaseHdc(clientDC); }
+                    }
+                }
                 finally { graphics.ReleaseHdc(dc); }
             }
-          using(var image=full.Clone(new Rectangle(origin.X-bounds.Left,origin.Y-bounds.Top,width,height),PixelFormat.Format32bppRgb)) {
             var data=image.LockBits(new Rectangle(0,0,width,height),ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
-            byte[] pixels=new byte[Math.Abs(data.Stride)*height];
+            int pixelCount=Math.Abs(data.Stride)*height;
+            if(CapturePixels==null || CapturePixels.Length!=pixelCount) CapturePixels=new byte[pixelCount];
+            byte[] pixels=CapturePixels;
             try { Marshal.Copy(data.Scan0,pixels,0,pixels.Length); } finally { image.UnlockBits(data); }
             for(int i=3;i<pixels.Length;i+=4) pixels[i]=255; // GDI does not define the reserved alpha byte.
             int quality=(int)N(r,"quality");if(quality<=0 || quality>100)quality=60;
             int outWidth=(int)N(r,"maxWidth"); if(outWidth<=0 || outWidth>width)outWidth=width;
             int outHeight=Math.Max(1,height*outWidth/width);string revision;
-            using(var hash=SHA256.Create()) revision=BitConverter.ToString(hash.ComputeHash(pixels)).Replace("-","")+":"+width+":"+height+":"+quality+":"+outWidth;
+            revision=BitConverter.ToString(CaptureHash.ComputeHash(pixels)).Replace("-","")+":"+width+":"+height+":"+quality+":"+outWidth;
             if(LastFrame==null || S(LastFrame,"revision")!=revision) {
-                using(var resized=new Bitmap(outWidth,outHeight)) {
-                    using(var g=Graphics.FromImage(resized)) g.DrawImage(image,0,0,outWidth,outHeight);
-                    using(var output=new MemoryStream()) {
-                        ImageCodecInfo codec=null;foreach(var c in ImageCodecInfo.GetImageEncoders())if(c.MimeType=="image/jpeg")codec=c;
-                        using(var options=new EncoderParameters(1)) { options.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)quality); resized.Save(output,codec,options); }
-                        LastFrame=Result("data","data:image/jpeg;base64,"+Convert.ToBase64String(output.ToArray()),"width",outWidth,"height",outHeight,"nativeWidth",width,"nativeHeight",height,"revision",revision);
+                Bitmap resized=image;
+                if(outWidth!=width) {
+                    resized=CaptureBitmap(ref CaptureScaled,outWidth,outHeight);
+                    using(var g=Graphics.FromImage(resized)) {
+                        g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                        g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                        g.DrawImage(image,new Rectangle(0,0,outWidth,outHeight),new Rectangle(0,0,width,height),GraphicsUnit.Pixel);
                     }
                 }
+                    using(var output=new MemoryStream()) {
+                        using(var options=new EncoderParameters(1)) { options.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)quality); resized.Save(output,JpegCodec,options); }
+                        LastFrame=Result("data","data:image/jpeg;base64,"+Convert.ToBase64String(output.ToArray()),"width",outWidth,"height",outHeight,"nativeWidth",width,"nativeHeight",height,"revision",revision);
+                    }
             }
-            if(S(r,"revision")==revision) { var unchanged=new Dictionary<string,object>(LastFrame);unchanged.Remove("data");unchanged["unchanged"]=true;return unchanged; }
-            return LastFrame;
-          }
-        }
+            var reply=new Dictionary<string,object>(LastFrame);
+            if(S(r,"revision")==revision) { reply.Remove("data");reply["unchanged"]=true; }
+            reply["captureMs"]=Math.Round(clock.Elapsed.TotalMilliseconds,2);
+            return reply;
     }
     static readonly AutomationProperty[] Availability = {
         AutomationElement.IsInvokePatternAvailableProperty, AutomationElement.IsTogglePatternAvailableProperty,
@@ -232,8 +271,21 @@ public static class FeatherNativeHost {
         switch(method) {
         case "focus": e.SetFocus(); return Result("focused",true);
         case "invoke":
+            var box=e.Current.BoundingRectangle;var origin=new Point();ClientToScreen(RootHandle,ref origin);
+            var invoked=Result("invoked",true);
+            if(!double.IsInfinity(box.X) && !double.IsNaN(box.X) && !double.IsInfinity(box.Y) && !double.IsNaN(box.Y) && box.Width>0 && box.Height>0)
+                invoked["cursor"]=new double[]{box.X-origin.X+box.Width/2,box.Y-origin.Y+box.Height/2};
+            IntPtr native=new IntPtr((long)(uint)e.Current.NativeWindowHandle);
+            var nativeClass=new StringBuilder(256);GetClassName(native,nativeClass,256);
+            // Resolve/validate the live UIA reference before choosing one native
+            // mutation. Classic proxies otherwise activate the input desktop.
+            if(PrivateDesktop && e.Current.ControlType==ControlType.Button && native!=IntPtr.Zero && IsChild(RootHandle,native) && nativeClass.ToString()=="Button") {
+                if(!e.Current.IsEnabled) throw new InvalidOperationException("control disabled");
+                if(!PostMessage(native,0x00F5,IntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("button input rejected");
+                return invoked;
+            }
             try {
-                if (e.TryGetCurrentPattern(InvokePattern.Pattern,out p)) { ((InvokePattern)p).Invoke(); return Result("invoked",true); }
+                if (e.TryGetCurrentPattern(InvokePattern.Pattern,out p)) { ((InvokePattern)p).Invoke(); return invoked; }
                 if (e.TryGetCurrentPattern(TogglePattern.Pattern,out p)) { ((TogglePattern)p).Toggle(); return Result("toggled",true); }
                 if (e.TryGetCurrentPattern(SelectionItemPattern.Pattern,out p)) { ((SelectionItemPattern)p).Select(); return Result("selected",true); }
                 if (e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out p)) { ((ExpandCollapsePattern)p).Expand(); return Result("expanded",true); }
@@ -258,7 +310,15 @@ public static class FeatherNativeHost {
         default: throw new InvalidOperationException("unknown native method: "+method);
         }
     }
-    [MTAThread] public static void Main() {
+    [MTAThread] public static void Main(string[] args) {
+        if(args.Length==2 && args[0]=="--desktop") {
+            PrivateDesktop=args[1].StartsWith("Feather-",StringComparison.Ordinal);
+            IntPtr desktop=OpenDesktop(args[1],0,false,0x01ff);
+            if(desktop==IntPtr.Zero || !SetThreadDesktop(desktop)) {
+                Console.Error.WriteLine("Cannot join target desktop: "+Marshal.GetLastWin32Error());
+                Environment.Exit(1);
+            }
+        }
         Console.InputEncoding=Encoding.UTF8; Console.OutputEncoding=new UTF8Encoding(false);
         string line;
         while((line=Console.ReadLine())!=null) {

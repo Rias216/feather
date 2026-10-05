@@ -9,7 +9,7 @@ const source = fs.readFileSync(process.argv[2], "utf8")
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/voice\.js";/m, "")
   .replace('hello().catch((err) => report("startup failed: " + (err?.stack || err)));', "");
 
-function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false, realGit = false, clipboardReader = async () => "" } = {}) {
+function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false, realGit = false, clipboardReader = async () => "", storage = new Map() } = {}) {
   const counts = { html: 0, styles: 0, layout: 0, focus: 0, blur: 0, resize: 0, src: 0 };
   const events = new Map();
   const windowEvents = new Map();
@@ -99,6 +99,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
           if (name === "hidden") child.hidden = true;
           if (name === "disabled") child.disabled = true;
           if (name === "tabindex") child.tabIndex = Number(value);
+          if (name === "value") child.value = value;
           if (name.startsWith("data-")) child.dataset[name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = value;
         }
         stack.at(-1).appendChild(child);
@@ -341,6 +342,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
   };
   const context = vm.createContext({
     document,
+    localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     window: {
       Terminal, innerWidth: 1400, innerHeight: 900,
       CanvasAddon: { CanvasAddon: class { activate(term) { this.term = term; term.canvasRenderer = true; } dispose() { this.term.canvasRenderer = false; } } },
@@ -980,7 +982,7 @@ test("app sidebar opens even when no apps are running and stays open", () => {
   assert.equal(host.hidden, false);
   const blank = host.querySelector("#app-blank");
   assert.equal(blank.hidden, false);
-  assert.match(blank.textContent, /Native App Host/);
+  assert.match(blank.textContent, /App Lab/);
   assert.equal(app.sent.at(-1)?.tab, "app");
 });
 
@@ -999,21 +1001,41 @@ function appKey(app, viewport, key, options = {}) {
   app.dispatch(viewport, "keydown", { key, preventDefault() {}, stopPropagation() {}, ...options });
 }
 
+test("CLI cursor metadata is scaled correctly and stays with its native app", () => {
+  const app = runtime();
+  const view = paintedApp(app);
+  view.rect = { left: 0, top: 0, width: 800, height: 600 };
+  byID(app, "app-canvas").rect = { left: 10, top: 20, width: 640, height: 480 };
+  const snapshot = appState();
+  snapshot.sidebar.appInstances[0].cursor = { x: 960, y: 720, sequence: 1, action: "move" };
+  app.apply(snapshot);
+  const cursor = byID(app, "app-cursor");
+  assert.equal(cursor.hidden, false);
+  assert.equal(cursor.style.transform, "translate(330px, 260px)");
+  snapshot.sidebar.appInstances[0].active = false;
+  snapshot.sidebar.appInstances[1].active = true;
+  app.apply(snapshot);
+  assert.equal(cursor.hidden, true, "another app must not inherit the pointer");
+});
+
 test("native app input is sent once, in order, with native coordinates", () => {
   const app = runtime();
   const view = paintedApp(app);
   const canvas = byID(app, "app-canvas");
   canvas.rect = { left: 10, top: 20, width: 640, height: 480 };
-  const pointer = { target: canvas, clientX: 330, clientY: 260, button: 2, detail: 1, preventDefault() {} };
-  app.dispatch(view, "mousedown", pointer);
+  const pointer = { target: canvas, clientX: 330, clientY: 260, button: 2, pointerId: 1, detail: 1, preventDefault() {} };
+  app.dispatch(view, "pointerdown", pointer);
+  app.dispatch(view, "pointerup", pointer);
   app.dispatch(view, "click", pointer);
-  assert.equal(appActions(app, "click").length, 1);
-  assert.deepEqual(appActions(app, "click")[0].appRequest, { action: "click", coordinates: true, app: "a1", x: 960, y: 720, button: "right", clicks: 1 });
+  assert.equal(appActions(app, "click").length, 0);
+  assert.deepEqual(appActions(app, "pointer")[0].appRequest, { action: "pointer", phase: "down", app: "a1", x: 960, y: 720, button: "right", clicks: 1 });
   appKey(app, view, "a");
   appKey(app, view, "b");
   appKey(app, view, "s", { ctrlKey: true });
   assert.equal(appActions(app, "type").length, 0);
-  appReply(app, appActions(app, "click")[0]);
+  appReply(app, appActions(app, "pointer")[0], { phase: "down" });
+  assert.equal(appActions(app, "type").length, 0, "text must wait for pointer release");
+  appReply(app, appActions(app, "pointer").at(-1), { phase: "up" });
   assert.equal(appActions(app, "type").length, 1);
   assert.equal(appActions(app, "type")[0].appRequest.text, "ab");
   assert.equal(appActions(app, "key").length, 0);
@@ -1101,6 +1123,235 @@ test("switching native tabs discards queued input and stale frame replies", () =
   assert.equal(appActions(app, "select").length, 0);
   appKey(app, view, "c");
   assert.equal(appActions(app, "type").at(-1).appRequest.app, "a2");
+});
+
+test("window handoff clears old controls, queued input and delayed inspection replies", () => {
+  const app = runtime();
+  const view = paintedApp(app);
+  const snapshot = appState();
+  snapshot.sidebar.appInstances[0].hwnd = 100;
+  snapshot.sidebar.appInstances[0].pid = 50;
+  app.apply(snapshot);
+  byID(app, "app-inspect-btn").click();
+  const first = appActions(app, "inspect").at(-1);
+  appReply(app, first, { elements: [{ ref: "ref:old:1", name: "Old control", type: "Button", enabled: true, patterns: ["Invoke"] }] });
+  byID(app, "app-control-refresh").click();
+  const delayed = appActions(app, "inspect").at(-1);
+  appKey(app, view, "a");
+  appKey(app, view, "b");
+  const pending = appActions(app, "type").at(-1);
+  assert.equal(pending.appRequest.window, 100);
+  snapshot.sidebar.appInstances[0].hwnd = 200;
+  app.apply(snapshot);
+  assert.equal(byID(app, "app-inspect-btn").getAttribute("aria-pressed"), "false");
+  appReply(app, delayed, { elements: [{ ref: "ref:old:2", name: "Stale control", enabled: true }] });
+  appReply(app, pending);
+  assert.equal(byID(app, "app-controls").querySelectorAll("[data-control-ref]").length, 0);
+  assert.equal(appActions(app, "type").length, 1, "queued typing must not cross the handoff");
+});
+
+test("native dragging coalesces moves, clamps outside release and cancels on tab switch", () => {
+  const app = runtime(), view = paintedApp(app);
+  const canvas = byID(app, "app-canvas");
+  const pointer = { target: canvas, clientX: 100, clientY: 100, button: 0, pointerId: 7, detail: 1, preventDefault() {} };
+  app.dispatch(view, "pointerdown", pointer);
+  assert.equal(view.capturedPointer, 7);
+  for (let x = 101; x < 200; x++) app.dispatch(view, "pointermove", { ...pointer, clientX: x });
+  app.dispatch(view, "pointerup", { ...pointer, clientX: 9999, clientY: 9999 });
+  appReply(app, appActions(app, "pointer")[0], { phase: "down" });
+  assert.equal(appActions(app, "pointer").length, 2, "moves should coalesce behind the press");
+  assert.equal(appActions(app, "pointer").at(-1).appRequest.x, 597);
+  appReply(app, appActions(app, "pointer").at(-1), { phase: "move" });
+  assert.equal(appActions(app, "pointer").at(-1).appRequest.phase, "up");
+  assert.equal(appActions(app, "pointer").at(-1).appRequest.x, 1919);
+  assert.equal(appActions(app, "pointer").at(-1).appRequest.y, 1439);
+  const tab = byID(app, "app-host").querySelectorAll("[data-app-id]").find((n) => n.dataset.appId === "a2");
+  tab.click();
+  const cancel = appActions(app, "pointer").at(-1).appRequest;
+  assert.equal(cancel.phase, "cancel", "switching before release acknowledgment must release the old app");
+  assert.equal(cancel.app, "a1");
+});
+
+test("native precision scrolling preserves both axes and accumulates queued wheel units", () => {
+  const app = runtime(), view = paintedApp(app);
+  const wheel = { target: view, clientX: 100, clientY: 100, deltaMode: 0, deltaX: 0, deltaY: 5, preventDefault() {} };
+  app.dispatch(view, "wheel", wheel);
+  assert.equal(appActions(app, "scroll")[0].appRequest.wheelDelta, -5);
+  for (let i = 0; i < 20; i++) app.dispatch(view, "wheel", wheel);
+  appReply(app, appActions(app, "scroll")[0]);
+  assert.equal(appActions(app, "scroll").at(-1).appRequest.wheelDelta, -100);
+  appReply(app, appActions(app, "scroll").at(-1));
+  app.dispatch(view, "wheel", { ...wheel, deltaY: 1, deltaX: 2, deltaMode: 1 });
+  assert.equal(appActions(app, "scroll").at(-1).appRequest.wheelDelta, -40);
+  appReply(app, appActions(app, "scroll").at(-1));
+  assert.equal(appActions(app, "scroll").at(-1).appRequest.wheelDelta, 80);
+  assert.equal(appActions(app, "scroll").at(-1).appRequest.key, "horizontal");
+});
+
+test("native preview rests at one capture per second and reports measured frame latency", () => {
+  const app = runtime();
+  paintedApp(app);
+  assert.equal(appActions(app, "frame")[0].appRequest.quality, 82);
+  for (let i = 0; i < 10; i++) {
+    const before = appActions(app, "frame").length;
+    app.advance(1000);
+    assert.equal(appActions(app, "frame").length, before + 1, "idle updates should arrive within one second plus capture");
+    appReply(app, appActions(app, "frame").at(-1), { unchanged: true, captureMs: 30 });
+  }
+  assert.match(byID(app, "app-stream-status").textContent, /ms/);
+  assert.match(byID(app, "app-stream-status").title, /capture: 30 ms/);
+  app.advance(0);
+  const settled = appActions(app, "frame").length;
+  appReply(app, appActions(app, "frame").at(-1), { unchanged: true });
+  app.advance(999);
+  assert.equal(appActions(app, "frame").length, settled, "settled apps should avoid four captures per second");
+  app.advance(1);
+  assert.equal(appActions(app, "frame").length, settled + 1);
+});
+
+test("native preview waits for decoding while input stays immediate and later refines detail", () => {
+  const app = runtime(), view = paintedApp(app);
+  view.rect.width = 1800;
+  appKey(app, view, "a");
+  assert.equal(appActions(app, "type").length, 1);
+  appReply(app, appActions(app, "type")[0]);
+  app.advance(60);
+  const moving = appActions(app, "frame").at(-1);
+  assert.equal(moving.appRequest.quality, 70);
+  assert.equal(moving.appRequest.maxWidth, 1280);
+  appReply(app, moving, { data: "moving-frame", revision: "r2", width: 1280, height: 960, nativeWidth: 1920, nativeHeight: 1440 });
+  const pending = app.images.at(-1), count = appActions(app, "frame").length;
+  appKey(app, view, "b");
+  assert.equal(appActions(app, "type").at(-1).appRequest.text, "b", "input must not wait for decode");
+  app.advance(3000);
+  assert.equal(appActions(app, "frame").length, count, "no capture queue while image decoding is slow");
+  pending.onload();
+  app.advance(50);
+  const detail = appActions(app, "frame").at(-1);
+  assert.equal(detail.appRequest.quality, 82);
+  assert.equal(detail.appRequest.maxWidth, 1800);
+  assert.match(byID(app, "app-stream-status").title, /decode and paint: 3000 ms/);
+});
+
+test("native preview recovers from failed or stalled decoding with fresh pixels", () => {
+  const app = runtime();
+  paintedApp(app);
+  app.advance(100);
+  appReply(app, appActions(app, "frame").at(-1), { data: "bad", revision: "bad" });
+  app.images.at(-1).onerror();
+  app.advance(200);
+  assert.equal(appActions(app, "frame").at(-1).appRequest.revision, "");
+  appReply(app, appActions(app, "frame").at(-1), { data: "stalled", revision: "stall" });
+  const stalled = app.images.at(-1), before = appActions(app, "frame").length;
+  app.advance(6200);
+  assert.equal(appActions(app, "frame").length, before + 1);
+  stalled.onload();
+  assert.equal(appActions(app, "frame").at(-1).appRequest.revision, "");
+});
+
+test("native app recents remember successful launches and their mode across reloads", () => {
+  const storage = new Map(), app = runtime({ storage });
+  app.apply(appState());
+  const target = byID(app, "app-open-target"), mode = byID(app, "app-launch-mode");
+  target.value = "C:\\Tools\\editor.exe";
+  mode.value = "compatibility";
+  app.dispatch(byID(app, "app-open"), "submit", { preventDefault() {} });
+  assert.equal(byID(app, "app-launch").textContent, "Launching…");
+  appReply(app, appActions(app, "launch").at(-1), {}, "not found");
+  assert.equal(storage.has("feather.appRecents"), false);
+  assert.equal(target.value, "C:\\Tools\\editor.exe", "keep failed input editable");
+  app.dispatch(byID(app, "app-open"), "submit", { preventDefault() {} });
+  appReply(app, appActions(app, "launch").at(-1), { id: "new" });
+  assert.equal(byID(app, "app-launch").textContent, "Launch");
+  const restored = runtime({ storage });
+  restored.apply(appState());
+  byID(restored, "app-recents").querySelector("[data-app-recent]").click();
+  const launch = appActions(restored, "launch").at(-1).appRequest;
+  assert.equal(launch.path, "C:\\Tools\\editor.exe");
+  assert.equal(launch.mode, "compatibility");
+});
+
+test("native control finder bounds large trees, keeps drafts through filtering and supports keyboard actions", () => {
+  const app = runtime(), view = paintedApp(app);
+  appKey(app, view, "f", { ctrlKey: true, shiftKey: true });
+  assert.equal(appActions(app, "key").length, 0);
+  assert.equal(app.document.activeElement, byID(app, "app-control-search"));
+  let reads = 0;
+  const elements = Array.from({ length: 2000 }, (_, index) => ({ ref: `ref:w:${index}`, mark: index + 1, type: index === 1999 ? "Edit" : "Button", patterns: index === 1999 ? ["Value"] : ["Invoke"], enabled: true,
+    get name() { reads++; return index === 1999 ? "Last field" : `Action ${index}`; }, value: index === 1999 ? "old" : "" }));
+  appReply(app, appActions(app, "inspect").at(-1), { elements });
+  const list = byID(app, "app-control-list"), search = byID(app, "app-control-search"), host = byID(app, "app-host");
+  assert.equal(list.querySelectorAll("[data-control-ref]").length, 80);
+  const initialReads = reads;
+  for (let i = 0; i < 30; i++) app.apply(appState());
+  assert.equal(reads, initialReads, "unchanged control snapshots must not scan the tree again");
+  list.querySelector("[data-control-more]").click();
+  assert.equal(list.querySelectorAll("[data-control-ref]").length, 160);
+  search.value = "Last field"; app.dispatch(search, "input", {});
+  const input = list.querySelector("[data-control-value]");
+  input.value = "unsaved draft"; app.dispatch(list, "input", { target: input });
+  search.value = "Action 0"; app.dispatch(search, "input", {});
+  app.dispatch(host, "keydown", { target: search, key: "Enter", preventDefault() {}, stopPropagation() {} });
+  assert.equal(appActions(app, "click").at(-1).appRequest.ref, "ref:w:0");
+  appReply(app, appActions(app, "click").at(-1));
+  search.value = "Last field"; app.dispatch(search, "input", {});
+  const restored = list.querySelector("[data-control-value]");
+  assert.equal(restored.value, "unsaved draft");
+  app.dispatch(host, "keydown", { target: restored, key: "Enter", preventDefault() {}, stopPropagation() {} });
+  assert.equal(appActions(app, "type").at(-1).appRequest.text, "unsaved draft");
+  app.dispatch(host, "keydown", { target: restored, key: "Escape", preventDefault() {}, stopPropagation() {} });
+  assert.equal(app.document.activeElement, view);
+});
+
+test("native input errors remain readable while healthy previews continue", () => {
+  const app = runtime(), view = paintedApp(app);
+  appKey(app, view, "a");
+  appReply(app, appActions(app, "type").at(-1), {}, "application rejected input");
+  app.advance(100);
+  appReply(app, appActions(app, "frame").at(-1), { unchanged: true });
+  assert.equal(byID(app, "app-note").hidden, false);
+  assert.match(byID(app, "app-note").textContent, /rejected input/);
+});
+
+test("native fit resizes once, follows viewport dimensions and disables on rejection", () => {
+  const app = runtime(), view = paintedApp(app), fit = byID(app, "app-fit-btn");
+  fit.click();
+  for (let i = 0; i < 20; i++) app.apply(appState());
+  app.advance(120);
+  assert.equal(appActions(app, "resize").length, 1, "state updates must not starve or repeat resizing");
+  assert.equal(appActions(app, "resize")[0].appRequest.width, 640);
+  assert.equal(appActions(app, "resize")[0].appRequest.height, 480);
+  appReply(app, appActions(app, "resize")[0], { resized: true });
+  app.advance(150);
+  assert.equal(appActions(app, "resize").length, 1);
+  view.rect.width = 900;
+  app.apply(appState());
+  app.advance(120);
+  assert.equal(appActions(app, "resize").at(-1).appRequest.width, 900);
+  appReply(app, appActions(app, "resize").at(-1), {}, "close the app dialog before fitting its window");
+  assert.equal(fit.getAttribute("aria-pressed"), "false");
+  assert.match(byID(app, "app-note").textContent, /dialog/);
+});
+
+test("native pointer coordinates use the painted frame while replacement pixels decode", () => {
+  const app = runtime(), view = paintedApp(app);
+  app.advance(200);
+  appReply(app, appActions(app, "frame").at(-1), { data: "new-size", width: 640, height: 480, nativeWidth: 640, nativeHeight: 480, revision: "r2" });
+  const pointer = { target: byID(app, "app-canvas"), pointerId: 1, clientX: 100, clientY: 100, button: 0, detail: 1, preventDefault() {} };
+  app.dispatch(view, "pointerdown", pointer);
+  assert.equal(appActions(app, "pointer")[0].appRequest.x, 300, "old painted frame still represents the 1920 px surface");
+  app.dispatch(view, "pointercancel", pointer);
+  appReply(app, appActions(app, "pointer")[0], { phase: "down" });
+  app.images.at(-1).onload();
+  app.dispatch(view, "pointerdown", pointer);
+  assert.equal(appActions(app, "pointer").at(-1).appRequest.x, 100);
+});
+
+test("native wheel retains fractional trackpad motion", () => {
+  const app = runtime(), view = paintedApp(app);
+  for (let i = 0; i < 4; i++) app.dispatch(view, "wheel", { clientX: 100, clientY: 100, deltaMode: 0, deltaX: 0, deltaY: 0.25, preventDefault() {} });
+  assert.equal(appActions(app, "scroll").length, 1);
+  assert.equal(appActions(app, "scroll")[0].appRequest.wheelDelta, -1);
 });
 
 test("native app controls follow scale changes and owner selection", () => {

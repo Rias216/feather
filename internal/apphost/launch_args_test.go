@@ -1,6 +1,8 @@
 package apphost
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -17,6 +19,25 @@ func TestNativeLaunchKeepsChromiumRenderingWithoutReplacingUserOptions(t *testin
 		if !reflect.DeepEqual(nativeLaunchArgs(path, args), args) {
 			t.Fatalf("injected Chromium options into %s", path)
 		}
+	}
+	for _, path := range []string{"Discord.exe", "DiscordCanary.exe", "DiscordPTB.exe"} {
+		got := nativeLaunchArgs(path, nil)
+		if !reflect.DeepEqual(got, []string{"--disable-backgrounding-occluded-windows", "--force-renderer-accessibility"}) {
+			t.Fatalf("Discord accessibility/rendering missing: %s %v", path, got)
+		}
+	}
+}
+
+func TestNativeLaunchDetectsUnnamedElectronRuntime(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "custom-app.exe")
+	for _, name := range []string{"custom-app.exe", "resources.pak", "icudtl.dat"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := nativeLaunchArgs(path, []string{"--my-option"}); len(got) != 3 || got[2] != "--my-option" {
+		t.Fatalf("unknown Electron app didn't get accessibility options: %v", got)
 	}
 }
 

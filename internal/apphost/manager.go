@@ -28,17 +28,41 @@ import (
 
 const Guide = `# Feather native app controls
 
-Use the APP tab or feather app to launch/attach Windows applications. Each
+Use App Lab or feather app to launch/attach Windows applications. Each
 window has an isolated resident MTA UI Automation worker. The shipped
 versioned native companion runs UIA operations without PowerShell or vision.
 
+PowerShell: & $env:FEATHER_APP_HELPER app list
+Read this guide: Get-Content -LiteralPath $env:FEATHER_APP_GUIDE
+Environment variables use $env:NAME; Bash ls flags and /dev/null don't apply.
+Use feather app guide for the bundled current guide after an upgrade.
+If an inherited endpoint is stale, feather app connections lists saved paths
+without credentials. Select the intended session explicitly with
+feather app --connection FILE --app ID COMMAND. Never replay a timed-out write.
+
 Lifecycle:
-  feather app launch PATH [ARGS...]
+  feather app launch [--mode isolated|compatibility] PATH [ARGS...]
   feather app attach TITLE|PID
   feather app list
   feather app select ID
   feather app close [ID]
   feather app detach [ID]
+
+Launch defaults to a private Windows desktop per app: no taskbar/Alt+Tab
+window, no desktop switching, and independent app input and cursor. Descendant
+processes belong to a job and are closed with the app/session. This is UI
+isolation; apps retain your file, network, clipboard and user permissions.
+Use --mode compatibility for applications that require your normal desktop
+or reuse existing processes. Attach is always compatibility mode. Private
+desktop apps cannot be detached or natively docked. Unsupported isolated
+launches fail without silently opening a window on your desktop.
+Private desktops need no administrative setup or Windows child sessions.
+Updater/splash window replacement is handled for all launched applications,
+including compatibility mode. The app ID survives; old controls/refs do not.
+During a windowless transition, capture can report that the app is changing
+windows. Wait for the next window and inspect again before targeting controls.
+wait NAME follows replacement windows. Queued App Lab viewport input includes
+its expected window HWND and is rejected when that window has been replaced.
 
 Controls:
   feather app --app ID inspect [--max N]
@@ -72,19 +96,35 @@ Harness API:
 
 Explicit window input / app scripting:
   feather app click X Y [--button right|middle] [--clicks N]
+  feather app move X Y                  # move the virtual mouse cursor
   feather app type TEXT
   feather app exec [--shell powershell|pwsh|cmd] COMMAND
   feather app screenshot [FILE]         # JPEG preview; .png files are encoded as PNG
   feather app dock true WIDTH HEIGHT [X Y]
   feather app dock false
+  feather app session-status            # check Windows child session status
 
-Chrome, Chromium, Edge, Brave and VS Code launches include rendering and
-accessibility flags for offscreen previews. Existing processes retain their
+Chromium browsers, known Electron apps and executables beside resources.pak
+and icudtl.dat include rendering and accessibility flags for offscreen previews.
+For an unrecognized Chromium app, pass --disable-backgrounding-occluded-windows
+and --force-renderer-accessibility explicitly. Existing processes retain their
 original launch options: if an attached browser stops rendering, launch a new
 process with a separate --user-data-dir instead of reusing its existing session.
+Electron Set uses ValuePattern without necessarily focusing the input. For
+subsequent keys, use key KEY INPUT_REF to focus and route to that input.
 
-The APP tab offers Launch/Attach and searchable Read/Invoke/Set controls that
+App Lab offers Launch/Attach and searchable Read/Invoke/Set controls that
 work even without a preview frame. Preview rendering is bounded and optional.
+The viewport supports dragging, precision scrolling, paste and IME text.
+Fit app resizes the native client to the view and follows viewport size changes;
+close modal dialogs before fitting. Apps can enforce their own minimum size.
+Preview requests use display density (2048 px cap, JPEG quality 82), keep one
+capture in flight and back off to 250 ms when idle. The toolbar shows preview
+round-trip time; its tooltip separates worker capture time from transport.
+Structured pointer requests: phase down|move|up|cancel, client x/y and button.
+Structured scroll accepts wheelDelta (120 units/notch; positive up/right).
+Structured resize accepts client width/height between 64 and 4096 pixels.
+Gestures release on focus loss or app switches without moving the system cursor.
 Session cleanup closes apps it launched and restores attached windows. Explicit
 close requests WM_CLOSE on an attached app without force-killing its process.
 
@@ -99,11 +139,17 @@ var nextManager atomic.Int64
 
 type instanceInternal struct {
 	Instance
-	cmd        *exec.Cmd
-	targetHWND nativeHandle
-	capCtx     *captureContext
-	frameMu    sync.Mutex
-	retired    atomic.Bool
+	cmd                *exec.Cmd
+	desktop            *privateDesktop
+	targetHWND         nativeHandle
+	capCtx             *captureContext
+	frameMu            sync.Mutex
+	pointer            pointerContext
+	targetMu           sync.RWMutex // protects window handoff against in-flight actions
+	missingWindowSince time.Time
+	launchPID          int
+	beforeWindows      map[nativeHandle]bool
+	retired            atomic.Bool
 	// mu serializes slow, state-mutating work (inspect/click/type/exec) per
 	// instance, so a hung app stalls only its own actions. Fast paths
 	// (frame/key/coordinate clicks) never take it, keeping the stream alive.
@@ -123,16 +169,17 @@ type owner struct {
 }
 
 type Manager struct {
-	ID         string
-	mu         sync.Mutex
-	owners     map[string]*owner
-	tokens     map[string]*owner
-	server     *http.Server
-	URL        string
-	GuidePath  string
-	parentHWND nativeHandle
-	nextInst   atomic.Int64
-	OnChange   func(ownerID, action string)
+	ID          string
+	mu          sync.Mutex
+	owners      map[string]*owner
+	tokens      map[string]*owner
+	server      *http.Server
+	URL         string
+	GuidePath   string
+	parentHWND  nativeHandle
+	nextInst    atomic.Int64
+	nextPointer atomic.Uint64
+	OnChange    func(ownerID, action string)
 }
 
 func NewManager() *Manager {
@@ -362,7 +409,7 @@ func (m *Manager) pruneDead() {
 		var aliveOrder []string
 		for _, id := range o.order {
 			inst := o.instances[id]
-			if inst != nil && (inst.targetHWND == 0 || isWindowAlive(inst.targetHWND, inst.PID)) {
+			if inst != nil && m.keepInstanceWindow(inst) {
 				aliveOrder = append(aliveOrder, id)
 			} else if inst != nil {
 				go disposeInstance(inst, false)
@@ -465,7 +512,7 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 // lock briefly; slow app-facing work (inspect/click/type/exec/wait) runs
 // outside it, serialized only per-instance; fast paths (frame/key/coordinate
 // input) never wait on either.
-func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (any, error) {
+func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result any, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -484,6 +531,70 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (any, err
 	if err := o.ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Keep each action on one window even if a launcher replaces its splash.
+	// Registry actions manage their own lifetime and do not acquire this lock.
+	switch req.Action {
+	case "resize", "pointer", "move", "click", "inspect", "annotate", "type", "get", "focus", "frame", "screenshot", "key", "scroll":
+		if inst, id := m.instanceFor(o, req.App); inst != nil {
+			req.App = id
+			inst.targetMu.RLock()
+			defer inst.targetMu.RUnlock()
+			if req.Window != 0 && req.Window != uintptr(inst.targetHWND) {
+				return nil, errors.New("app window changed; inspect the replacement before sending input")
+			}
+		}
+	}
+	if req.Action == "move" || req.Action == "click" {
+		pointerApp, _ := m.instanceFor(o, req.App)
+		defer func() {
+			if err != nil || pointerApp == nil || pointerApp.retired.Load() {
+				return
+			}
+			payload, ok := result.(map[string]any)
+			if !ok {
+				return
+			}
+			cursor, ok := payload["cursor"].([]float64)
+			if !ok || len(cursor) != 2 {
+				return
+			}
+			o.mu.Lock()
+			pointerApp.Cursor = &AppPointer{X: cursor[0], Y: cursor[1], Sequence: m.nextPointer.Add(1), Action: req.Action}
+			o.publishSnapshot()
+			o.mu.Unlock()
+			if m.OnChange != nil {
+				m.OnChange(ownerID, "pointer")
+			}
+		}()
+	}
+	if req.Action == "move" {
+		inst, _ := m.instanceFor(o, req.App)
+		if inst == nil {
+			return nil, fmt.Errorf("no active app instance")
+		}
+		if inst.retired.Load() {
+			return nil, errors.New("app instance is closed")
+		}
+		return map[string]any{"movedTo": []float64{req.X, req.Y}, "cursor": []float64{req.X, req.Y}}, sendWindowMouseMove(inst.targetHWND, req.X, req.Y)
+	}
+	if req.Action == "pointer" {
+		inst, _ := m.instanceFor(o, req.App)
+		if inst == nil || inst.retired.Load() {
+			return nil, errors.New("app instance is closed")
+		}
+		return map[string]any{"phase": req.Phase}, inst.pointer.send(inst.targetHWND, req)
+	}
+	if req.Action == "resize" {
+		inst, _ := m.instanceFor(o, req.App)
+		if inst == nil || inst.retired.Load() {
+			return nil, errors.New("app instance is closed")
+		}
+		if inst.Docked {
+			return nil, errors.New("undock the app before fitting its preview")
+		}
+		inst.pointer.cancel()
+		return map[string]any{"resized": true}, resizeWindowClient(inst.targetHWND, req.Width, req.Height)
+	}
 	if req.Action == "click" && (req.Coordinates || req.X != 0 || req.Y != 0) && !hasTarget(req) {
 		inst, _ := m.instanceFor(o, req.App)
 		if inst == nil {
@@ -492,12 +603,19 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (any, err
 		if inst.retired.Load() {
 			return nil, errors.New("app instance is closed")
 		}
-		return map[string]any{"clickedAt": []float64{req.X, req.Y}}, sendWindowMouse(inst.targetHWND, req.X, req.Y, req.Button, req.Clicks)
+		return map[string]any{"clickedAt": []float64{req.X, req.Y}, "cursor": []float64{req.X, req.Y}}, sendWindowMouse(inst.targetHWND, req.X, req.Y, req.Button, req.Clicks)
 	}
 	switch req.Action {
+	case "session-status":
+		return GetChildSessionStatus(), nil
+	case "session-enable":
+		return nil, errors.New("App Lab private desktops need no child-session setup; machine-wide provisioning is unavailable through an app connection")
 	case "list", "select", "launch", "attach", "close", "detach", "unannotate", "dock", "sync":
 		return m.doRegistry(ctx, o, ownerID, req)
 	case "inspect", "annotate", "click", "type", "get", "wait", "exec", "focus":
+		if req.Action == "wait" {
+			return m.waitForControl(ctx, o, req)
+		}
 		return m.doScoped(ctx, o, req)
 	case "frame", "screenshot":
 		return m.doFrame(o, req)
@@ -597,7 +715,8 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		id := "a" + strconv.Itoa(int(m.nextInst.Add(1)))
 		inst := &instanceInternal{
 			Instance: Instance{
-				ID: id, Owner: ownerID, Label: o.label, Name: title, Title: title,
+				Mode: "compatibility",
+				ID:   id, Owner: ownerID, Label: o.label, Name: title, Title: title,
 				PID: pid, HWND: uintptr(hwnd), Active: true, StartedAt: time.Now(),
 			},
 			targetHWND: hwnd,
@@ -614,6 +733,9 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		return inst.Instance, nil
 	case "close", "detach":
 		inst := o.instances[activeID]
+		if inst != nil && req.Action == "detach" && inst.desktop != nil {
+			return nil, errors.New("private desktop apps cannot be detached; close them or launch with --mode compatibility")
+		}
 		if inst != nil {
 			retiring = inst
 			delete(o.instances, activeID)
@@ -639,6 +761,9 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		inst := o.instances[activeID]
 		if inst == nil {
 			return nil, fmt.Errorf("no active app instance")
+		}
+		if inst.desktop != nil {
+			return nil, errors.New("private desktop apps use the App Lab viewport; native docking requires --mode compatibility")
 		}
 		shouldDock := true
 		if req.Docked != nil {
@@ -699,6 +824,9 @@ func (m *Manager) doFrame(o *owner, req Request) (any, error) {
 		return nil, errors.New("app instance is closed")
 	}
 	if inst.targetHWND != 0 && !isWindowAlive(inst.targetHWND, inst.PID) {
+		if inst.desktop != nil || inst.cmd != nil {
+			return nil, fmt.Errorf("app is changing windows; inspect or capture again when its next window appears")
+		}
 		// The window is gone: reap the instance so the tab closes cleanly.
 		o.mu.Lock()
 		go disposeInstance(inst, false)
@@ -739,14 +867,18 @@ func (m *Manager) doFrame(o *owner, req Request) (any, error) {
 	if req.Action == "screenshot" {
 		revision = ""
 	}
-	frame, err := inst.capCtx.captureFrame(uintptr(activeWindow(inst.targetHWND)), quality, maxWidth, revision)
+	window := uintptr(activeWindow(inst.targetHWND))
+	registerWorkerDesktop(window, inst.desktop)
+	frame, err := inst.capCtx.captureFrame(window, quality, maxWidth, revision)
 	if err != nil {
 		return nil, err
 	}
 
 	o.mu.Lock()
-	inst.Width, inst.Height = frame.NativeWidth, frame.NativeHeight
-	o.publishSnapshot()
+	if inst.Width != frame.NativeWidth || inst.Height != frame.NativeHeight {
+		inst.Width, inst.Height = frame.NativeWidth, frame.NativeHeight
+		o.publishSnapshot()
+	}
 	o.mu.Unlock()
 	if req.Action == "screenshot" && req.Path != "" {
 		data := frame.Data
@@ -794,11 +926,14 @@ func (m *Manager) doInput(o *owner, req Request) (any, error) {
 		}
 		return map[string]any{"key": req.Key}, sendWindowKey(inst.targetHWND, req.Key)
 	case "scroll":
+		horizontal := strings.EqualFold(req.Key, "horizontal") || strings.EqualFold(req.Key, "h")
+		if req.WheelDelta != 0 {
+			return map[string]any{"wheelDelta": req.WheelDelta}, sendWindowWheel(inst.targetHWND, req.X, req.Y, req.WheelDelta, horizontal)
+		}
 		delta := req.Delta
 		if delta == 0 {
 			delta = -3 // default: a few notches down
 		}
-		horizontal := strings.EqualFold(req.Key, "horizontal") || strings.EqualFold(req.Key, "h")
 		if err := sendWindowScroll(inst.targetHWND, req.X, req.Y, delta, horizontal); err != nil {
 			return nil, err
 		}
@@ -884,8 +1019,6 @@ func (m *Manager) doScoped(ctx context.Context, o *owner, req Request) (any, err
 	case "get":
 		return m.scopedGet(ctx, inst, req)
 
-	case "wait":
-		return m.scopedWait(ctx, inst, req)
 	}
 	return nil, fmt.Errorf("unknown scoped action %q", req.Action)
 }
@@ -951,7 +1084,7 @@ func elementPayload(inst *instanceInternal, e UIElement, extra map[string]any) m
 }
 func (m *Manager) scopedClick(ctx context.Context, inst *instanceInternal, req Request) (any, error) {
 	if !hasTarget(req) && (req.Coordinates || req.X != 0 || req.Y != 0) {
-		return map[string]any{"clickedAt": []float64{req.X, req.Y}}, sendWindowMouse(inst.targetHWND, req.X, req.Y, req.Button, req.Clicks)
+		return map[string]any{"clickedAt": []float64{req.X, req.Y}, "cursor": []float64{req.X, req.Y}}, sendWindowMouse(inst.targetHWND, req.X, req.Y, req.Button, req.Clicks)
 	}
 	e, err := resolveElement(inst, req, false)
 	if err != nil {
@@ -960,7 +1093,13 @@ func (m *Manager) scopedClick(ctx context.Context, inst *instanceInternal, req R
 	if req.Button != "" && req.Button != "left" || req.Clicks > 1 {
 		return nil, fmt.Errorf("native invoke supports one left click; use explicit coordinates for other mouse input")
 	}
-	return map[string]any{"invoked": true}, clickElement(ctx, inst.targetHWND, inst.PID, e)
+	res, err := invokeElement(ctx, inst.targetHWND, inst.PID, e)
+	if res != nil {
+		if cursor, ok := res["cursor"].([]any); ok && len(cursor) == 2 {
+			res["cursor"] = []float64{num(cursor[0]), num(cursor[1])}
+		}
+	}
+	return res, err
 }
 func (m *Manager) scopedType(ctx context.Context, inst *instanceInternal, req Request) (any, error) {
 	if !hasTarget(req) {
@@ -980,11 +1119,9 @@ func (m *Manager) scopedGet(ctx context.Context, inst *instanceInternal, req Req
 	return uiaCall(ctx, "getvalue", elementPayload(inst, e, nil))
 }
 
-// scopedWait polls until an element matching the request exists (or the
-// window title contains the text). It turns "sleep 3; inspect" guesswork into
-// a deterministic wait, which is the single biggest reliability win for slow
-// launchers (IDA, Ghidra, JVM apps).
-func (m *Manager) scopedWait(ctx context.Context, inst *instanceInternal, req Request) (any, error) {
+// Release window/provider locks between read-only probes so an updater can
+// hand off while a caller waits for controls in the replacement window.
+func (m *Manager) waitForControl(ctx context.Context, o *owner, req Request) (any, error) {
 	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
 		timeout = 15 * time.Second
@@ -997,24 +1134,45 @@ func (m *Manager) scopedWait(ctx context.Context, inst *instanceInternal, req Re
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	_, req.App = m.instanceFor(o, req.App)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("wait: %w", err)
 		}
-		if inst.targetHWND != 0 {
+		m.pruneDead()
+		inst, _ := m.instanceFor(o, req.App)
+		if inst == nil || inst.retired.Load() {
+			return nil, errors.New("app instance is closed")
+		}
+		res, err := func() (map[string]any, error) {
+			inst.targetMu.RLock()
+			defer inst.targetMu.RUnlock()
+			if inst.retired.Load() {
+				return nil, errors.New("app instance is closed")
+			}
+			if !isWindowAlive(inst.targetHWND, inst.PID) {
+				return nil, nil
+			}
 			if selector == "" {
 				return map[string]any{"found": true, "hwnd": uintptr(inst.targetHWND)}, nil
 			}
-			res, err := uiaCall(ctx, "find", elementPayload(inst, UIElement{ID: selector}, nil))
-			if err == nil {
-				res["found"] = true
-				return res, nil
-			}
-			var native *nativeError
-			if !errors.As(err, &native) {
+			if err := inst.mu.LockContext(ctx); err != nil {
 				return nil, err
 			}
-			if !strings.HasPrefix(native.Message, "control not found:") {
+			defer inst.mu.Unlock()
+			value, err := uiaCall(ctx, "find", elementPayload(inst, UIElement{ID: selector}, nil))
+			if err != nil && !isWindowAlive(inst.targetHWND, inst.PID) {
+				return nil, nil
+			}
+			return value, err
+		}()
+		if res != nil && err == nil {
+			res["found"] = true
+			return res, nil
+		}
+		if err != nil {
+			var native *nativeError
+			if !errors.As(err, &native) || (native.Code != "stale_reference" && !strings.HasPrefix(native.Message, "control not found:")) {
 				return nil, err
 			}
 		}

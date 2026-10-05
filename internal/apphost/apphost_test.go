@@ -251,3 +251,58 @@ func TestFrameDoesNotBlockOnScopedLock(t *testing.T) {
 		t.Fatal("frame blocked behind the instance lock: sidebar would freeze")
 	}
 }
+
+func TestChildSessionStatusQuery(t *testing.T) {
+	status := GetChildSessionStatus()
+	// On Windows, status.Message should not be empty
+	if status.Message == "" {
+		t.Fatal("expected non-empty child session status message")
+	}
+
+	m := NewManager()
+	defer m.Close()
+	m.Register("owner1", "agent")
+
+	res, err := m.Do(context.Background(), "owner1", Request{Action: "session-status"})
+	if err != nil {
+		t.Fatalf("session-status failed: %v", err)
+	}
+	st, ok := res.(ChildSessionStatus)
+	if !ok {
+		t.Fatalf("expected ChildSessionStatus, got %T", res)
+	}
+	if st.Message != status.Message {
+		t.Fatalf("status message mismatch: %q vs %q", st.Message, status.Message)
+	}
+}
+
+func TestVirtualCursorAndMoveAction(t *testing.T) {
+	m := NewManager()
+	defer m.Close()
+	m.Register("owner1", "agent")
+
+	o := m.owners["owner1"]
+	o.mu.Lock()
+	inst := &instanceInternal{Instance: Instance{ID: "a1", Owner: "owner1", Active: true}}
+	o.instances["a1"] = inst
+	o.active = "a1"
+	o.order = []string{"a1"}
+	o.mu.Unlock()
+
+	// Test move without target window (targetHWND == 0)
+	_, err := m.Do(context.Background(), "owner1", Request{Action: "move", X: 150, Y: 250})
+	if err == nil {
+		t.Fatal("expected error moving without window handle")
+	}
+
+	// Test click returning cursor coordinates
+	o.mu.Lock()
+	inst.targetHWND = 0 // simulated
+	o.mu.Unlock()
+
+	res, err := m.Do(context.Background(), "owner1", Request{Action: "click", Coordinates: true, X: 120, Y: 240})
+	if err == nil {
+		t.Fatal("expected error clicking without window handle")
+	}
+	_ = res
+}

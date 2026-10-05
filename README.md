@@ -18,7 +18,8 @@ Five things it does that a terminal multiplexer does not:
   and capture screenshots through the bundled helper.
 - **Give agents native desktop apps in the sidebar.** Agents can launch or
   attach to any desktop application (IDA Pro, Ghidra, debuggers, tools) in an
-  isolated APP tab. Agents inspect controls, click, type, and run headless
+  App Lab tab. Launches run on a private Windows desktop with no taskbar window
+  and an independent pointer. Agents inspect controls, click, type, and run headless
   scripts via native UI Automation without fragile vision or coordinate guessing.
 - **Say which one needs you.** The panel down the right leads with whichever
   tile has stopped and is waiting on a person, then what each one is doing and
@@ -463,11 +464,19 @@ feather app key "F5"
 feather app scroll down 5
 feather app exec --shell cmd "analyzeHeadless.exe ..."
 feather app screenshot app.png
-feather app dock true
+feather app dock true 800 600         # compatibility mode only
 feather app detach a1               # restore the window without closing it
 feather app close a1
 ```
-Commands without `--app` target the agent's current instance. The APP tab
+Launch defaults to a private Windows desktop per app. Windows and dialogs stay
+off the user's desktop and taskbar; each app has its own pointer. UIA and capture
+workers join that desktop, and a Windows job owns the app's child processes.
+This isolates UI only: files, network, clipboard and user permissions remain
+shared. Use `feather app launch --mode compatibility PATH [ARGS...]` for apps
+that require the normal desktop. Attach uses compatibility mode. Private apps
+cannot detach or dock into a native Feather window.
+
+Commands without `--app` target the agent's current instance. App Lab
 includes Launch/Attach, a live preview and a searchable native controls panel.
 Read, Invoke, Select, Expand, Toggle and Set operate on exact UIA references,
 including controls with no window handle or usable screen bounds. Targeted text

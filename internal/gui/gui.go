@@ -968,7 +968,7 @@ func (b *bridge) appLoop() {
 		switch job.Message.AppRequest.Action {
 		case "frame", "screenshot":
 			key += "/frames"
-		case "type", "key", "click", "scroll", "focus":
+		case "resize", "pointer", "type", "key", "click", "move", "scroll", "focus":
 			key += "/input"
 		case "exec":
 			key += "/exec"
@@ -1006,13 +1006,8 @@ func (b *bridge) runAppJob(job appJob) {
 		b.commands <- func() {
 			for _, s := range b.sessions.All() {
 				if s.App == appMgr {
-					if s.SideTab == core.SideApp && len(s.App.Instances()) == 0 {
-						s.SideTab = core.SideTiles
-						if !s.Cfg.Sidebar.Open {
-							s.Sidebar = false
-						}
-						s.Dirty = true
-					}
+					// Keep the launcher and recents reachable after the last app closes.
+					s.Dirty = true
 					break
 				}
 			}

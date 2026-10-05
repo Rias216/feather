@@ -3,7 +3,6 @@ package apphost
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -57,9 +56,12 @@ func releaseWindow(inst *instanceInternal) {
 
 func disposeInstance(inst *instanceInternal, explicitClose bool) {
 	inst.retired.Store(true)
+	inst.targetMu.Lock()
+	defer inst.targetMu.Unlock()
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
 	defer releaseWindow(inst)
+	inst.pointer.cancel()
 	if inst.cmd != nil && inst.cmd.Process != nil {
 		// A launcher can hand off a new window to an existing shared process.
 		// Owning that window does not authorize killing the shared process.
@@ -81,19 +83,94 @@ func disposeInstance(inst *instanceInternal, explicitClose bool) {
 	if inst.capCtx != nil {
 		inst.capCtx.close()
 	}
+	inst.desktop.close()
 }
 
 // Detach relinquishes ownership without closing even a launched application.
 func detachInstance(inst *instanceInternal) {
 	inst.retired.Store(true)
+	inst.targetMu.Lock()
+	defer inst.targetMu.Unlock()
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
 	defer releaseWindow(inst)
+	inst.pointer.cancel()
 	_ = undockWindow(inst.targetHWND)
 	releaseUIA(uintptr(inst.targetHWND))
 	if inst.capCtx != nil {
 		inst.capCtx.close()
 	}
+}
+
+// Called under the owner lock. Private jobs can replace an updater/splash HWND
+// without exiting. Follow only windows owned by that job, invalidate old refs,
+// and tolerate a gap while the renderer starts. Never block active input.
+func (m *Manager) keepInstanceWindow(inst *instanceInternal) bool {
+	if !inst.targetMu.TryLock() {
+		return true
+	}
+	defer inst.targetMu.Unlock()
+	if inst.targetHWND == 0 || isWindowAlive(inst.targetHWND, inst.PID) {
+		if inst.targetHWND != 0 {
+			inst.Title = windowTitle(inst.targetHWND)
+		}
+		inst.missingWindowSince = time.Time{}
+		return true
+	}
+	if inst.desktop == nil && inst.cmd == nil {
+		return false
+	}
+	var hwnd nativeHandle
+	var title string
+	var err error
+	if inst.desktop != nil {
+		hwnd, title, err = inst.desktop.findWindow()
+	} else {
+		// After launch, only follow the process family. A matching executable
+		// name is insufficient: it could belong to another user's app instance.
+		hwnd, title, err = findLaunchedWindow(inst.PID, "", inst.beforeWindows)
+		if err != nil && inst.launchPID != inst.PID {
+			hwnd, title, err = findLaunchedWindow(inst.launchPID, "", inst.beforeWindows)
+		}
+	}
+	if err == nil {
+		old, previous := inst.targetHWND, inst.Instance
+		inst.pointer.cancel()
+		_ = undockWindow(old)
+		releaseWindow(inst)
+		inst.targetHWND, inst.HWND, inst.PID, inst.Title = hwnd, uintptr(hwnd), windowPID(hwnd), title
+		if err := claimWindow(inst); err != nil {
+			inst.targetHWND = old
+			inst.Instance = previous
+			return false
+		}
+		releaseUIA(uintptr(old))
+		if inst.capCtx != nil {
+			inst.capCtx.close()
+			inst.capCtx = newCaptureContext()
+		}
+		registerWorkerDesktop(uintptr(hwnd), inst.desktop)
+		if inst.desktop == nil {
+			isolateWindow(hwnd, m.parentHWND)
+		}
+		inst.Docked = false
+		inst.Elements, inst.Marks, inst.Cursor = nil, 0, nil
+		inst.Width, inst.Height = 0, 0
+		inst.missingWindowSince = time.Time{}
+		return true
+	}
+	if inst.desktop != nil && !inst.desktop.hasProcesses() {
+		return false
+	}
+	// A live owned job can spend a long time updating without a visible window.
+	// Window absence alone never authorizes killing its remaining processes.
+	if inst.desktop != nil {
+		return true
+	}
+	if inst.missingWindowSince.IsZero() {
+		inst.missingWindowSince = time.Now()
+	}
+	return time.Since(inst.missingWindowSince) < 15*time.Second
 }
 
 // Launch waits outside the registry lock. Existing apps and the sidebar remain
@@ -102,16 +179,25 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 	if req.Path == "" {
 		return nil, fmt.Errorf("launch requires executable path")
 	}
+	mode := req.Mode
+	if mode == "" {
+		mode = "isolated"
+	}
+	if mode != "isolated" && mode != "compatibility" {
+		return nil, fmt.Errorf("launch mode must be isolated or compatibility")
+	}
 	before := windowHandles()
-	cmd := exec.Command(req.Path, nativeLaunchArgs(req.Path, req.Args)...)
-	if err := cmd.Start(); err != nil {
+	cmd, desktop, pid, err := startHostedApp(req.Path, nativeLaunchArgs(req.Path, req.Args), mode)
+	if err != nil {
 		return nil, fmt.Errorf("launch %q: %w", req.Path, err)
 	}
-	go func() { _ = cmd.Wait() }()
 	committed := false
 	defer func() {
 		if !committed {
-			_ = cmd.Process.Kill()
+			if cmd != nil {
+				_ = cmd.Process.Kill()
+			}
+			desktop.close()
 		}
 	}()
 	timeout := 15 * time.Second
@@ -128,7 +214,11 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("launch window: %w", err)
 		}
-		hwnd, title, _ = findLaunchedWindow(cmd.Process.Pid, req.Path, before)
+		if desktop != nil {
+			hwnd, title, _ = desktop.findWindow()
+		} else {
+			hwnd, title, _ = findLaunchedWindow(pid, req.Path, before)
+		}
 		if hwnd != 0 {
 			break
 		}
@@ -139,10 +229,15 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		}
 	}
 	inst := &instanceInternal{Instance: Instance{
-		ID: "a" + strconv.Itoa(int(m.nextInst.Add(1))), Owner: ownerID, Label: o.label,
+		Mode: mode,
+		ID:   "a" + strconv.Itoa(int(m.nextInst.Add(1))), Owner: ownerID, Label: o.label,
 		Name: filepath.Base(req.Path), Title: title, PID: windowPID(hwnd), HWND: uintptr(hwnd),
 		Active: true, StartedAt: time.Now(),
-	}, cmd: cmd, targetHWND: hwnd, capCtx: newCaptureContext()}
+	}, cmd: cmd, desktop: desktop, targetHWND: hwnd, capCtx: newCaptureContext(), launchPID: pid, beforeWindows: before}
+	if desktop != nil {
+		inst.Desktop = desktop.name
+		registerWorkerDesktop(uintptr(hwnd), desktop)
+	}
 	o.mu.Lock()
 	if err := o.ctx.Err(); err != nil {
 		o.mu.Unlock()
@@ -152,7 +247,9 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		o.mu.Unlock()
 		return nil, err
 	}
-	isolateWindow(hwnd, m.parentHWND)
+	if desktop == nil {
+		isolateWindow(hwnd, m.parentHWND)
+	}
 	o.instances[inst.ID] = inst
 	o.order = append(o.order, inst.ID)
 	o.active = inst.ID

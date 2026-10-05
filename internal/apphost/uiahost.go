@@ -17,6 +17,7 @@ import (
 // Each window gets its own MTA worker process. A blocked provider is killed at
 // the request deadline, without blocking another app or replaying an action.
 type uiaHost struct {
+	hwnd   uintptr
 	gate   chan struct{}
 	cmd    *exec.Cmd
 	stdin  *bufio.Writer
@@ -89,7 +90,7 @@ func hostFor(hwnd uintptr, purpose string) *uiaHost {
 	defer workers.Unlock()
 	u := workers.hosts[key]
 	if u == nil {
-		u = &uiaHost{gate: make(chan struct{}, 1)}
+		u = &uiaHost{gate: make(chan struct{}, 1), hwnd: hwnd}
 		workers.hosts[key] = u
 	}
 	return u
@@ -141,6 +142,9 @@ func (u *uiaHost) start(ctx context.Context) error {
 		return err
 	}
 	cmd := exec.Command(binary)
+	if desktop := windowDesktopName(u.hwnd); desktop != "" {
+		cmd.Args = append(cmd.Args, "--desktop", desktop)
+	}
 	cmd.SysProcAttr = execHideWindow()
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -264,6 +268,21 @@ func str(v any) string {
 func boolValue(v any) bool {
 	b, _ := v.(bool)
 	return b
+}
+
+// The worker response is already decoded. Copy only its metadata and retain
+// the image string; encoding and decoding it again copies the entire preview.
+func nativeFrameResult(res map[string]any) *FrameResult {
+	return &FrameResult{
+		Data:         str(res["data"]),
+		Width:        int(num(res["width"])),
+		Height:       int(num(res["height"])),
+		NativeWidth:  int(num(res["nativeWidth"])),
+		NativeHeight: int(num(res["nativeHeight"])),
+		Revision:     str(res["revision"]),
+		Unchanged:    boolValue(res["unchanged"]),
+		CaptureMs:    num(res["captureMs"]),
+	}
 }
 
 func stringList(v any) []string {

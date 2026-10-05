@@ -28,6 +28,9 @@ type UIElement struct {
 
 // Instance is one running or attached desktop application.
 type Instance struct {
+	Mode      string      `json:"mode"`
+	Desktop   string      `json:"desktop,omitempty"`
+	Cursor    *AppPointer `json:"cursor,omitempty"`
 	ID        string      `json:"id"`
 	Owner     string      `json:"owner"`
 	Label     string      `json:"label"`
@@ -46,10 +49,20 @@ type Instance struct {
 	Error     string      `json:"error,omitempty"`
 }
 
+// AppPointer belongs to this instance and never moves the system pointer.
+type AppPointer struct {
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	Sequence uint64  `json:"sequence"`
+	Action   string  `json:"action"`
+}
+
 // Request is a structured action sent to the app manager by an agent CLI or the GUI.
 type Request struct {
+	Mode        string   `json:"mode,omitempty"` // isolated (default) or compatibility
 	Action      string   `json:"action"`
 	App         string   `json:"app,omitempty"`
+	Window      uintptr  `json:"window,omitempty"` // expected HWND for queued viewport actions
 	Path        string   `json:"path,omitempty"`
 	Args        []string `json:"args,omitempty"`
 	Target      string   `json:"target,omitempty"`
@@ -60,10 +73,12 @@ type Request struct {
 	Handle      uintptr  `json:"handle,omitempty"`
 	Text        string   `json:"text,omitempty"`
 	Key         string   `json:"key,omitempty"`
-	Button      string   `json:"button,omitempty"` // left (default), right, middle
-	Clicks      int      `json:"clicks,omitempty"` // 1 (default) or 2 for double-click
-	Delta       int      `json:"delta,omitempty"`  // scroll wheel steps, negative = down/right
-	Shell       string   `json:"shell,omitempty"`  // exec shell: powershell (default), pwsh, cmd
+	Button      string   `json:"button,omitempty"`     // left (default), right, middle
+	Phase       string   `json:"phase,omitempty"`      // pointer: down, move, up, cancel
+	Clicks      int      `json:"clicks,omitempty"`     // 1 (default) or 2 for double-click
+	Delta       int      `json:"delta,omitempty"`      // scroll wheel steps, negative = down/right
+	WheelDelta  int      `json:"wheelDelta,omitempty"` // precision wheel units (120 per notch)
+	Shell       string   `json:"shell,omitempty"`      // exec shell: powershell (default), pwsh, cmd
 	TimeoutMs   int      `json:"timeoutMs,omitempty"`
 	Quality     int      `json:"quality,omitempty"` // frame/screenshot JPEG quality
 	MaxWidth    int      `json:"maxWidth,omitempty"`
@@ -78,11 +93,12 @@ type Request struct {
 
 // FrameResult is the result of capturing an app's window frame.
 type FrameResult struct {
-	Data         string `json:"data,omitempty"` // base64 data URI
-	Width        int    `json:"width"`
-	Height       int    `json:"height"`
-	NativeWidth  int    `json:"nativeWidth"`
-	NativeHeight int    `json:"nativeHeight"`
-	Revision     string `json:"revision"`
-	Unchanged    bool   `json:"unchanged,omitempty"`
+	Data         string  `json:"data,omitempty"` // base64 data URI
+	Width        int     `json:"width"`
+	Height       int     `json:"height"`
+	NativeWidth  int     `json:"nativeWidth"`
+	NativeHeight int     `json:"nativeHeight"`
+	Revision     string  `json:"revision"`
+	Unchanged    bool    `json:"unchanged,omitempty"`
+	CaptureMs    float64 `json:"captureMs,omitempty"`
 }

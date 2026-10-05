@@ -60,6 +60,9 @@ func inspectElements(ctx context.Context, h nativeHandle, pid int) ([]UIElement,
 func clickElement(ctx context.Context, h nativeHandle, pid int, elem UIElement) error {
 	return fmt.Errorf("native UI interaction is supported on Windows")
 }
+func invokeElement(ctx context.Context, h nativeHandle, pid int, elem UIElement) (map[string]any, error) {
+	return nil, clickElement(ctx, h, pid, elem)
+}
 
 func typeElement(ctx context.Context, h nativeHandle, pid int, elem UIElement, text string) error {
 	return fmt.Errorf("native UI interaction is supported on Windows")
@@ -77,10 +80,15 @@ func sendWindowClick(h nativeHandle, x, y float64) error {
 	return fmt.Errorf("native click simulation is supported on Windows")
 }
 
+func sendWindowMouseMove(h nativeHandle, x, y float64) error {
+	return fmt.Errorf("native mouse move simulation is supported on Windows")
+}
+
 func validateControlHandle(root nativeHandle, handle uintptr) error {
 	return fmt.Errorf("native controls require Windows")
 }
-func windowPID(h nativeHandle) int { return 0 }
+func windowPID(h nativeHandle) int      { return 0 }
+func windowTitle(h nativeHandle) string { return "" }
 func findLaunchedWindow(pid int, path string, before map[nativeHandle]bool) (nativeHandle, string, error) {
 	return findWindow(pid, "")
 }

@@ -25,8 +25,29 @@ func TestAppWorkersDeferSessionChangesUntilWake(t *testing.T) {
 	if s.AppOwner != "latest" || s.appChanged.Load() || s.appOpened.Load() != nil {
 		t.Fatal("wake did not consume the latest app update")
 	}
-	// The app has already gone by the time we wake: never leave a stale APP view.
-	if s.Sidebar || s.SideTab != SideTiles {
-		t.Fatal("empty app registry left its sidebar open")
+	// The launcher remains usable even if the app exits before this wake.
+	if !s.Sidebar || s.SideTab != SideApp {
+		t.Fatal("empty Lab hid its launcher")
+	}
+}
+
+func TestClosingLastAppKeepsLabLauncherReachable(t *testing.T) {
+	for _, event := range []string{"wake", "tick"} {
+		t.Run(event, func(t *testing.T) {
+			cfg := config.Defaults()
+			cfg.Sidebar.Open = false
+			s := NewSession(cfg, NewNotifier())
+			defer s.Shutdown()
+			s.Sidebar, s.SideTab = true, SideApp
+			s.App.OnChange("owner", "close")
+			if event == "wake" {
+				s.OnWake()
+			} else {
+				s.OnTick()
+			}
+			if !s.Sidebar || s.SideTab != SideApp {
+				t.Fatal("closing the last app removed the selected Lab view")
+			}
+		})
 	}
 }
