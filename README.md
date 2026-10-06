@@ -446,7 +446,7 @@ control hierarchies, click buttons, activate menus, fill inputs, and execute
 headless scripts directly from their terminal session.
 
 ```sh
-feather app launch "C:\path\to\app.exe" [args...]
+feather app launch --overview --text "C:\path\to\app.exe" [args...] # app ID + readable controls
 feather app attach "IDA: "          # or attach by PID
 feather app list
 feather app --app a1 snapshot --overview # buttons/inputs/navigation, including disabled controls
@@ -455,7 +455,7 @@ feather app --app a1 snapshot --find "Search" --interactive
 feather app --app a1 snapshot --screenshot app.png # text + optional visual evidence
 feather app --app a1 fill id:101 "hello" # id: escapes numeric IDs; bare numbers are marks
 feather app --app a1 invoke "Apply"  # aliases: read, fill/set, invoke, press
-feather app --app a1 flow steps.json # locally execute + verify a known sequence
+feather app --app a1 flow --text steps.json # locally execute + verify a known sequence
 feather app --app a1 expect id:104 "Applied 1: hello" # exact text, no screenshot
 feather app --app a1 click "role:Button:Apply" --via input # explicit live-bounds input
 feather app select a1
@@ -484,6 +484,22 @@ This isolates UI only: files, network, clipboard and user permissions remain
 shared. Use `feather app launch --mode compatibility PATH [ARGS...]` for apps
 that require the normal desktop. Attach uses compatibility mode. Private apps
 cannot detach or dock into a native Feather window.
+
+`launch --overview` waits briefly for startup controls and returns a compact
+snapshot with the instance; ordinary `launch` still returns just the instance.
+Add `--ready "role:Button:Known label"` before the executable to wait for that
+control to be enabled before discovery, avoiding transient startup views.
+Isolated launches resolve Squirrel updater stubs to a complete installed Electron
+runtime so accessibility/rendering flags reach the app. A launcher that exits
+without an owned window fails promptly with handoff guidance. Reuse/attach the
+intended existing instance, or use a separate profile for disposable tests.
+Private app close gives the app up to two seconds to handle its close message
+before job cleanup.
+`--text` gives launch and flow the same readable controls as snapshots; omit it
+for structured JSON. Successful flow observations and ordinary startup discovery
+briefly poll for stable controls. Final verification still uses the task's actual
+outcome. CLI `list` keeps inventory compact; use `list --full` when cached control
+trees are explicitly needed.
 
 Commands without `--app` target the agent's current instance. App Lab
 includes Launch/Attach, a live preview and a searchable native controls panel.

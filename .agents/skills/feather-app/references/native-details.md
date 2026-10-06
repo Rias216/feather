@@ -21,7 +21,8 @@ report unusable control bounds. Controls may be ready before the first painted
 frame, so check a fresh capture before treating startup pixels as a failure.
 
 1. Launch or attach, then inspect. Always use `--app ID` when several apps exist.
-2. Prefer the `ref:WORKER:ELEMENT` from inspect for every follow-up action.
+2. Prefer stable `id:ID` or exact `role:TYPE:NAME` across actions that replace
+   controls. Use the fresh `ref:WORKER:ELEMENT` for ambiguous controls.
    Virtual controls may have no HWND, or many controls may share one. References
    expire if the provider rebuilds the control or its worker restarts.
 3. Inspect includes hierarchy (`parentRef`, `depth`), values, bounds, enabled
@@ -40,7 +41,7 @@ frame, so check a fresh capture before treating startup pixels as a failure.
 ## Commands
 
 ```text
-feather app launch [--mode isolated|compatibility] PATH [ARGS...]
+feather app launch [--mode isolated|compatibility] [--overview] [--ready TARGET] PATH [ARGS...]
 feather app attach TITLE|PID
 feather app list
 feather app select ID

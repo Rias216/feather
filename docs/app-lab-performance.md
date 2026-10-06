@@ -34,8 +34,17 @@ mutation after a failed readiness guard, and PNG export into nested directories.
 The live native fixture passed, and a disposable GitHub Desktop profile completed
 a readiness/invoke/postcondition flow with final overview in 238.914 ms
 (5 of 28 controls shown). That measures a guarded Electron interaction; an
-end-to-end agent commit/push run has not been remeasured. The Go suite and skill
+end-to-end agent commit/push run had not yet been remeasured in that first pass. The Go suite and skill
 validator passed, and the native companion and Feather binary were rebuilt.
+
+The follow-up now measures complete commit/push with fresh Antigravity agents:
+the controlled baseline took 186.80 seconds and 18 tool calls. After removing
+per-app guidance, the final shared-workflow runs took 87.76 and 151.89 seconds,
+with 11 and 13 calls and no failed commands. Launch readiness, Squirrel runtime
+resolution, graceful close, readable output, compact inventory and local
+observation settling remove reproduced runtime friction across providers. See
+[agent validation](app-lab-agent-validation.md) for all intermediate runs,
+independent remote verification, limitations and the reusable test command.
 
 ## Promising next experiments
 

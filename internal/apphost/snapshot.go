@@ -2,8 +2,12 @@ package apphost
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Keep the CLI and JSON API vocabulary identical.
@@ -46,6 +50,16 @@ func (m *Manager) doSnapshot(ctx context.Context, o *owner, req Request) (any, e
 		result["text"] = snapshotText(filtered)
 		result["matched"] = len(filtered)
 		result["scanned"] = len(elements)
+		// UIA refs/marks are discovery handles, not semantic UI changes. A
+		// stable revision lets local observation wait through renderer updates.
+		semantic := append([]UIElement(nil), filtered...)
+		for i := range semantic {
+			semantic[i].Ref, semantic[i].ParentRef = "", ""
+			semantic[i].Mark, semantic[i].Handle = 0, 0
+		}
+		raw, _ := json.Marshal(semantic)
+		sum := sha256.Sum256(raw)
+		result["stateRevision"] = fmt.Sprint(result["window"]) + ":" + hex.EncodeToString(sum[:8])
 		for _, key := range []string{"truncated", "incomplete", "warnings"} {
 			result[key] = tree[key]
 		}
@@ -68,6 +82,35 @@ func (m *Manager) doSnapshot(ctx context.Context, o *owner, req Request) (any, e
 		return nil, inspectErr
 	}
 	return result, nil
+}
+
+// Observation for an unknown next state should not return the first transient
+// renderer frame. Poll reads only, with a bounded quiet period. This is control
+// stability, not proof that a background operation has completed.
+func (m *Manager) observeSettled(ctx context.Context, ownerID string, req Request) (any, error) {
+	started, changed := time.Now(), time.Now()
+	var previous string
+	for {
+		value, err := m.Do(ctx, ownerID, req)
+		if err != nil {
+			return nil, err
+		}
+		result := value.(map[string]any)
+		revision, _ := result["stateRevision"].(string)
+		if revision != previous {
+			previous, changed = revision, time.Now()
+		}
+		stable := revision != "" && time.Since(changed) >= 300*time.Millisecond && time.Since(started) >= time.Second
+		if stable || time.Since(started) >= 2*time.Second {
+			result["settled"] = stable
+			return result, nil
+		}
+		select {
+		case <-ctx.Done():
+			return value, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func filterSnapshot(elements []UIElement, req Request) []UIElement {

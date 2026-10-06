@@ -56,6 +56,19 @@ func TestCLIOverviewAndLocalHelp(t *testing.T) {
 	if got.App != "a1" || !got.Overview || got.Action != "snapshot" {
 		t.Fatalf("overview not forwarded: %+v", got)
 	}
+	if err := CLI([]string{"--app", "a1", "snapshot", "--text"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CLI([]string{"launch", "--overview", "--ready", "role:Button:Apply", "--mode", "isolated", "custom-app.exe", "--user-data-dir=qa"}); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Observe || !got.Overview || got.Ready != "role:Button:Apply" || got.Path != "custom-app.exe" || got.Mode != "isolated" || len(got.Args) != 1 || got.Args[0] != "--user-data-dir=qa" {
+		t.Fatalf("launch discovery lost options or app arguments: %+v", got)
+	}
+	before := calls
+	if err := CLI([]string{"launch", "--invalid", "custom-app.exe"}); err == nil || calls != before {
+		t.Fatal("invalid launch flag reached the app server")
+	}
 }
 
 func TestCLIProviderErrorDoesNotSuggestConnectionRecovery(t *testing.T) {

@@ -62,6 +62,11 @@ func disposeInstance(inst *instanceInternal, explicitClose bool) {
 	defer inst.mu.Unlock()
 	defer releaseWindow(inst)
 	inst.pointer.cancel()
+	if inst.desktop != nil && isWindowAlive(inst.targetHWND, inst.PID) {
+		// Private launches have no exec.Cmd. Let the owned application handle
+		// WM_CLOSE and flush its profile before closing its kill-on-close job.
+		closeWindow(inst.targetHWND, inst.PID)
+	}
 	if inst.cmd != nil && inst.cmd.Process != nil {
 		// A launcher can hand off a new window to an existing shared process.
 		// Owning that window does not authorize killing the shared process.
@@ -186,6 +191,7 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 	if mode != "isolated" && mode != "compatibility" {
 		return nil, fmt.Errorf("launch mode must be isolated or compatibility")
 	}
+	req.Path = nativeLaunchPath(req.Path, mode)
 	before := windowHandles()
 	cmd, desktop, pid, err := startHostedApp(req.Path, nativeLaunchArgs(req.Path, req.Args), mode)
 	if err != nil {
@@ -216,6 +222,9 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		}
 		if desktop != nil {
 			hwnd, title, _ = desktop.findWindow()
+			if hwnd == 0 && !desktop.hasProcesses() {
+				return nil, fmt.Errorf("launched process exited without an App Lab window; it may have handed off to an existing instance. Reuse an app from list, attach the intended visible window, or supply a separate --user-data-dir for a disposable Chromium/Electron instance; do not kill unrelated processes")
+			}
 		} else {
 			hwnd, title, _ = findLaunchedWindow(pid, req.Path, before)
 		}
@@ -258,6 +267,48 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 	committed = true
 	if m.OnChange != nil {
 		m.OnChange(ownerID, "launch")
+	}
+	if req.Observe || req.Ready != "" {
+		result := map[string]any{"instance": inst.Instance}
+		if req.Ready != "" {
+			ready, readyErr := m.Do(ctx, ownerID, Request{Action: "expect", App: inst.ID, Target: req.Ready, Property: "enabled", Text: "true", TimeoutMs: 5000})
+			result["ready"] = ready
+			if readyErr != nil {
+				// Launch succeeded. Preserve the instance and the read failure;
+				// another launch could duplicate the app or lose its current state.
+				result["readyError"] = readyErr.Error()
+			}
+		}
+		// Startup may expose only the window before the renderer's controls.
+		// Poll reads here so launch + useful discovery take one agent round trip.
+		observeCtx, observeCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer observeCancel()
+		for {
+			value, inspectErr := m.Do(observeCtx, ownerID, Request{Action: "snapshot", App: inst.ID, Overview: req.Overview, MaxElements: req.MaxElements})
+			if inspectErr != nil {
+				result["observationError"] = inspectErr.Error()
+				break
+			}
+			result["observation"] = value
+			if value.(map[string]any)["matched"].(int) > 1 {
+				if req.Ready == "" {
+					settled, settleErr := m.observeSettled(observeCtx, ownerID, Request{Action: "snapshot", App: inst.ID, Overview: req.Overview, MaxElements: req.MaxElements})
+					if settleErr != nil {
+						result["observationError"] = settleErr.Error()
+					} else {
+						result["observation"] = settled
+					}
+				}
+				break
+			}
+			select {
+			case <-observeCtx.Done():
+				result["observationError"] = "startup controls not ready; use wait for the needed control on this app ID"
+				return result, nil
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		return result, nil
 	}
 	return inst.Instance, nil
 }

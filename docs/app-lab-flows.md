@@ -40,10 +40,31 @@ and file selections. `"observe":true,"overview":true` requests a compact final
 observation from a flow. Full snapshots and `--interactive` retain their existing
 behavior (`--interactive` excludes disabled controls).
 
+For a new app, `launch --overview PATH [ARGS...]` combines launch and startup
+discovery. It returns `{instance, observation}` and waits up to five seconds for
+more than the root window. An observation timeout keeps the launched instance
+and returns `observationError`; wait for the needed control using its app ID.
+Ordinary launch retains the original instance response shape.
+Add `--text` to launch or flow for readable controls and compact action evidence;
+default structured JSON remains available. `snapshot --text` is also accepted.
+`--ready TARGET` (JSON `ready`) waits up to five seconds for a known control to
+be enabled before discovery. It is useful when initial navigation controls
+appear before the task's data loads. A failed readiness check returns `readyError`
+and retains the launched app; continue on that ID rather than launching again.
+
+Exact postconditions need evidence. When an action introduces an unknown label,
+use `observe:true, overview:true` to discover it before the next flow instead of
+inventing a count or state label. Successful input posting by itself doesn't
+prove the UI has finished changing.
+
 A successful flow returns the existing action results, verification evidence,
 and per-step timings. It does not capture pixels or re-walk the whole tree.
 `observe:true` adds a final text snapshot; `query` filters that snapshot; `path`
-adds an explicit screenshot. A stopped flow always attempts a fresh text
+adds an explicit screenshot. Successful observed flows without screenshots poll
+for stable control state locally, with one second of initial observation and a
+300 ms quiet period, capped at two seconds between provider reads. Semantic
+revisions ignore changing refs/marks. Stability does not prove task completion.
+A stopped flow always attempts a fresh text
 snapshot and reports completed, failed, and skipped steps. The CLI prints this
 report before exiting nonzero.
 

@@ -41,6 +41,49 @@ func TestNativeLaunchDetectsUnnamedElectronRuntime(t *testing.T) {
 	}
 }
 
+func TestNativeLaunchResolvesInstalledSquirrelRuntime(t *testing.T) {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "custom-app.exe")
+	for _, name := range []string{"custom-app.exe", "Update.exe"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, version := range []string{"3.9.0", "3.10.0", "9.0.0", "4.0.0-beta", "unrelated"} {
+		runtimeDir := filepath.Join(dir, "app-"+version)
+		if err := os.Mkdir(runtimeDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"custom-app.exe", "resources.pak", "icudtl.dat"} {
+			if version == "9.0.0" && name == "icudtl.dat" {
+				continue // Incomplete update must not displace a usable runtime.
+			}
+			if err := os.WriteFile(filepath.Join(runtimeDir, name), nil, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want := filepath.Join(dir, "app-3.10.0", "custom-app.exe")
+	if got := nativeLaunchPath(stub, "isolated"); got != want {
+		t.Fatalf("wrong runtime: %q, want %q", got, want)
+	}
+	if got := nativeLaunchArgs(want, []string{"--user-data-dir=qa"}); len(got) != 3 {
+		t.Fatalf("resolved runtime lost accessibility flags or arguments: %v", got)
+	}
+	for _, mode := range []string{"compatibility", ""} {
+		if got := nativeLaunchPath(stub, mode); got != stub {
+			t.Fatalf("changed explicit launcher behavior in %q: %s", mode, got)
+		}
+	}
+	if got := nativeLaunchPath(want, "isolated"); got != want {
+		t.Fatal("explicit versioned path changed")
+	}
+	os.Remove(filepath.Join(dir, "Update.exe"))
+	if got := nativeLaunchPath(stub, "isolated"); got != stub {
+		t.Fatal("unrelated sibling directories redirected launch")
+	}
+}
+
 func TestNativeDockRejectsZeroSizeBeforeChangingWindow(t *testing.T) {
 	m := NewManager()
 	defer m.Close()

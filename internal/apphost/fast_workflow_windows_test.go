@@ -12,6 +12,74 @@ import (
 	"time"
 )
 
+func TestPrivateExitedLauncherFailsPromptly(t *testing.T) {
+	fixture := os.Getenv("FEATHER_LAB_FIXTURE")
+	if fixture == "" {
+		t.Skip("requires App Lab fixture")
+	}
+	m := NewManager()
+	defer m.Close()
+	m.Register("exited-launch-test", "launcher test")
+	started := time.Now()
+	_, err := m.Do(t.Context(), "exited-launch-test", Request{Action: "launch", Path: fixture, Args: []string{"--no-window"}})
+	if err == nil || !strings.Contains(err.Error(), "exited without an App Lab window") {
+		t.Fatalf("missing actionable launch failure: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("exited launcher consumed its startup timeout: %s", elapsed)
+	}
+	if len(m.Instances()) != 0 {
+		t.Fatal("failed launch registered an app")
+	}
+}
+
+func TestPrivateLaunchReadyPreservesAppOnFailedGuard(t *testing.T) {
+	fixture := os.Getenv("FEATHER_LAB_FIXTURE")
+	if fixture == "" {
+		t.Skip("requires App Lab fixture")
+	}
+	m := NewManager()
+	defer m.Close()
+	m.Register("launch-ready-test", "readiness test")
+	launch, err := m.Do(t.Context(), "launch-ready-test", Request{Action: "launch", Path: fixture, Ready: "id:101", Overview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := launch.(map[string]any)
+	if result["ready"].(map[string]any)["matched"] != true || result["readyError"] != nil {
+		t.Fatalf("launch readiness failed: %+v", result)
+	}
+	launch, err = m.Do(t.Context(), "launch-ready-test", Request{Action: "launch", Path: fixture, Ready: "id:missing", Overview: true, TimeoutMs: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result = launch.(map[string]any)
+	if result["readyError"] == nil || result["instance"].(Instance).ID == "" || len(m.Instances()) != 2 {
+		t.Fatalf("readiness failure lost a successful launch: %+v", result)
+	}
+}
+
+func TestPrivateCloseLetsApplicationFlush(t *testing.T) {
+	fixture := os.Getenv("FEATHER_LAB_FIXTURE")
+	if fixture == "" {
+		t.Skip("requires App Lab fixture")
+	}
+	m := NewManager()
+	defer m.Close()
+	m.Register("close-flush-test", "close test")
+	proof := filepath.Join(t.TempDir(), "closed.txt")
+	launch, err := m.Do(t.Context(), "close-flush-test", Request{Action: "launch", Path: fixture, Args: []string{"--close-proof=" + proof}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Do(t.Context(), "close-flush-test", Request{Action: "close", App: launch.(Instance).ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(proof); err != nil {
+		t.Fatalf("job killed before the app handled close: %v", err)
+	}
+}
+
 func TestPrivateReadinessFlowAndNestedScreenshot(t *testing.T) {
 	fixture := os.Getenv("FEATHER_LAB_FIXTURE")
 	if fixture == "" {
@@ -67,6 +135,33 @@ func TestPrivateReadinessFlowAndNestedScreenshot(t *testing.T) {
 	}
 }
 
+func TestPrivateObservationFollowsAsynchronousControls(t *testing.T) {
+	fixture := os.Getenv("FEATHER_LAB_FIXTURE")
+	if fixture == "" {
+		t.Skip("requires App Lab fixture")
+	}
+	m := NewManager()
+	defer m.Close()
+	m.Register("settled-observe", "observation test")
+	launch, err := m.Do(t.Context(), "settled-observe", Request{Action: "launch", Path: fixture, Args: []string{"--delayed-enable"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := m.Do(t.Context(), "settled-observe", Request{Action: "flow", App: launch.(Instance).ID, Observe: true, Overview: true, Steps: []Request{{Action: "fill", Target: "id:101", Text: "settled proof"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation := result.(map[string]any)["observation"].(map[string]any)
+	if observation["settled"] != true {
+		t.Fatalf("UIA ref churn prevented stable observation: %+v", observation)
+	}
+	for _, line := range strings.Split(observation["text"].(string), "\n") {
+		if strings.Contains(line, `Button "Apply"`) && strings.Contains(line, "disabled") {
+			t.Fatalf("observation returned the transient disabled button: %s", line)
+		}
+	}
+}
+
 // Disposable profile: exercise real Electron controls without touching the
 // user's GitHub Desktop session, repositories, account or remotes.
 func TestPrivateGitHubDesktopFastFlow(t *testing.T) {
@@ -79,11 +174,15 @@ func TestPrivateGitHubDesktopFastFlow(t *testing.T) {
 	m.Register("github-fast-test", "GitHub fast test")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	launch, err := m.Do(ctx, "github-fast-test", Request{Action: "launch", Path: executable, Args: []string{"--user-data-dir=" + t.TempDir()}})
+	launch, err := m.Do(ctx, "github-fast-test", Request{Action: "launch", Path: executable, Observe: true, Overview: true, Args: []string{"--user-data-dir=" + t.TempDir()}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := launch.(Instance).ID
+	resultLaunch := launch.(map[string]any)
+	app := resultLaunch["instance"].(Instance).ID
+	if observation, ok := resultLaunch["observation"].(map[string]any); !ok || observation["matched"].(int) <= 1 {
+		t.Fatalf("launch did not return useful startup controls: %+v", resultLaunch)
+	}
 	if _, err := m.Do(ctx, "github-fast-test", Request{Action: "wait", App: app, ElementID: "Skip this step", TimeoutMs: 10000}); err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ static int frame;
 static bool handoff;
 static bool handoffChild;
 static bool delayedEnable;
+static std::wstring closeProof;
 static bool dragging;
 static int wheelTotal, horizontalTotal;
 static LRESULT CALLBACK CanvasProc(HWND window, UINT message, WPARAM w, LPARAM l) {
@@ -96,12 +97,21 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w, LPARAM l
         if (LOWORD(w) == 103 && HIWORD(w) == BN_CLICKED)
             MessageBoxW(window, L"This dialog stays inside App Lab.", L"App Lab dialog", MB_OK);
         return 0;
-    case WM_DESTROY: if (!GetWindowLongPtrW(window, GWLP_USERDATA)) PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        if (!GetWindowLongPtrW(window, GWLP_USERDATA)) {
+            if (!closeProof.empty()) {
+                HANDLE proof = CreateFileW(closeProof.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (proof != INVALID_HANDLE_VALUE) CloseHandle(proof);
+            }
+            PostQuitMessage(0);
+        }
+        return 0;
     }
     return DefWindowProcW(window, message, w, l);
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
+    if (std::wstring(args).find(L"--close-proof=") == 0) closeProof = std::wstring(args).substr(14);
     if (std::wstring(args)==L"--no-window") return 0;
     if (std::wstring(args)==L"--spawn-child") {
         return SpawnChild(L"--child") ? 0 : 2;

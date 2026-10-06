@@ -10,81 +10,89 @@ description: >-
 
 ## Fast path
 
-Run commands directly in the terminal's current shell. In PowerShell use
-`& $env:FEATHER_APP_HELPER app ...`; do not wrap each call in another
-`pwsh -Command` (nested quoting breaks paths, multiword targets and JSON).
-Never enumerate credential environment values. Test only presence if needed.
-If FEATHER_APP_URL is absent, use `app connections` and explicitly select a
-known session with `--connection FILE`; do not choose an unrelated owner's session.
+For routine action tasks, act on the current evidence, then report the result
+and its proof briefly. Avoid an action-by-action recap or exploratory checklist.
+Minimize model/tool round trips: discover → checked action batch → next batch
+only at a decision boundary → one outcome verification.
 
-1. `app list` once. Reuse the intended app, or resolve its executable and launch.
-   Default isolated mode works for Electron apps;
-   rendering/accessibility flags are automatic. Skip process/resource checks
-   and extra guide reads when this skill supplies the needed command.
-2. `app --app ID snapshot --overview` gives navigation, buttons and inputs,
-   including disabled controls. Full `snapshot` includes document/list rows;
-   use `--find TEXT` for status labels, checkboxes or file selection. `--max 2000`
-   expands a truncated tree only when a needed control is missing.
-3. Send the known sequence as **one checked flow**, with readiness and outcome
-   checks. Continue at an actual decision boundary, such as an unexpected dialog.
-   Do not split fill, read-back, readiness, click and its known postcondition
-   into separate model/tool rounds. Native fill already verifies read-back.
-4. Verify the final outcome once. Prefer text/UI state or a read-only app-specific
-   check. Do not take screenshots or repeat status/history checks once evidence
-   establishes success. Request pixels when visual layout is actually needed.
+Run directly in the current shell: in PowerShell use
+`& $env:FEATHER_APP_HELPER app ...`. Do not nest `pwsh -Command` or inline JSON.
+A healthy inherited connection needs no environment, help or resource probes.
+Never print credential values. If FEATHER_APP_URL is absent, use `app connections`
+and `--connection FILE` to select a known session, never another owner's session.
 
-Batch independent setup/read-only checks in one terminal call. Put transient
-artifacts under `$env:TEMP` or an ignored QA directory, outside the changes being
-committed. Screenshot exports create missing parent directories.
-
-For window handoff, custom controls, native provider limitations or viewport
-interaction, read [native details](references/native-details.md) as needed.
-`app guide` has the current complete runtime reference; subcommand `--help` is local.
+1. Run `app list` once, batching any necessary independent preflight reads in
+   that same terminal call. Reuse supplied paths and context. Reuse the intended
+   app, or run `app launch --overview --text PATH [ARGS...]` for ID and controls
+   together. Isolated launch handles Electron accessibility and Squirrel stubs.
+   If a known startup control is needed, add `--ready 'role:Button:LABEL'` before
+   PATH. `readyError` retains the app; inspect it rather than relaunching.
+2. For an existing app, use `app --app ID snapshot --overview`. It includes
+   disabled buttons, inputs and navigation. Full `snapshot` or `--find TEXT`
+   includes status labels, checkboxes and rows. Use `--max 2000` only if needed
+   controls are missing from a truncated tree.
+3. Send the known sequence as **one checked flow**. Fill verifies read-back;
+   do not split fill/readiness/click/known postcondition into separate calls.
+   If the next state is unknown, end the flow with `observe=$true; overview=$true`
+   and continue from its returned controls. Do not snapshot the same state again
+   or insert external checks when the UI already establishes the next step.
+4. Verify the actual outcome once with UI evidence or an authoritative read-only
+   check. If that check can prove completion, use it directly even if the UI is
+   still busy. Batch all necessary final reads in **one terminal call** and stop
+   when they prove success. A returned click or stable tree alone is not proof.
+   Request screenshots only when pixels are needed.
 
 ## Checked flows
 
-Pipe a PowerShell object converted to JSON; this avoids command-line JSON escaping:
+Pipe a PowerShell object converted to JSON (replace sample targets/text with
+observed controls and an evidence-based outcome):
 
 ```powershell
 @{
   steps = @(
     @{ action='fill'; target='id:101'; text='hello' }
-    @{ action='expect'; target='role:Button:Apply'; property='enabled'; text='true' }
-    @{ action='invoke'; target='role:Button:Apply' }
-    @{ action='expect'; target='id:104'; text='Applied 1: hello' }
+    @{ action='expect'; target='role:Button:Apply'; property='enabled'; text='true'; timeoutMs=10000 }
+    @{ action='invoke'; target='role:Button:Apply'; via='input' }
+    @{ action='expect'; target='id:104'; text='Applied 1: hello'; timeoutMs=10000 }
   )
 } | ConvertTo-Json -Depth 6 -Compress |
-  & $env:FEATHER_APP_HELPER app --app a1 flow
+  & $env:FEATHER_APP_HELPER app --app a1 flow --text
 ```
 
+If the next state is unknown, replace the last `expect` with root-level
+`observe=$true; overview=$true` alongside `steps`. Never invent next-state labels.
 Flows accept 1–32 steps: fill/read/invoke/press/focus/scroll/move/expect.
-`expect` polls read-only state, default 1500 ms, `timeoutMs` up to 10000.
-Properties: `value` (default), `name` (exact label), `enabled` (`text:'true'/'false'`).
-Use enabled checks for asynchronous buttons instead of fixed sleeps or snapshots.
-Name/value checks can wait for a known replacement control to appear.
+`expect` polls reads, default 1500 ms; use `timeoutMs=10000` for slow transitions.
+Properties: `value` (default), exact `name`, or `enabled` (`text='true'/'false'`).
+Use readiness guards rather than sleeps. `query` filters observations; `path`
+adds a screenshot. Launch/flow observations settle locally for up to 2s.
+`--text` preserves results, timings and errors; default output/API is JSON.
 
-Successful flows return action results and timings without another tree walk.
-`observe:true` adds final text; `overview:true` keeps it compact. `query` filters
-final text; `path` explicitly adds a screenshot. Failures return fresh text and
-completed/failed/skipped steps. CLI exits nonzero after printing the report.
-All step types/targets are validated before execution. Actions are not rolled
-back or replayed: inspect a failed write's outcome before continuing, and resume
-only the unfinished portion. A root-window replacement stops later steps.
-
-## Targets and input
-
-Use stable `id:ID` or exact `role:TYPE:NAME` in flows whose controls are replaced;
-use fresh `ref:WORKER:ELEMENT` for ambiguous controls. Bare integers are snapshot
-marks, not AutomationIds. Refs/marks expire when the provider replaces controls.
-
+Use stable `id:ID` or exact `role:TYPE:NAME` across control replacement, and fresh
+`ref:WORKER:ELEMENT` for ambiguous controls. Bare numbers are snapshot marks,
+not AutomationIds. Refs/marks expire when controls are replaced.
 Aliases: read=get, fill/set=targeted type, invoke=click, press=key.
-Targeted fill replaces text and verifies it; plain type appends at focus.
-Native invocation is the default. For a known slow Electron invoke provider,
-explicit `via:'input'` clicks resolve live UIA bounds without screenshots. Guard
-with readiness and verify the result. This route rejects disabled/offscreen
-controls and never runs automatically after a failed native action.
+Fill replaces and verifies; plain type appends at focus. Native invoke is the
+default; Chromium/Electron invoke commonly costs ~2s. Prefer explicit
+`via='input'` for exposed enabled controls: it resolves live UIA bounds without
+pixels and rejects disabled/offscreen controls. Guard readiness and verify outcome.
 
-Launched apps keep their ID through updater/splash replacement. Use `wait NAME`
-for startup/handoff rather than fixed delays. Private desktop apps use App Lab's
-viewport; attach/compatibility mode uses the normal desktop. Files, network and
-permissions remain shared. Closing a session closes its launched apps.
+## Recovery only when needed
+
+A failed flow returns fresh text and completed/failed/skipped steps, exits
+nonzero and never replays actions. A failed write may have happened; inspect
+its outcome and resume only unfinished work. Root-window replacement stops
+later steps. Launched IDs survive splash/updater handoff: use `wait NAME`
+instead of sleeps or process/Win32 enumeration for startup/window-only trees.
+
+Single-instance apps can hand off to an existing process. Reuse the intended
+managed instance or attach its visible window in compatibility mode; read launch
+errors before retrying. Never force-kill by app name or cross owner boundaries.
+Disposable Electron tests use separate `--user-data-dir=PATH` profiles. Put
+transient artifacts in TEMP or ignored QA directories, outside committed work.
+Private apps use the Lab viewport; compatibility uses the normal desktop.
+Files/network/permissions remain shared; session close closes its launched apps.
+
+For provider limitations, handoff or gestures, read
+[native details](references/native-details.md) only as needed. `app guide` is
+the full runtime reference; subcommand `--help` is local.

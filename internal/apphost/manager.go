@@ -29,6 +29,7 @@ import (
 const Guide = `# Feather native app controls
 
 Checked flows reduce agent round trips: app --app ID flow FILE (or JSON stdin).
+Use flow --text for compact action evidence and readable returned controls.
 Supply an array of steps, or {"steps":[...],"query":"result text"}.
 Example steps: [{"action":"fill","target":"id:101","text":"hello"},
 {"action":"invoke","target":"Apply"},
@@ -49,7 +50,16 @@ completed actions are not rolled back, and failed writes may have taken effect.
 Other UI activity can interleave. Window replacement stops remaining actions.
 Top-level path optionally saves a screenshot; no pixels are captured by default.
 
-Fast start: list/launch -> --app ID snapshot --overview -> one checked flow -> proof.
+Fast start: list once -> launch --overview --text PATH (ID + startup controls), or
+--app ID snapshot --overview for an existing app -> one checked flow -> proof.
+Add --ready TARGET before PATH to wait for a known control to be enabled before
+startup discovery. readyError preserves the launched instance; do not relaunch it.
+CLI list omits cached trees; list --full explicitly includes them. Successful
+observe:true flows and ordinary launch discovery poll stable control state for
+up to two seconds between provider reads. Stability is not task completion proof.
+Isolated launches resolve Squirrel updater stubs to an installed Electron runtime.
+Single-instance apps can hand off: reuse/attach the intended existing window or
+use a separate --user-data-dir for disposable tests. Never kill unrelated apps.
 snapshot prints compact text with actionable refs, values, patterns and bounds.
 Options: --overview (navigation/buttons/inputs, including disabled controls),
 --find TEXT, --interactive, --max N (up to 2000), --screenshot FILE,

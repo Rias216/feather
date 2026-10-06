@@ -17,17 +17,17 @@ import (
 const AppHelp = `feather app [--connection FILE] [--app ID] <command>
 
   Apps
-    launch [--mode isolated|compatibility] PATH [ARGS...]
-                          start in App Lab (private desktop by default)
+    launch [--mode isolated|compatibility] [--overview] [--ready TARGET] [--text] PATH [ARGS...]
+                          start in App Lab; --overview waits for compact controls
     attach TITLE|PID       attach to an existing window by title substring or PID
-    list                   list managed app instances
+    list [--full]          list apps; --full includes cached control trees
     connections            list saved endpoint paths without credentials
     select ID              make an instance active
     close [ID]             close an app instance
     detach [ID]            restore an attached window without closing it
 
   Native UI Automation (no vision / coordinate guessing)
-    flow [FILE]           run checked action steps from JSON file or stdin
+    flow [--text] [FILE]  run checked steps; --text prints compact evidence/controls
     expect TARGET TEXT    wait up to 1.5s for exact text; reads only
     snapshot [--overview] [--find TEXT] [--interactive] [--max N] [--screenshot FILE] [--json]
                           compact text controls; optionally save pixels too
@@ -173,6 +173,8 @@ func CLI(args []string) error {
 	req.Action = args[0]
 	req = normalizeRequest(req)
 	snapshotJSON := false
+	textResponse := false
+	fullList := false
 	arg := func(i int) string {
 		if len(args) > i {
 			return args[i]
@@ -182,6 +184,10 @@ func CLI(args []string) error {
 
 	switch req.Action {
 	case "flow":
+		if len(args) > 1 && args[1] == "--text" {
+			textResponse = true
+			args = append([]string{args[0]}, args[2:]...)
+		}
 		if len(args) > 2 {
 			return fmt.Errorf("flow accepts one JSON file or stdin")
 		}
@@ -223,6 +229,8 @@ func CLI(args []string) error {
 			switch args[i] {
 			case "--json":
 				snapshotJSON = true
+			case "--text":
+				snapshotJSON = false
 			case "--interactive":
 				req.Interactive = true
 			case "--overview":
@@ -250,9 +258,29 @@ func CLI(args []string) error {
 			}
 		}
 	case "launch":
-		if len(args) >= 3 && args[1] == "--mode" {
-			req.Mode = args[2]
-			args = append([]string{args[0]}, args[3:]...)
+		for len(args) > 1 && strings.HasPrefix(args[1], "--") {
+			switch args[1] {
+			case "--mode":
+				if len(args) < 3 {
+					return fmt.Errorf("launch --mode requires isolated or compatibility")
+				}
+				req.Mode = args[2]
+				args = append([]string{args[0]}, args[3:]...)
+			case "--overview":
+				req.Observe, req.Overview = true, true
+				args = append([]string{args[0]}, args[2:]...)
+			case "--text":
+				textResponse, req.Observe, req.Overview = true, true, true
+				args = append([]string{args[0]}, args[2:]...)
+			case "--ready":
+				if len(args) < 3 || args[2] == "" {
+					return fmt.Errorf("launch --ready requires a known control target")
+				}
+				req.Ready, req.Observe, req.Overview = args[2], true, true
+				args = append([]string{args[0]}, args[3:]...)
+			default:
+				return fmt.Errorf("unknown launch option %q; app arguments go after PATH", args[1])
+			}
 		}
 		if len(args) < 2 {
 			return fmt.Errorf("launch requires executable path")
@@ -269,7 +297,13 @@ func CLI(args []string) error {
 			return fmt.Errorf("attach requires target title or PID")
 		}
 		req.Target = args[1]
-	case "list", "unannotate", "guide":
+	case "list":
+		if len(args) == 2 && args[1] == "--full" {
+			fullList = true
+		} else if len(args) != 1 {
+			return fmt.Errorf("list accepts --full to include cached control trees")
+		}
+	case "unannotate", "guide":
 	case "select":
 		if len(args) < 2 && req.App == "" {
 			return fmt.Errorf("select requires app ID")
@@ -507,7 +541,11 @@ func CLI(args []string) error {
 	}
 	_ = resp
 	if req.Action == "flow" {
-		if err := printResponse(respBytes); err != nil {
+		print := printResponse
+		if textResponse {
+			print = printFlowText
+		}
+		if err := print(respBytes); err != nil {
 			return err
 		}
 		var flow struct {
@@ -521,10 +559,84 @@ func CLI(args []string) error {
 		}
 		return nil
 	}
+	if req.Action == "launch" && textResponse {
+		return printLaunchText(respBytes)
+	}
+	if req.Action == "list" && !fullList {
+		var apps []map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(respBytes))
+		decoder.UseNumber()
+		if err := decoder.Decode(&apps); err != nil {
+			return err
+		}
+		for _, app := range apps {
+			delete(app, "elements")
+		}
+		raw, err := json.Marshal(apps)
+		if err != nil {
+			return err
+		}
+		return printResponse(raw)
+	}
 	if req.Action == "snapshot" && args[0] != "request" && !snapshotJSON {
 		return printSnapshot(respBytes)
 	}
 	return printResponse(respBytes)
+}
+
+func printFlowText(raw []byte) error {
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return err
+	}
+	fmt.Printf("Flow %s | app %s | completed %s | remaining %s | %s ms\n", result["status"], result["app"], result["completed"], result["remaining"], result["elapsedMs"])
+	var steps []map[string]json.RawMessage
+	if err := json.Unmarshal(result["steps"], &steps); err != nil {
+		return err
+	}
+	for _, step := range steps {
+		fmt.Printf("Step %s %s | %s | %s ms", step["step"], step["action"], step["outcome"], step["elapsedMs"])
+		for _, key := range []string{"result", "error"} {
+			if value := step[key]; len(value) > 0 {
+				fmt.Printf(" | %s=%s", key, value)
+			}
+		}
+		fmt.Println()
+	}
+	if value := result["observationError"]; len(value) > 0 {
+		fmt.Printf("observationError: %s\n", value)
+	}
+	if observation := result["observation"]; len(observation) > 0 {
+		return printSnapshot(observation)
+	}
+	return nil
+}
+
+func printLaunchText(raw []byte) error {
+	var result struct {
+		Instance         Instance        `json:"instance"`
+		Observation      json.RawMessage `json:"observation"`
+		Ready            json.RawMessage `json:"ready"`
+		ReadyError       string          `json:"readyError"`
+		ObservationError string          `json:"observationError"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return err
+	}
+	fmt.Printf("Launched app %s | %s | %s | window %d\n", result.Instance.ID, result.Instance.Name, result.Instance.Mode, result.Instance.HWND)
+	if len(result.Ready) > 0 {
+		fmt.Printf("ready: %s\n", result.Ready)
+	}
+	if result.ReadyError != "" {
+		fmt.Printf("readyError: %s\n", result.ReadyError)
+	}
+	if result.ObservationError != "" {
+		fmt.Printf("observationError: %s\n", result.ObservationError)
+	}
+	if len(result.Observation) > 0 {
+		return printSnapshot(result.Observation)
+	}
+	return nil
 }
 
 func printSnapshot(raw []byte) error {
@@ -540,6 +652,9 @@ func printSnapshot(raw []byte) error {
 	}
 	if result["truncated"] == true {
 		fmt.Println("Tree truncated: increase --max (up to 2000). Search filters only scanned controls.")
+	}
+	if settled, ok := result["settled"].(bool); ok && !settled {
+		fmt.Println("Controls are still changing; use an exact readiness/outcome guard when known.")
 	}
 	for _, key := range []string{"warnings", "inspectError", "screenshot", "screenshotError"} {
 		if value := result[key]; value != nil {

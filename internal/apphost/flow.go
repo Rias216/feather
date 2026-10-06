@@ -128,7 +128,11 @@ func (m *Manager) doFlow(ctx context.Context, o *owner, req Request) (any, error
 	// Read fresh state even after a guard/provider failure. This is observation,
 	// never a replay, and uses the current window if a handoff occurred.
 	if status != "complete" || req.Observe || req.Query != "" || req.Path != "" {
-		observation, err := m.Do(ctx, o.id, Request{Action: "snapshot", App: id, Query: req.Query, MaxElements: req.MaxElements, Interactive: req.Interactive, Overview: req.Overview, Path: req.Path})
+		observe := m.Do
+		if status == "complete" && req.Observe && req.Path == "" {
+			observe = m.observeSettled
+		}
+		observation, err := observe(ctx, o.id, Request{Action: "snapshot", App: id, Query: req.Query, MaxElements: req.MaxElements, Interactive: req.Interactive, Overview: req.Overview, Path: req.Path})
 		if err != nil {
 			result["observationError"] = err.Error()
 		} else {
