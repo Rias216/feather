@@ -29,7 +29,7 @@ const AppHelp = `feather app [--connection FILE] [--app ID] <command>
   Native UI Automation (no vision / coordinate guessing)
     flow [FILE]           run checked action steps from JSON file or stdin
     expect TARGET TEXT    wait up to 1.5s for exact text; reads only
-    snapshot [--find TEXT] [--interactive] [--max N] [--screenshot FILE] [--json]
+    snapshot [--overview] [--find TEXT] [--interactive] [--max N] [--screenshot FILE] [--json]
                           compact text controls; optionally save pixels too
     inspect [--max N]      bounded native tree with refs, capabilities and values
     request [JSON]        structured action JSON (or read JSON from stdin)
@@ -164,6 +164,11 @@ func CLI(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("--app needs a command after it; run feather app --help")
 	}
+	// Help is local, even with a selected app/connection. Never launch a flag.
+	if args[0] == "--help" || args[0] == "-h" || len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+		fmt.Print(AppHelp)
+		return nil
+	}
 
 	req.Action = args[0]
 	req = normalizeRequest(req)
@@ -220,6 +225,8 @@ func CLI(args []string) error {
 				snapshotJSON = true
 			case "--interactive":
 				req.Interactive = true
+			case "--overview":
+				req.Overview = true
 			case "--find", "--max", "--screenshot":
 				flag := args[i]
 				if i+1 >= len(args) {
@@ -493,7 +500,10 @@ func CLI(args []string) error {
 	if err != nil {
 		// Delivery may already have happened. Never replay a write or probe
 		// another agent's connection with it. The harness must refresh its env.
-		return fmt.Errorf("%w; if Feather restarted, use app connections and explicitly select the intended session with --connection FILE (the action was not retried)", err)
+		if resp == nil || resp.StatusCode == http.StatusUnauthorized {
+			return fmt.Errorf("%w; if Feather restarted, use app connections and explicitly select the intended session with --connection FILE (the action was not retried)", err)
+		}
+		return err
 	}
 	_ = resp
 	if req.Action == "flow" {

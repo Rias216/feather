@@ -10,6 +10,7 @@ static int count;
 static int frame;
 static bool handoff;
 static bool handoffChild;
+static bool delayedEnable;
 static bool dragging;
 static int wheelTotal, horizontalTotal;
 static LRESULT CALLBACK CanvasProc(HWND window, UINT message, WPARAM w, LPARAM l) {
@@ -53,6 +54,11 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w, LPARAM l
         SetTimer(window, 1, 16, nullptr);
         return 0;
     case WM_TIMER: {
+        if (w == 3) {
+            KillTimer(window, 3);
+            EnableWindow(GetDlgItem(window, 102), TRUE);
+            return 0;
+        }
         if (handoff && w == 2) {
             KillTimer(window, 2);
             handoff = false;
@@ -78,6 +84,10 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w, LPARAM l
         return 0;
     }
     case WM_COMMAND:
+        if (delayedEnable && LOWORD(w) == 101 && HIWORD(w) == EN_CHANGE) {
+            delayedEnable = false;
+            SetTimer(window, 3, 200, nullptr);
+        }
         if (LOWORD(w) == 102 && HIWORD(w) == BN_CLICKED) {
             wchar_t text[512]; GetWindowTextW(input, text, 512);
             std::wstring status = L"Applied " + std::to_wstring(++count) + L": " + text;
@@ -104,6 +114,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     HWND window = CreateWindowW(cls.lpszClassName, std::wstring(args)==L"--delayed-child" ? L"App Lab replacement" : L"App Lab C++ fixture", WS_OVERLAPPEDWINDOW,
         40, 40, 510, 310, nullptr, nullptr, instance, nullptr);
     if (!window) return 1;
+    if (std::wstring(args)==L"--delayed-enable") {
+        delayedEnable=true;
+        EnableWindow(GetDlgItem(window, 102), FALSE);
+    }
     if (std::wstring(args)==L"--delayed-child") SetWindowTextW(result, L"Replacement ready");
     ShowWindow(window, SW_SHOWNOACTIVATE); UpdateWindow(window);
     if (std::wstring(args)==L"--handoff" || std::wstring(args)==L"--handoff-child") {

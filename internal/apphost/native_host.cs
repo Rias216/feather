@@ -308,7 +308,7 @@ public static class FeatherNativeHost {
         if (method=="find") return Result("ref",Remember(e),"name",e.Current.Name,"handle",(long)(uint)e.Current.NativeWindowHandle);
         if (method=="getvalue") {
             string value=Read(e); if (value=="" && e.Current.ControlType==ControlType.Text) value=e.Current.Name;
-            return Result("name",e.Current.Name,"value",value,"class",e.Current.ClassName,"handle",(long)(uint)e.Current.NativeWindowHandle);
+            return Result("name",e.Current.Name,"value",value,"enabled",e.Current.IsEnabled,"class",e.Current.ClassName,"handle",(long)(uint)e.Current.NativeWindowHandle);
         }
         if (!e.Current.IsEnabled) throw new InvalidOperationException("control is disabled");
         switch(method) {

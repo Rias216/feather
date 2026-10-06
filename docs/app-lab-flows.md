@@ -28,6 +28,18 @@ When an app repeats a label on multiple control types, use
 `"property":"name"` in an expect step to check a button/container label rather
 than its editable value. Name and value are deliberately distinct.
 
+Use `"property":"enabled","text":"true"` to wait for a button to become
+ready after filling a field. `"text":"false"` checks its disabled state.
+This keeps fill, readiness, invoke and proof in one flow without fixed sleeps.
+Invalid enabled expectations are rejected before any step runs.
+
+Start discovery with `snapshot --overview` to see navigation, buttons and inputs,
+including disabled controls, without diff/document/list rows. This filters the
+same bounded traversal; use full snapshots or `--find` for status text, checkboxes
+and file selections. `"observe":true,"overview":true` requests a compact final
+observation from a flow. Full snapshots and `--interactive` retain their existing
+behavior (`--interactive` excludes disabled controls).
+
 A successful flow returns the existing action results, verification evidence,
 and per-step timings. It does not capture pixels or re-walk the whole tree.
 `observe:true` adds a final text snapshot; `query` filters that snapshot; `path`

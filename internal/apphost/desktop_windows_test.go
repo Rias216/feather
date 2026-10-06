@@ -48,7 +48,11 @@ func TestPrivateDesktopLab(t *testing.T) {
 	if data, err := os.ReadFile(snapshotPath); err != nil || len(data) < 8 || string(data[:8]) != "\x89PNG\r\n\x1a\n" {
 		t.Fatalf("snapshot did not save PNG: %v", err)
 	}
-	partial := action(Request{Action: "snapshot", App: first.ID, Path: filepath.Join(t.TempDir(), "missing", "image.png")}).(map[string]any)
+	blockedDirectory := filepath.Join(t.TempDir(), "file-not-directory")
+	if err := os.WriteFile(blockedDirectory, []byte("blocks screenshot directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partial := action(Request{Action: "snapshot", App: first.ID, Path: filepath.Join(blockedDirectory, "image.png")}).(map[string]any)
 	if partial["screenshotError"] == nil || partial["text"] == "" {
 		t.Fatalf("lost text on screenshot failure: %+v", partial)
 	}

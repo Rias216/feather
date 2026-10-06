@@ -62,7 +62,7 @@ type Request struct {
 	Steps       []Request `json:"steps,omitempty"`    // flow: bounded checked sequence, no nested flows
 	Observe     bool      `json:"observe,omitempty"`  // flow: also inspect after success (failures always inspect)
 	Role        string    `json:"role,omitempty"`     // narrows an exact name/id to a UIA control type
-	Property    string    `json:"property,omitempty"` // expect: value (default) or name
+	Property    string    `json:"property,omitempty"` // expect: value (default), name or enabled
 	Via         string    `json:"via,omitempty"`      // click: native (default), or explicit input at live UIA bounds
 	Mode        string    `json:"mode,omitempty"`     // isolated (default) or compatibility
 	Action      string    `json:"action"`
@@ -77,6 +77,7 @@ type Request struct {
 	MaxElements int       `json:"maxElements,omitempty"`
 	Query       string    `json:"query,omitempty"`       // snapshot: case-insensitive text filter
 	Interactive bool      `json:"interactive,omitempty"` // snapshot: enabled controls with patterns
+	Overview    bool      `json:"overview,omitempty"`    // snapshot: navigation/actions/inputs, without document rows
 	Handle      uintptr   `json:"handle,omitempty"`
 	Text        string    `json:"text,omitempty"`
 	Key         string    `json:"key,omitempty"`

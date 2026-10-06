@@ -34,7 +34,8 @@ Example steps: [{"action":"fill","target":"id:101","text":"hello"},
 {"action":"invoke","target":"Apply"},
 {"action":"expect","target":"id:104","text":"Applied 1: hello"}]
 expect polls exact text for 1500ms (timeoutMs up to 10000), without images.
-Use property:"name" to check a label instead of a value. Role-qualified targets
+Use property:"name" for a label; property:"enabled" with text:"true"/"false"
+waits for button readiness before invoking, without fixed sleeps. Role-qualified targets
 such as role:Text:Configure Git disambiguate identical group/text labels.
 click TARGET --via input resolves live bounds and posts window input explicitly;
 JSON uses via:"input". No image or remembered coordinates are needed. Native is
@@ -48,9 +49,10 @@ completed actions are not rolled back, and failed writes may have taken effect.
 Other UI activity can interleave. Window replacement stops remaining actions.
 Top-level path optionally saves a screenshot; no pixels are captured by default.
 
-Fast start: list -> --app ID snapshot -> fill REF "text" -> invoke REF -> snapshot.
+Fast start: list/launch -> --app ID snapshot --overview -> one checked flow -> proof.
 snapshot prints compact text with actionable refs, values, patterns and bounds.
-Options: --find TEXT, --interactive, --max N (up to 2000), --screenshot FILE,
+Options: --overview (navigation/buttons/inputs, including disabled controls),
+--find TEXT, --interactive, --max N (up to 2000), --screenshot FILE,
 --json. Search filters the bounded tree; increase --max when truncated.
 Text and screenshot failures are reported independently when either succeeds.
 View the saved screenshot with your image tool. Use screenshot FILE for pixels only.
@@ -61,7 +63,9 @@ Combined text/pixels share a root window but are not an atomic capture.
 JSON accepts target with the same syntax as CLI targets, for example:
   {"action":"fill","app":"a1","target":"ref:WORKER:ELEMENT","text":"hello"}
 PowerShell: pipe JSON to & $env:FEATHER_APP_HELPER app --app ID request
-to avoid nested command-line quoting. --app supplies the default JSON app.
+or pipe a PowerShell object through ConvertTo-Json -Depth 6 -Compress to flow.
+Run directly in the current shell, without another pwsh -Command wrapper.
+--app supplies the default JSON app. Batch known steps and verify the result once.
 
 Use App Lab or feather app to launch/attach Windows applications. Each
 window has an isolated resident MTA UI Automation worker. The shipped
@@ -154,7 +158,7 @@ The viewport supports dragging, precision scrolling, paste and IME text.
 Fit app resizes the native client to the view and follows viewport size changes;
 close modal dialogs before fitting. Apps can enforce their own minimum size.
 Preview requests use display density (2048 px cap, JPEG quality 82), keep one
-capture in flight and back off to 250 ms when idle. The toolbar shows preview
+capture in flight and back off to 1 second when idle. The toolbar shows preview
 round-trip time; its tooltip separates worker capture time from transport.
 Structured pointer requests: phase down|move|up|cancel, client x/y and button.
 Structured scroll accepts wheelDelta (120 units/notch; positive up/right).
@@ -944,6 +948,9 @@ func (m *Manager) doFrame(o *owner, req Request) (any, error) {
 				return nil, err
 			}
 			raw = encoded.Bytes()
+		}
+		if err := os.MkdirAll(filepath.Dir(req.Path), 0o700); err != nil {
+			return nil, fmt.Errorf("create screenshot directory: %w", err)
 		}
 		if werr := os.WriteFile(req.Path, raw, 0o644); werr != nil {
 			return nil, werr

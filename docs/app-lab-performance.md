@@ -12,6 +12,30 @@
 | Ease of use | App launch shelf | Remember six successful launches and their modes. One click reopens an app. New users can try Notepad. Failed launches retain the entered path. Closing the last app keeps the Lab open. |
 | Ease of use | A keyboard control finder | Ctrl+Shift+F finds controls without moving the pointer. Enter runs the first enabled result or focuses its edit field; Enter applies edits; Escape returns to the preview. Drafts survive filtering. |
 | Ease of use | Explain the current operation | Launch/Attach and inspection show their pending state; preview timing includes decode/paint in the tooltip. Healthy preview frames do not erase input errors. |
+| Agent workflow | Compact control overview | `snapshot --overview` shows navigation, buttons and inputs, including disabled controls, while omitting document/list rows. It filters the existing bounded traversal; full snapshots remain available. |
+| Agent workflow | Wait for readiness inside a flow | `expect` supports `property:"enabled"` and `text:"true"/"false"`, so asynchronous form actions can be guarded without separate model rounds or fixed sleeps. |
+| Agent workflow | Remove avoidable CLI detours | Subcommand help is handled locally; screenshot exports create parent directories; app/provider errors no longer suggest refreshing a healthy connection. The general skill prioritizes direct-shell commands and guarded batches. |
+
+## Agent session review — 6 October 2026
+
+The Antigravity CLI session `9d86b558-bdf5-43d7-b890-46ba1050552e` requested
+opening GitHub Desktop in App Lab, committing the latest changes and pushing.
+The transcript contains 30 tool calls, spanning roughly four minutes. It used
+no checked flows. Repeated nested PowerShell quoting caused path and multiword
+filter errors; separate process/resource/help checks delayed launch; diff rows
+flooded observations; an export into a missing directory failed; and repeated
+status/history checks continued after the push was already confirmed.
+
+The fixes apply to all apps. The skill entrypoint is shorter and moves conditional
+native details into a reference; it contains no application-specific recipes.
+Regression checks cover local help without app requests, compact observations
+that preserve disabled buttons, delayed button readiness, stopping before a
+mutation after a failed readiness guard, and PNG export into nested directories.
+The live native fixture passed, and a disposable GitHub Desktop profile completed
+a readiness/invoke/postcondition flow with final overview in 238.914 ms
+(5 of 28 controls shown). That measures a guarded Electron interaction; an
+end-to-end agent commit/push run has not been remeasured. The Go suite and skill
+validator passed, and the native companion and Feather binary were rebuilt.
 
 ## Promising next experiments
 

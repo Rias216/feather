@@ -449,7 +449,8 @@ headless scripts directly from their terminal session.
 feather app launch "C:\path\to\app.exe" [args...]
 feather app attach "IDA: "          # or attach by PID
 feather app list
-feather app --app a1 snapshot        # compact text, actionable refs and values
+feather app --app a1 snapshot --overview # buttons/inputs/navigation, including disabled controls
+feather app --app a1 snapshot        # full bounded text, including document/list rows
 feather app --app a1 snapshot --find "Search" --interactive
 feather app --app a1 snapshot --screenshot app.png # text + optional visual evidence
 feather app --app a1 fill id:101 "hello" # id: escapes numeric IDs; bare numbers are marks

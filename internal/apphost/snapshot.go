@@ -74,6 +74,13 @@ func filterSnapshot(elements []UIElement, req Request) []UIElement {
 	filtered := make([]UIElement, 0, len(elements))
 	query := strings.ToLower(req.Query)
 	for _, e := range elements {
+		if req.Overview {
+			switch e.Type {
+			case "Window", "MenuBar", "MenuItem", "Button", "Edit", "ComboBox", "TabItem", "RadioButton", "Slider", "Spinner":
+			default:
+				continue
+			}
+		}
 		if req.Interactive && (!e.Enabled || e.Offscreen || len(e.Patterns) == 0) {
 			continue
 		}

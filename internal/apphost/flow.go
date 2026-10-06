@@ -47,8 +47,8 @@ func validateFlow(req Request) error {
 		if step.TimeoutMs < 0 || step.TimeoutMs > 10000 {
 			return fmt.Errorf("step %d: timeoutMs must be between 0 and 10000", i+1)
 		}
-		if step.Property != "" && step.Property != "value" && step.Property != "name" {
-			return fmt.Errorf("step %d: property must be value or name", i+1)
+		if err := validateExpectation(step); err != nil {
+			return fmt.Errorf("step %d: %w", i+1, err)
 		}
 	}
 	return nil
@@ -128,7 +128,7 @@ func (m *Manager) doFlow(ctx context.Context, o *owner, req Request) (any, error
 	// Read fresh state even after a guard/provider failure. This is observation,
 	// never a replay, and uses the current window if a handoff occurred.
 	if status != "complete" || req.Observe || req.Query != "" || req.Path != "" {
-		observation, err := m.Do(ctx, o.id, Request{Action: "snapshot", App: id, Query: req.Query, MaxElements: req.MaxElements, Interactive: req.Interactive, Path: req.Path})
+		observation, err := m.Do(ctx, o.id, Request{Action: "snapshot", App: id, Query: req.Query, MaxElements: req.MaxElements, Interactive: req.Interactive, Overview: req.Overview, Path: req.Path})
 		if err != nil {
 			result["observationError"] = err.Error()
 		} else {
@@ -139,6 +139,16 @@ func (m *Manager) doFlow(ctx context.Context, o *owner, req Request) (any, error
 	return result, nil
 }
 
+func validateExpectation(req Request) error {
+	if req.Property != "" && req.Property != "value" && req.Property != "name" && req.Property != "enabled" {
+		return errors.New("expect property must be value, name or enabled")
+	}
+	if req.Action == "expect" && req.Property == "enabled" && req.Text != "true" && req.Text != "false" {
+		return errors.New("expect enabled text must be true or false")
+	}
+	return nil
+}
+
 // Poll reads only; expected text is exact. The app can update asynchronously
 // after an invoke or posted key without another agent/tool round trip.
 func (m *Manager) expectValue(ctx context.Context, ownerID string, req Request) (any, error) {
@@ -146,8 +156,8 @@ func (m *Manager) expectValue(ctx context.Context, ownerID string, req Request) 
 	if property == "" {
 		property = "value"
 	}
-	if property != "value" && property != "name" {
-		return nil, errors.New("expect property must be value or name")
+	if err := validateExpectation(req); err != nil {
+		return nil, err
 	}
 	if !hasTarget(req) {
 		return nil, errors.New("expect requires a target")
@@ -177,7 +187,13 @@ func (m *Manager) expectValue(ctx context.Context, ownerID string, req Request) 
 				return nil, errors.New("unexpected control read response")
 			}
 			actual = payload[property]
-			if actual == req.Text {
+			matches := actual == req.Text
+			if property == "enabled" {
+				if enabled, ok := actual.(bool); ok {
+					matches = fmt.Sprint(enabled) == req.Text
+				}
+			}
+			if matches {
 				return map[string]any{"matched": true, "value": actual}, nil
 			}
 		}
