@@ -4228,7 +4228,9 @@ function syncAppSidebar(s) {
     const app = appById(activeApp);
     appIsolation.textContent = app?.mode === "compatibility"
       ? "Compatibility mode · offscreen window on your desktop. Native docking is available."
-      : "Private desktop · separate windows and input, no taskbar entry. Apps retain file and network access.";
+      : app?.temporaryProfile
+        ? "Private desktop · fresh app profile, separate from your desktop app. Sign-ins and settings are cleared when closed. Saved files remain."
+        : "Private desktop · separate windows and input, no taskbar entry. Apps retain file and network access.";
     const cursor = app?.cursor;
     if (cursor && appFrames.has(activeApp) && appPointerSequences.get(activeApp) !== cursor.sequence) {
       appPointerSequences.set(activeApp, cursor.sequence);

@@ -6,10 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -29,10 +31,11 @@ var workerDesktops sync.Map // HWND -> desktop name
 // A private desktop isolates UI, not filesystem/network permissions. A job
 // owns the entire process tree, including launchers and secondary windows.
 type privateDesktop struct {
-	name   string
-	handle uintptr
-	job    windows.Handle
-	once   sync.Once
+	name    string
+	handle  uintptr
+	job     windows.Handle
+	profile string // only the temporary profile generated for this launch
+	once    sync.Once
 }
 
 func (d *privateDesktop) close() {
@@ -46,8 +49,19 @@ func (d *privateDesktop) close() {
 			}
 			return true
 		})
-		windows.CloseHandle(d.job) // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+		if d.job != 0 {
+			// Wait for the owned processes to release profile files before cleanup.
+			_ = windows.TerminateJobObject(d.job, 1)
+			deadline := time.Now().Add(2 * time.Second)
+			for d.hasProcesses() && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			windows.CloseHandle(d.job) // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+		}
 		procCloseDesktop.Call(d.handle)
+		if d.profile != "" {
+			_ = os.RemoveAll(d.profile)
+		}
 	})
 }
 
@@ -85,9 +99,14 @@ func startHostedApp(path string, args []string, mode string) (*exec.Cmd, *privat
 		return nil, nil, 0, err
 	}
 	d := &privateDesktop{name: "Feather-" + hex.EncodeToString(nonce[:])}
+	args, d.profile, err = privateLaunchArgs(resolved, args, mode)
+	if err != nil {
+		return nil, nil, 0, err
+	}
 	name, _ := windows.UTF16PtrFromString(d.name)
 	d.handle, _, err = procCreateDesktop.Call(uintptr(unsafe.Pointer(name)), 0, 0, 0, 0x01ff, 0)
 	if d.handle == 0 {
+		d.close()
 		return nil, nil, 0, fmt.Errorf("create private desktop: %w", err)
 	}
 	d.job, err = windows.CreateJobObject(nil, nil)

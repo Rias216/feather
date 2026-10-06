@@ -480,6 +480,12 @@ feather app close a1
 Launch defaults to a private Windows desktop per app. Windows and dialogs stay
 off the user's desktop and taskbar; each app has its own pointer. UIA and capture
 workers join that desktop, and a Windows job owns the app's child processes.
+Recognized Chromium/Electron apps, including GitHub Desktop, get a fresh profile
+per isolated launch so their single-instance lock does not block your desktop
+app or another Lab instance. Sign-ins and settings in that temporary profile are
+removed when the app/session closes; files you save outside it remain. Supply
+`--user-data-dir=PATH` explicitly to keep a Lab profile across launches. Use a
+dedicated directory: sharing your desktop app's profile can restore the conflict.
 This isolates UI only: files, network, clipboard and user permissions remain
 shared. Use `feather app launch --mode compatibility PATH [ARGS...]` for apps
 that require the normal desktop. Attach uses compatibility mode. Private apps
@@ -492,7 +498,8 @@ control to be enabled before discovery, avoiding transient startup views.
 Isolated launches resolve Squirrel updater stubs to a complete installed Electron
 runtime so accessibility/rendering flags reach the app. A launcher that exits
 without an owned window fails promptly with handoff guidance. Reuse/attach the
-intended existing instance, or use a separate profile for disposable tests.
+intended existing instance for apps that still enforce a shared single-instance
+lock. Compatibility launches and attached apps keep their existing profiles.
 Private app close gives the app up to two seconds to handle its close message
 before job cleanup.
 `--text` gives launch and flow the same readable controls as snapshots; omit it

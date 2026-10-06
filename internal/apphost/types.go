@@ -47,6 +47,8 @@ type Instance struct {
 	Elements  []UIElement `json:"elements,omitempty"`
 	StartedAt time.Time   `json:"startedAt"`
 	Error     string      `json:"error,omitempty"`
+
+	TemporaryProfile bool `json:"temporaryProfile,omitempty"`
 }
 
 // AppPointer belongs to this instance and never moves the system pointer.

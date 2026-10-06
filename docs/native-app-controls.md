@@ -37,6 +37,17 @@ Chromium browsers, known Electron apps and executables with adjacent
 `--disable-backgrounding-occluded-windows` and `--force-renderer-accessibility`,
 preserving caller-supplied options. The rendering option prevents Chromium from
 backgrounding occluded windows ([Chromium switch definition](https://chromium.googlesource.com/chromium/src/+/master/content/public/common/content_switches.cc)).
+Isolated launches also receive a unique temporary `--user-data-dir` unless one
+is explicitly supplied. Electron's singleton lock uses the user-data directory
+([Electron implementation](https://github.com/electron/electron/blob/main/shell/browser/api/electron_api_app.cc)),
+so a private Windows desktop alone does not prevent GitHub Desktop from blocking
+or handing off to the user's desktop instance. Automatic profiles are removed
+after the owned job exits, including on failed launches and session cleanup.
+Sign-ins/settings start fresh and are temporary; saved files outside the profile
+remain. Explicit profiles are retained and compatibility launches are unchanged.
+Use a dedicated explicit profile to persist Lab settings without sharing the
+desktop app's singleton lock. Instances report `temporaryProfile` so the UI can
+explain the temporary settings lifetime.
 This applies to newly started processes. Attached or reused browser processes
 keep their original command line; use a separate `--user-data-dir` when an
 existing browser does not paint offscreen.

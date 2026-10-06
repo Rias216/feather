@@ -58,8 +58,13 @@ CLI list omits cached trees; list --full explicitly includes them. Successful
 observe:true flows and ordinary launch discovery poll stable control state for
 up to two seconds between provider reads. Stability is not task completion proof.
 Isolated launches resolve Squirrel updater stubs to an installed Electron runtime.
-Single-instance apps can hand off: reuse/attach the intended existing window or
-use a separate --user-data-dir for disposable tests. Never kill unrelated apps.
+Recognized Chromium/Electron apps get a fresh temporary profile per isolated
+launch, keeping their singleton lock separate from your desktop app. Profile
+sign-ins/settings are removed on app/session close; saved files outside it remain.
+Pass --user-data-dir=PATH to retain a dedicated Lab profile. Explicit directories
+are never deleted; sharing a desktop profile can restore single-instance handoff.
+Other single-instance apps can still hand off: reuse/attach the intended existing
+window in compatibility mode. Never kill unrelated apps.
 snapshot prints compact text with actionable refs, values, patterns and bounds.
 Options: --overview (navigation/buttons/inputs, including disabled controls),
 --find TEXT, --interactive, --max N (up to 2000), --screenshot FILE,

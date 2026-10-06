@@ -245,6 +245,7 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 	}, cmd: cmd, desktop: desktop, targetHWND: hwnd, capCtx: newCaptureContext(), launchPID: pid, beforeWindows: before}
 	if desktop != nil {
 		inst.Desktop = desktop.name
+		inst.TemporaryProfile = desktop.profile != ""
 		registerWorkerDesktop(uintptr(hwnd), desktop)
 	}
 	o.mu.Lock()

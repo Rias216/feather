@@ -74,10 +74,9 @@ func nativeLaunchPath(path, mode string) string {
 	return chosen
 }
 
-// Chromium stops painting windows that are fully offscreen. APP previews keep
-// native windows offscreen, so new browser/editor processes must keep painting
-// and expose their renderer's controls to UI Automation.
-func nativeLaunchArgs(path string, args []string) []string {
+// Recognize runtimes that support Chromium rendering, accessibility and profile
+// switches. Shared detection keeps isolated profiles and UIA flags consistent.
+func isChromiumApp(path string) bool {
 	switch strings.ToLower(filepath.Base(path)) {
 	case "chrome.exe", "chromium.exe", "msedge.exe", "brave.exe", "code.exe", "discord.exe", "discordcanary.exe", "discordptb.exe":
 	default:
@@ -85,15 +84,23 @@ func nativeLaunchArgs(path string, args []string) []string {
 		// the adjacent Chromium runtime rather than maintaining an app allowlist.
 		resolved, err := exec.LookPath(path)
 		if err != nil {
-			return args
+			return false
 		}
 		dir := filepath.Dir(resolved)
 		if _, err := os.Stat(filepath.Join(dir, "resources.pak")); err != nil {
-			return args
+			return false
 		}
 		if _, err := os.Stat(filepath.Join(dir, "icudtl.dat")); err != nil {
-			return args
+			return false
 		}
+	}
+	return true
+}
+
+// Keep offscreen previews painting and expose renderer controls to UIA.
+func nativeLaunchArgs(path string, args []string) []string {
+	if !isChromiumApp(path) {
+		return args
 	}
 	var defaults []string
 	for _, flag := range []string{"--disable-backgrounding-occluded-windows", "--force-renderer-accessibility"} {

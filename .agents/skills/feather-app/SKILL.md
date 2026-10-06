@@ -85,10 +85,14 @@ its outcome and resume only unfinished work. Root-window replacement stops
 later steps. Launched IDs survive splash/updater handoff: use `wait NAME`
 instead of sleeps or process/Win32 enumeration for startup/window-only trees.
 
-Single-instance apps can hand off to an existing process. Reuse the intended
-managed instance or attach its visible window in compatibility mode; read launch
-errors before retrying. Never force-kill by app name or cross owner boundaries.
-Disposable Electron tests use separate `--user-data-dir=PATH` profiles. Put
+Isolated Chromium/Electron launches get a fresh temporary profile automatically,
+so the Lab instance does not share the desktop app's single-instance lock.
+Profile sign-ins/settings are cleared on close; saved files outside it remain.
+For persistent Lab settings, supply a dedicated `--user-data-dir=PATH`; explicit
+profiles are retained. Sharing the desktop app's profile can restore the conflict.
+Other single-instance apps can still hand off. Reuse the intended managed instance
+or attach its visible window in compatibility mode; read launch errors before
+retrying. Never force-kill by app name or cross owner boundaries. Put
 transient artifacts in TEMP or ignored QA directories, outside committed work.
 Private apps use the Lab viewport; compatibility uses the normal desktop.
 Files/network/permissions remain shared; session close closes its launched apps.
