@@ -59,36 +59,43 @@ type AppPointer struct {
 
 // Request is a structured action sent to the app manager by an agent CLI or the GUI.
 type Request struct {
-	Mode        string   `json:"mode,omitempty"` // isolated (default) or compatibility
-	Action      string   `json:"action"`
-	App         string   `json:"app,omitempty"`
-	Window      uintptr  `json:"window,omitempty"` // expected HWND for queued viewport actions
-	Path        string   `json:"path,omitempty"`
-	Args        []string `json:"args,omitempty"`
-	Target      string   `json:"target,omitempty"`
-	Mark        int      `json:"mark,omitempty"`
-	ElementID   string   `json:"elementId,omitempty"`
-	Ref         string   `json:"ref,omitempty"`
-	MaxElements int      `json:"maxElements,omitempty"`
-	Handle      uintptr  `json:"handle,omitempty"`
-	Text        string   `json:"text,omitempty"`
-	Key         string   `json:"key,omitempty"`
-	Button      string   `json:"button,omitempty"`     // left (default), right, middle
-	Phase       string   `json:"phase,omitempty"`      // pointer: down, move, up, cancel
-	Clicks      int      `json:"clicks,omitempty"`     // 1 (default) or 2 for double-click
-	Delta       int      `json:"delta,omitempty"`      // scroll wheel steps, negative = down/right
-	WheelDelta  int      `json:"wheelDelta,omitempty"` // precision wheel units (120 per notch)
-	Shell       string   `json:"shell,omitempty"`      // exec shell: powershell (default), pwsh, cmd
-	TimeoutMs   int      `json:"timeoutMs,omitempty"`
-	Quality     int      `json:"quality,omitempty"` // frame/screenshot JPEG quality
-	MaxWidth    int      `json:"maxWidth,omitempty"`
-	Revision    string   `json:"revision,omitempty"`    // last frame received by this caller
-	Coordinates bool     `json:"coordinates,omitempty"` // allows a click at the client origin
-	Docked      *bool    `json:"docked,omitempty"`
-	X           float64  `json:"x,omitempty"`
-	Y           float64  `json:"y,omitempty"`
-	Width       int      `json:"width,omitempty"`
-	Height      int      `json:"height,omitempty"`
+	Steps       []Request `json:"steps,omitempty"`    // flow: bounded checked sequence, no nested flows
+	Observe     bool      `json:"observe,omitempty"`  // flow: also inspect after success (failures always inspect)
+	Role        string    `json:"role,omitempty"`     // narrows an exact name/id to a UIA control type
+	Property    string    `json:"property,omitempty"` // expect: value (default) or name
+	Via         string    `json:"via,omitempty"`      // click: native (default), or explicit input at live UIA bounds
+	Mode        string    `json:"mode,omitempty"`     // isolated (default) or compatibility
+	Action      string    `json:"action"`
+	App         string    `json:"app,omitempty"`
+	Window      uintptr   `json:"window,omitempty"` // expected HWND for queued viewport actions
+	Path        string    `json:"path,omitempty"`
+	Args        []string  `json:"args,omitempty"`
+	Target      string    `json:"target,omitempty"`
+	Mark        int       `json:"mark,omitempty"`
+	ElementID   string    `json:"elementId,omitempty"`
+	Ref         string    `json:"ref,omitempty"`
+	MaxElements int       `json:"maxElements,omitempty"`
+	Query       string    `json:"query,omitempty"`       // snapshot: case-insensitive text filter
+	Interactive bool      `json:"interactive,omitempty"` // snapshot: enabled controls with patterns
+	Handle      uintptr   `json:"handle,omitempty"`
+	Text        string    `json:"text,omitempty"`
+	Key         string    `json:"key,omitempty"`
+	Button      string    `json:"button,omitempty"`     // left (default), right, middle
+	Phase       string    `json:"phase,omitempty"`      // pointer: down, move, up, cancel
+	Clicks      int       `json:"clicks,omitempty"`     // 1 (default) or 2 for double-click
+	Delta       int       `json:"delta,omitempty"`      // scroll wheel steps, negative = down/right
+	WheelDelta  int       `json:"wheelDelta,omitempty"` // precision wheel units (120 per notch)
+	Shell       string    `json:"shell,omitempty"`      // exec shell: powershell (default), pwsh, cmd
+	TimeoutMs   int       `json:"timeoutMs,omitempty"`
+	Quality     int       `json:"quality,omitempty"` // frame/screenshot JPEG quality
+	MaxWidth    int       `json:"maxWidth,omitempty"`
+	Revision    string    `json:"revision,omitempty"`    // last frame received by this caller
+	Coordinates bool      `json:"coordinates,omitempty"` // allows a click at the client origin
+	Docked      *bool     `json:"docked,omitempty"`
+	X           float64   `json:"x,omitempty"`
+	Y           float64   `json:"y,omitempty"`
+	Width       int       `json:"width,omitempty"`
+	Height      int       `json:"height,omitempty"`
 }
 
 // FrameResult is the result of capturing an app's window frame.

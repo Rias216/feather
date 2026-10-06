@@ -449,6 +449,14 @@ headless scripts directly from their terminal session.
 feather app launch "C:\path\to\app.exe" [args...]
 feather app attach "IDA: "          # or attach by PID
 feather app list
+feather app --app a1 snapshot        # compact text, actionable refs and values
+feather app --app a1 snapshot --find "Search" --interactive
+feather app --app a1 snapshot --screenshot app.png # text + optional visual evidence
+feather app --app a1 fill id:101 "hello" # id: escapes numeric IDs; bare numbers are marks
+feather app --app a1 invoke "Apply"  # aliases: read, fill/set, invoke, press
+feather app --app a1 flow steps.json # locally execute + verify a known sequence
+feather app --app a1 expect id:104 "Applied 1: hello" # exact text, no screenshot
+feather app --app a1 click "role:Button:Apply" --via input # explicit live-bounds input
 feather app select a1
 feather app inspect --max 300       # bounded tree, control refs and capabilities
 feather app click ref:WORKER:ELEMENT # exact virtual control, even without a HWND

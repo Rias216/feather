@@ -1,0 +1,114 @@
+package apphost
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+// Keep the CLI and JSON API vocabulary identical.
+func normalizeRequest(req Request) Request {
+	switch req.Action {
+	case "read":
+		req.Action = "get"
+	case "set", "fill":
+		req.Action = "type"
+	case "invoke":
+		req.Action = "click"
+	case "press":
+		req.Action = "key"
+	}
+	switch req.Action {
+	case "get", "type", "click", "focus", "key", "scroll", "expect":
+		if req.Target != "" && !hasTarget(req) {
+			parseTarget(&req, req.Target)
+		}
+	}
+	return req
+}
+
+// Snapshot holds the target-window read lock in Do. Text and pixels describe
+// the same root window, but the app may still change between observations.
+func (m *Manager) doSnapshot(ctx context.Context, o *owner, req Request) (any, error) {
+	inst, id := m.instanceFor(o, req.App)
+	if inst == nil {
+		return nil, fmt.Errorf("no active app instance; use feather app list or launch PATH")
+	}
+	req.App = id
+	result := map[string]any{"app": id, "window": uintptr(inst.targetHWND)}
+	inspect := req
+	inspect.Action = "inspect"
+	value, inspectErr := m.doScoped(ctx, o, inspect)
+	if inspectErr == nil {
+		tree := value.(map[string]any)
+		elements := tree["elements"].([]UIElement)
+		filtered := filterSnapshot(elements, req)
+		result["text"] = snapshotText(filtered)
+		result["matched"] = len(filtered)
+		result["scanned"] = len(elements)
+		for _, key := range []string{"truncated", "incomplete", "warnings"} {
+			result[key] = tree[key]
+		}
+	} else {
+		result["inspectError"] = inspectErr.Error()
+	}
+	if req.Path != "" {
+		capture := req
+		capture.Action = "screenshot"
+		frame, err := m.doFrame(o, capture)
+		if err != nil {
+			result["screenshotError"] = err.Error()
+			if inspectErr != nil {
+				return nil, fmt.Errorf("inspection: %v; screenshot: %w", inspectErr, err)
+			}
+		} else {
+			result["screenshot"] = frame
+		}
+	} else if inspectErr != nil {
+		return nil, inspectErr
+	}
+	return result, nil
+}
+
+func filterSnapshot(elements []UIElement, req Request) []UIElement {
+	filtered := make([]UIElement, 0, len(elements))
+	query := strings.ToLower(req.Query)
+	for _, e := range elements {
+		if req.Interactive && (!e.Enabled || e.Offscreen || len(e.Patterns) == 0) {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(strings.Join([]string{e.Name, e.ID, e.Type, e.Value}, " ")), query) {
+			continue
+		}
+		filtered = append(filtered, e)
+	}
+	return filtered
+}
+
+func snapshotText(elements []UIElement) string {
+	var b strings.Builder
+	for _, e := range elements {
+		depth := min(max(e.Depth, 0), 20)
+		fmt.Fprintf(&b, "%s[%d] %s %q", strings.Repeat("  ", depth), e.Mark, e.Type, e.Name)
+		if e.Ref != "" {
+			fmt.Fprintf(&b, " ref=%s", e.Ref)
+		}
+		if e.ID != "" {
+			fmt.Fprintf(&b, " id=%q", e.ID)
+		}
+		if e.Value != "" {
+			fmt.Fprintf(&b, " value=%q", e.Value)
+		}
+		if len(e.Patterns) > 0 {
+			fmt.Fprintf(&b, " (%s)", strings.Join(e.Patterns, ","))
+		}
+		if !e.Enabled {
+			b.WriteString(" disabled")
+		}
+		if e.Offscreen {
+			b.WriteString(" offscreen")
+		}
+		fmt.Fprintf(&b, " bounds=%d,%d,%d,%d\n", e.X, e.Y, e.Width, e.Height)
+	}
+	return b.String()
+}

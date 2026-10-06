@@ -28,6 +28,41 @@ import (
 
 const Guide = `# Feather native app controls
 
+Checked flows reduce agent round trips: app --app ID flow FILE (or JSON stdin).
+Supply an array of steps, or {"steps":[...],"query":"result text"}.
+Example steps: [{"action":"fill","target":"id:101","text":"hello"},
+{"action":"invoke","target":"Apply"},
+{"action":"expect","target":"id:104","text":"Applied 1: hello"}]
+expect polls exact text for 1500ms (timeoutMs up to 10000), without images.
+Use property:"name" to check a label instead of a value. Role-qualified targets
+such as role:Text:Configure Git disambiguate identical group/text labels.
+click TARGET --via input resolves live bounds and posts window input explicitly;
+JSON uses via:"input". No image or remembered coordinates are needed. Native is
+the default route, never silently retried through input. Verify posted actions.
+An explicit type step without a target appends at focus; fill/set require targets.
+Flows stop on failed checks/errors and return step results/timings. Failures add
+fresh text state; successful flows skip redundant tree reads unless observe:true,
+query or path is supplied.
+1-32 steps, one app, no nested flows or exec. Never replay a stopped flow blindly:
+completed actions are not rolled back, and failed writes may have taken effect.
+Other UI activity can interleave. Window replacement stops remaining actions.
+Top-level path optionally saves a screenshot; no pixels are captured by default.
+
+Fast start: list -> --app ID snapshot -> fill REF "text" -> invoke REF -> snapshot.
+snapshot prints compact text with actionable refs, values, patterns and bounds.
+Options: --find TEXT, --interactive, --max N (up to 2000), --screenshot FILE,
+--json. Search filters the bounded tree; increase --max when truncated.
+Text and screenshot failures are reported independently when either succeeds.
+View the saved screenshot with your image tool. Use screenshot FILE for pixels only.
+Aliases: read=get, fill/set=type, invoke=click, press=key.
+Use id:101 for numeric AutomationIds; bare 101 means snapshot mark 101.
+CLI screenshot paths resolve in the caller's directory and return absolute paths.
+Combined text/pixels share a root window but are not an atomic capture.
+JSON accepts target with the same syntax as CLI targets, for example:
+  {"action":"fill","app":"a1","target":"ref:WORKER:ELEMENT","text":"hello"}
+PowerShell: pipe JSON to & $env:FEATHER_APP_HELPER app --app ID request
+to avoid nested command-line quoting. --app supplies the default JSON app.
+
 Use App Lab or feather app to launch/attach Windows applications. Each
 window has an isolated resident MTA UI Automation worker. The shipped
 versioned native companion runs UIA operations without PowerShell or vision.
@@ -75,7 +110,7 @@ Controls:
   feather app --app ID key KEY [TARGET]
   feather app --app ID scroll [up|down|left|right] [STEPS]
 
-Targets are ref:WORKER:ELEMENT, snapshot mark, hwnd:N, or exact name/AutomationId.
+Targets are ref:WORKER:ELEMENT, snapshot mark, hwnd:N, id:NAME_OR_ID, or exact name/AutomationId.
 Prefer ref from inspect: virtual controls often have no HWND or share one.
 Inspect returns a bounded tree (300 nodes, --max up to 2000), parentRef/depth,
 patterns, bounds and values, plus truncated when more controls exist. Providers
@@ -513,6 +548,10 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 // outside it, serialized only per-instance; fast paths (frame/key/coordinate
 // input) never wait on either.
 func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result any, err error) {
+	req = normalizeRequest(req)
+	if err := validateInputRoute(req); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -534,7 +573,7 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 	// Keep each action on one window even if a launcher replaces its splash.
 	// Registry actions manage their own lifetime and do not acquire this lock.
 	switch req.Action {
-	case "resize", "pointer", "move", "click", "inspect", "annotate", "type", "get", "focus", "frame", "screenshot", "key", "scroll":
+	case "resize", "pointer", "move", "click", "inspect", "annotate", "snapshot", "type", "get", "focus", "frame", "screenshot", "key", "scroll":
 		if inst, id := m.instanceFor(o, req.App); inst != nil {
 			req.App = id
 			inst.targetMu.RLock()
@@ -606,6 +645,12 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 		return map[string]any{"clickedAt": []float64{req.X, req.Y}, "cursor": []float64{req.X, req.Y}}, sendWindowMouse(inst.targetHWND, req.X, req.Y, req.Button, req.Clicks)
 	}
 	switch req.Action {
+	case "flow":
+		return m.doFlow(ctx, o, req)
+	case "expect":
+		return m.expectValue(ctx, o.id, req)
+	case "snapshot":
+		return m.doSnapshot(ctx, o, req)
 	case "session-status":
 		return GetChildSessionStatus(), nil
 	case "session-enable":
@@ -1065,7 +1110,7 @@ func resolveElement(inst *instanceInternal, req Request, allowRoot bool) (UIElem
 	}
 	// Resolve live by exact name/id, even if a previous snapshot had a match.
 	if req.ElementID != "" {
-		return UIElement{ID: req.ElementID}, nil
+		return UIElement{ID: req.ElementID, Type: req.Role}, nil
 	}
 	if allowRoot {
 		return UIElement{}, nil
@@ -1080,6 +1125,7 @@ func elementPayload(inst *instanceInternal, e UIElement, extra map[string]any) m
 	extra["ref"] = e.Ref
 	extra["handle"] = e.Handle
 	extra["elementId"] = e.ID
+	extra["role"] = e.Type
 	return extra
 }
 func (m *Manager) scopedClick(ctx context.Context, inst *instanceInternal, req Request) (any, error) {
@@ -1089,6 +1135,17 @@ func (m *Manager) scopedClick(ctx context.Context, inst *instanceInternal, req R
 	e, err := resolveElement(inst, req, false)
 	if err != nil {
 		return nil, err
+	}
+	if req.Via == "input" {
+		bounds, err := uiaCall(ctx, "bounds", elementPayload(inst, e, nil))
+		if err != nil {
+			return nil, err
+		}
+		x, y := num(bounds["x"])+num(bounds["width"])/2, num(bounds["y"])+num(bounds["height"])/2
+		if err := sendWindowMouse(inst.targetHWND, x, y, req.Button, req.Clicks); err != nil {
+			return nil, err
+		}
+		return map[string]any{"delivery": "posted", "via": "input", "clickedAt": []float64{x, y}, "cursor": []float64{x, y}}, nil
 	}
 	if req.Button != "" && req.Button != "left" || req.Clicks > 1 {
 		return nil, fmt.Errorf("native invoke supports one left click; use explicit coordinates for other mouse input")

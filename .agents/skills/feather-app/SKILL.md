@@ -8,6 +8,69 @@ description: >-
 
 # Feather native app controls
 
+## Fast start for agents
+
+### Fewer agent round trips: checked flows
+
+After discovering controls, send a whole known sequence with `flow FILE` or pipe
+JSON to `app --app ID flow`. Use an array of steps or an object with `steps` and
+optional `query` (filters the final text observation). No screenshots by default.
+
+```json
+{"query":"Applied","steps":[{"action":"fill","target":"id:101","text":"hello"},{"action":"invoke","target":"Apply"},{"action":"expect","target":"id:104","text":"Applied 1: hello"}]}
+```
+
+`expect` reads until exact text matches (default 1500 ms; `timeoutMs` up to 10000).
+Use it before an action as a guard and after an action to verify asynchronous UI.
+Flows allow 1–32 fill/read/invoke/press/focus/scroll/move/expect steps on one app.
+All step types are validated before execution; errors stop the sequence. Responses
+include completed count, skipped remainder and per-step results/timings. Successful
+flows return existing evidence without another tree traversal. Failed flows add
+fresh text state; `observe:true`, `query`, or `path` also observes after success.
+CLI exits nonzero on a stopped flow but prints the full report first.
+Actions are never replayed or rolled back; failed writes can have unknown outcomes.
+This is an ordered sequence, not a transaction: other UI activity can interleave.
+A root-window replacement stops subsequent steps; inspect and plan again.
+Use exact names/ids for controls that are replaced by navigation, and refs where
+names are ambiguous. `role:Text:Configure Git` narrows a duplicated label to its
+control type (or use JSON `role:"Text"` with `target:"Configure Git"`).
+To check a label rather than an editable value, use `expect` with `property:"name"`.
+Example: `{"action":"expect","target":"role:Button:Cancel","property":"name","text":"Cancel"}`.
+To include pixels, set top-level `path` to a screenshot file.
+Unsupported canvas controls still require explicit coordinates or the app's own
+API; do not assume a queued click/key means the intended effect happened.
+For an explicit input route, use a coordinate click from fresh native bounds and
+`{"action":"type","text":"text to append"}`, then an expect check. Untargeted
+type posts input to focus; fill/set always require a target and replace text.
+`click TARGET --via input` (JSON `via:"input"`) resolves current UIA bounds itself
+and posts a window click. This can avoid slow provider invocation without vision.
+Use it explicitly with postconditions; it never substitutes for a failed native
+action. Disabled/offscreen/unusable targets are rejected. Default clicks use native
+patterns. For empty fields: expect empty → click input via input → type → expect
+value → click button via input → expect result. Input appends; it does not replace.
+
+Use text first: `feather app list`, then `feather app --app ID snapshot`.
+Snapshot prints compact controls with marks, refs, values, capabilities and bounds.
+Use `snapshot --find TEXT` to search name/id/type/value, `--interactive` for enabled
+visible controls with native patterns, and `--max 2000` for a larger tree.
+Filtering happens after bounded traversal; a missing match is not proof of absence.
+Marks retain their original numbers after filtering. Prefer refs for actions.
+`snapshot --screenshot C:\\temp\\app.png` returns text and saves pixels in one call;
+either observation can succeed independently, with explicit errors for the other.
+Use your image-viewing tool on the saved file. `--json` returns structured metadata.
+For pixels alone, use `screenshot FILE`; omitting FILE returns a large data URI.
+
+Fast loop: snapshot → `fill REF "text"` → `invoke REF` → snapshot/read to verify.
+Aliases: read=get, fill/set=type, invoke=click, press=key. Exact names work too.
+For numeric AutomationIds use `id:101`; bare `101` means snapshot mark 101.
+Screenshot paths resolve relative to the calling shell and return an absolute path.
+Combined text/pixel observations share a root window but are not an atomic capture.
+JSON uses the same targets: `{"action":"fill","app":"a1","target":"ref:WORKER:ELEMENT","text":"hello"}`.
+In PowerShell, avoid nested JSON command-line escaping: pipe a JSON string to
+`& $env:FEATHER_APP_HELPER app --app ID request`. CLI app selection is preserved.
+Use coordinates from a fresh screenshot for custom canvases; use native refs for
+accessible controls. These paths operate inside the app without the system cursor.
+
 Use `feather app`; if unavailable, run FEATHER_APP_HELPER with `app` and the
 same arguments. Connection credentials are inherited. Never print tokens.
 If FEATHER_APP_URL is absent, this session has no app runner.

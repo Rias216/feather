@@ -40,6 +40,18 @@ func TestPrivateDesktopLab(t *testing.T) {
 	if windowHandles()[nativeHandle(first.HWND)] || windowHandles()[nativeHandle(second.HWND)] {
 		t.Fatal("private windows leaked onto interactive desktop/taskbar")
 	}
+	snapshotPath := filepath.Join(t.TempDir(), "snapshot.png")
+	snapshot := action(Request{Action: "snapshot", App: first.ID, Query: "Apply", Interactive: true, Path: snapshotPath}).(map[string]any)
+	if snapshot["app"] != first.ID || snapshot["matched"] != 1 || !strings.Contains(snapshot["text"].(string), "Apply") || snapshot["screenshotError"] != nil {
+		t.Fatalf("combined snapshot failed: %+v", snapshot)
+	}
+	if data, err := os.ReadFile(snapshotPath); err != nil || len(data) < 8 || string(data[:8]) != "\x89PNG\r\n\x1a\n" {
+		t.Fatalf("snapshot did not save PNG: %v", err)
+	}
+	partial := action(Request{Action: "snapshot", App: first.ID, Path: filepath.Join(t.TempDir(), "missing", "image.png")}).(map[string]any)
+	if partial["screenshotError"] == nil || partial["text"] == "" {
+		t.Fatalf("lost text on screenshot failure: %+v", partial)
+	}
 	if _, err := m.Do(ctx, "other", Request{Action: "get", App: first.ID}); err == nil {
 		t.Fatal("cross-owner access succeeded")
 	}

@@ -1,0 +1,4980 @@
+{
+  "elements": [
+    {
+      "class": "Chrome_WidgetWin_1",
+      "depth": 0,
+      "enabled": true,
+      "handle": 3802406,
+      "height": 1048,
+      "mark": 1,
+      "name": "GitHub Desktop",
+      "offscreen": false,
+      "ref": "ref:cc5772c95a9d:479",
+      "type": "Window",
+      "width": 1936,
+      "x": -8,
+      "y": -8
+    },
+    {
+      "class": "Intermediate D3D Window",
+      "depth": 1,
+      "enabled": false,
+      "handle": 5900008,
+      "height": 1032,
+      "mark": 2,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:479",
+      "ref": "ref:cc5772c95a9d:480",
+      "type": "Pane",
+      "width": 1920,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "class": "RootView",
+      "depth": 1,
+      "enabled": true,
+      "height": 1032,
+      "mark": 3,
+      "name": "GitHub Desktop",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:479",
+      "ref": "ref:cc5772c95a9d:481",
+      "type": "Pane",
+      "width": 1920,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "class": "NonClientView",
+      "depth": 2,
+      "enabled": true,
+      "height": 1032,
+      "mark": 4,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:481",
+      "ref": "ref:cc5772c95a9d:482",
+      "type": "Pane",
+      "width": 1920,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "class": "WinFrameView",
+      "depth": 3,
+      "enabled": true,
+      "height": 1032,
+      "mark": 5,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:482",
+      "ref": "ref:cc5772c95a9d:483",
+      "type": "Pane",
+      "width": 1920,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "class": "ClientView",
+      "depth": 4,
+      "enabled": true,
+      "height": 1032,
+      "mark": 6,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:483",
+      "ref": "ref:cc5772c95a9d:484",
+      "type": "Pane",
+      "width": 1920,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "class": "View",
+      "depth": 5,
+      "enabled": true,
+      "height": 1032,
+      "mark": 7,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:484",
+      "ref": "ref:cc5772c95a9d:485",
+      "type": "Pane",
+      "width": 1920,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "class": "View",
+      "depth": 6,
+      "enabled": true,
+      "height": 1032,
+      "mark": 8,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:485",
+      "ref": "ref:cc5772c95a9d:486",
+      "type": "Pane",
+      "width": 1920,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "class": "View",
+      "depth": 7,
+      "enabled": true,
+      "height": 1032,
+      "mark": 9,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:486",
+      "ref": "ref:cc5772c95a9d:487",
+      "type": "Pane",
+      "width": 1920,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "depth": 8,
+      "enabled": true,
+      "height": 1032,
+      "id": "RootWebArea",
+      "mark": 10,
+      "name": "GitHub Desktop",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:487",
+      "patterns": [
+        "Value",
+        "Text",
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:488",
+      "type": "Document",
+      "value": "file:///C:/Users/rias/AppData/Local/GitHubDesktop/app-3.6.6/resources/app/index.html#lc=US",
+      "width": 1920,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 27,
+      "id": "app-menu-bar",
+      "mark": 11,
+      "name": "Application menu",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "ref": "ref:cc5772c95a9d:489",
+      "type": "MenuBar",
+      "width": 301,
+      "x": 36,
+      "y": 0
+    },
+    {
+      "class": "button-component",
+      "depth": 10,
+      "enabled": true,
+      "height": 27,
+      "mark": 12,
+      "name": "File",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:489",
+      "patterns": [
+        "ExpandCollapse"
+      ],
+      "ref": "ref:cc5772c95a9d:490",
+      "type": "MenuItem",
+      "width": 38,
+      "x": 36,
+      "y": 0
+    },
+    {
+      "class": "menu-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 17,
+      "id": "app-menu-\u0026File",
+      "mark": 13,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:490",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:491",
+      "type": "Group",
+      "width": 18,
+      "x": 46,
+      "y": 5
+    },
+    {
+      "class": "button-component",
+      "depth": 10,
+      "enabled": true,
+      "height": 27,
+      "mark": 14,
+      "name": "Edit",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:489",
+      "patterns": [
+        "ExpandCollapse"
+      ],
+      "ref": "ref:cc5772c95a9d:492",
+      "type": "MenuItem",
+      "width": 42,
+      "x": 73,
+      "y": 0
+    },
+    {
+      "class": "menu-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 17,
+      "id": "app-menu-\u0026Edit",
+      "mark": 15,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:492",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:493",
+      "type": "Group",
+      "width": 22,
+      "x": 83,
+      "y": 5
+    },
+    {
+      "class": "button-component",
+      "depth": 10,
+      "enabled": true,
+      "height": 27,
+      "mark": 16,
+      "name": "View",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:489",
+      "patterns": [
+        "ExpandCollapse"
+      ],
+      "ref": "ref:cc5772c95a9d:494",
+      "type": "MenuItem",
+      "width": 46,
+      "x": 114,
+      "y": 0
+    },
+    {
+      "class": "menu-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 17,
+      "id": "app-menu-\u0026View",
+      "mark": 17,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:494",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:495",
+      "type": "Group",
+      "width": 26,
+      "x": 124,
+      "y": 5
+    },
+    {
+      "class": "button-component",
+      "depth": 10,
+      "enabled": true,
+      "height": 27,
+      "mark": 18,
+      "name": "Repository",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:489",
+      "patterns": [
+        "ExpandCollapse"
+      ],
+      "ref": "ref:cc5772c95a9d:496",
+      "type": "MenuItem",
+      "width": 77,
+      "x": 159,
+      "y": 0
+    },
+    {
+      "class": "menu-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 17,
+      "id": "app-menu-\u0026Repository",
+      "mark": 19,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:496",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:497",
+      "type": "Group",
+      "width": 57,
+      "x": 169,
+      "y": 5
+    },
+    {
+      "class": "overlay",
+      "depth": 10,
+      "enabled": true,
+      "height": 1005,
+      "mark": 20,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:489",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:498",
+      "type": "Group",
+      "width": 1920,
+      "x": 0,
+      "y": 27
+    },
+    {
+      "class": "foldout",
+      "depth": 10,
+      "enabled": true,
+      "height": 1005,
+      "mark": 21,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:489",
+      "ref": "ref:cc5772c95a9d:499",
+      "type": "Group",
+      "width": 321,
+      "x": 235,
+      "y": 27
+    },
+    {
+      "class": "menu-pane menu-pane-branch",
+      "depth": 11,
+      "enabled": true,
+      "height": 464,
+      "mark": 22,
+      "name": "Branch",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:499",
+      "ref": "ref:cc5772c95a9d:500",
+      "type": "Menu",
+      "width": 321,
+      "x": 235,
+      "y": 27
+    },
+    {
+      "class": "menu-item selected",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 23,
+      "name": "New branch… Ctrl+Shift+N",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:501",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 27
+    },
+    {
+      "class": "menu-item disabled",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 24,
+      "name": "Rename… Ctrl+Shift+R",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:502",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 57
+    },
+    {
+      "class": "menu-item disabled",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 25,
+      "name": "Delete… Ctrl+Shift+D",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:503",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 87
+    },
+    {
+      "depth": 12,
+      "enabled": true,
+      "height": 1,
+      "mark": 26,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "ref": "ref:cc5772c95a9d:504",
+      "type": "Separator",
+      "width": 321,
+      "x": 235,
+      "y": 123
+    },
+    {
+      "class": "menu-item",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 27,
+      "name": "Discard all changes… Ctrl+Shift+Backspace",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:505",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 130
+    },
+    {
+      "class": "menu-item",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 28,
+      "name": "Stash all changes Ctrl+Shift+S",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:506",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 160
+    },
+    {
+      "depth": 12,
+      "enabled": true,
+      "height": 1,
+      "mark": 29,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "ref": "ref:cc5772c95a9d:507",
+      "type": "Separator",
+      "width": 321,
+      "x": 235,
+      "y": 196
+    },
+    {
+      "class": "menu-item disabled",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 30,
+      "name": "Update from master Ctrl+Shift+U",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:508",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 203
+    },
+    {
+      "class": "menu-item",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 31,
+      "name": "Compare to branch Ctrl+Shift+B",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:509",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 233
+    },
+    {
+      "class": "menu-item",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 32,
+      "name": "Merge into current branch… Ctrl+Shift+M",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:510",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 263
+    },
+    {
+      "class": "menu-item",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 33,
+      "name": "Squash and merge into current branch… Ctrl+Shift+H",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:511",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 293
+    },
+    {
+      "class": "menu-item",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 34,
+      "name": "Rebase current branch… Ctrl+Shift+E",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:512",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 323
+    },
+    {
+      "depth": 12,
+      "enabled": true,
+      "height": 1,
+      "mark": 35,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "ref": "ref:cc5772c95a9d:513",
+      "type": "Separator",
+      "width": 321,
+      "x": 235,
+      "y": 359
+    },
+    {
+      "class": "menu-item",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 36,
+      "name": "Compare on GitHub Ctrl+Shift+C",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:514",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 366
+    },
+    {
+      "class": "menu-item",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 37,
+      "name": "View branch on GitHub Ctrl+Alt+B",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:515",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 396
+    },
+    {
+      "class": "menu-item",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 38,
+      "name": "Preview pull request Ctrl+Alt+P",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:516",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 426
+    },
+    {
+      "class": "menu-item",
+      "depth": 12,
+      "enabled": true,
+      "height": 30,
+      "mark": 39,
+      "name": "Create pull request Ctrl+R",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:500",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:517",
+      "type": "MenuItem",
+      "width": 321,
+      "x": 235,
+      "y": 456
+    },
+    {
+      "class": "button-component",
+      "depth": 10,
+      "enabled": true,
+      "height": 27,
+      "mark": 40,
+      "name": "Branch",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:489",
+      "patterns": [
+        "ExpandCollapse"
+      ],
+      "ref": "ref:cc5772c95a9d:518",
+      "type": "MenuItem",
+      "width": 57,
+      "x": 235,
+      "y": 0
+    },
+    {
+      "class": "menu-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 17,
+      "id": "app-menu-\u0026Branch",
+      "mark": 41,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:518",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:519",
+      "type": "Group",
+      "width": 37,
+      "x": 245,
+      "y": 5
+    },
+    {
+      "class": "button-component",
+      "depth": 10,
+      "enabled": true,
+      "height": 27,
+      "mark": 42,
+      "name": "Help",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:489",
+      "patterns": [
+        "ExpandCollapse"
+      ],
+      "ref": "ref:cc5772c95a9d:520",
+      "type": "MenuItem",
+      "width": 46,
+      "x": 291,
+      "y": 0
+    },
+    {
+      "class": "menu-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 17,
+      "id": "app-menu-\u0026Help",
+      "mark": 43,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:520",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:521",
+      "type": "Group",
+      "width": 26,
+      "x": 301,
+      "y": 5
+    },
+    {
+      "class": "toolbar-button resizable",
+      "depth": 9,
+      "enabled": true,
+      "height": 49,
+      "mark": 44,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:522",
+      "type": "Group",
+      "width": 270,
+      "x": 0,
+      "y": 28
+    },
+    {
+      "class": "button-component",
+      "depth": 10,
+      "enabled": true,
+      "height": 49,
+      "mark": 45,
+      "name": "Current repository feather",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:522",
+      "patterns": [
+        "ExpandCollapse",
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:523",
+      "type": "Button",
+      "width": 270,
+      "x": 0,
+      "y": 28
+    },
+    {
+      "class": "toolbar-button resizable branch-toolbar-button nudge-arrow",
+      "depth": 9,
+      "enabled": true,
+      "height": 50,
+      "mark": 46,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:524",
+      "type": "Group",
+      "width": 230,
+      "x": 270,
+      "y": 28
+    },
+    {
+      "class": "button-component",
+      "depth": 10,
+      "enabled": true,
+      "height": 50,
+      "mark": 47,
+      "name": "Current branch master",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:524",
+      "patterns": [
+        "ExpandCollapse",
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:525",
+      "type": "Button",
+      "width": 230,
+      "x": 270,
+      "y": 28
+    },
+    {
+      "class": "resize-handle",
+      "depth": 9,
+      "enabled": true,
+      "height": 49,
+      "mark": 48,
+      "name": "Resize handle",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:526",
+      "type": "Button",
+      "width": 6,
+      "x": 497,
+      "y": 28
+    },
+    {
+      "class": "sr-only",
+      "depth": 9,
+      "enabled": true,
+      "height": 1,
+      "mark": 49,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:527",
+      "type": "Group",
+      "width": 1,
+      "x": 270,
+      "y": 28
+    },
+    {
+      "depth": 10,
+      "enabled": true,
+      "height": 16,
+      "mark": 50,
+      "name": "  ",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:527",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:528",
+      "type": "Text",
+      "width": 7,
+      "x": 270,
+      "y": 29
+    },
+    {
+      "class": "button-component",
+      "depth": 9,
+      "enabled": true,
+      "height": 50,
+      "mark": 51,
+      "name": "Fetch origin Last fetched 13 minutes ago",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke",
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:529",
+      "type": "Button",
+      "width": 230,
+      "x": 500,
+      "y": 28
+    },
+    {
+      "depth": 10,
+      "enabled": true,
+      "height": 16,
+      "mark": 52,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:529",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:530",
+      "type": "Group",
+      "width": 76,
+      "x": 597,
+      "y": 53
+    },
+    {
+      "class": "sr-only",
+      "depth": 9,
+      "enabled": true,
+      "height": 1,
+      "mark": 53,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "ref": "ref:cc5772c95a9d:531",
+      "type": "Group",
+      "width": 1,
+      "x": 500,
+      "y": 78
+    },
+    {
+      "class": "resize-handle",
+      "depth": 9,
+      "enabled": true,
+      "height": 49,
+      "mark": 54,
+      "name": "Resize handle",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:532",
+      "type": "Button",
+      "width": 6,
+      "x": 727,
+      "y": 28
+    },
+    {
+      "class": "sr-only",
+      "depth": 9,
+      "enabled": true,
+      "height": 1,
+      "mark": 55,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:533",
+      "type": "Group",
+      "width": 1,
+      "x": 500,
+      "y": 28
+    },
+    {
+      "depth": 10,
+      "enabled": true,
+      "height": 16,
+      "mark": 56,
+      "name": "  ",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:533",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:534",
+      "type": "Text",
+      "width": 7,
+      "x": 500,
+      "y": 29
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 0,
+      "mark": 57,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "ref": "ref:cc5772c95a9d:535",
+      "type": "Text",
+      "width": 0,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "class": "focus-container",
+      "depth": 9,
+      "enabled": true,
+      "height": 953,
+      "mark": 58,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:536",
+      "type": "Group",
+      "width": 270,
+      "x": 0,
+      "y": 79
+    },
+    {
+      "class": "tab-bar tabs",
+      "depth": 10,
+      "enabled": true,
+      "height": 29,
+      "mark": 59,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:536",
+      "ref": "ref:cc5772c95a9d:537",
+      "type": "Tab",
+      "width": 269,
+      "x": 0,
+      "y": 79
+    },
+    {
+      "class": "tab-bar-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 29,
+      "mark": 60,
+      "name": "Changes 2",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:537",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:538",
+      "type": "TabItem",
+      "width": 135,
+      "x": 0,
+      "y": 79
+    },
+    {
+      "class": "tab-bar-item selected",
+      "depth": 11,
+      "enabled": true,
+      "height": 29,
+      "mark": 61,
+      "name": "History",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:537",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:539",
+      "type": "TabItem",
+      "width": 134,
+      "x": 135,
+      "y": 79
+    },
+    {
+      "depth": 10,
+      "enabled": true,
+      "height": 924,
+      "id": "compare-view",
+      "mark": 62,
+      "name": "History",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:536",
+      "ref": "ref:cc5772c95a9d:540",
+      "type": "Pane",
+      "width": 269,
+      "x": 0,
+      "y": 108
+    },
+    {
+      "depth": 11,
+      "enabled": false,
+      "height": 25,
+      "mark": 63,
+      "name": "Branch filter",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:540",
+      "patterns": [
+        "Value",
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:541",
+      "type": "Edit",
+      "width": 241,
+      "x": 22,
+      "y": 114
+    },
+    {
+      "class": "focus-container list-focus-container",
+      "depth": 11,
+      "enabled": true,
+      "height": 886,
+      "mark": 64,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:540",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:542",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 146
+    },
+    {
+      "class": "ReactVirtualized__Grid",
+      "depth": 12,
+      "enabled": true,
+      "height": 886,
+      "mark": 65,
+      "name": "Commits",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:542",
+      "patterns": [
+        "Value",
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:543",
+      "type": "List",
+      "width": 269,
+      "x": 0,
+      "y": 146
+    },
+    {
+      "class": "list-item selected",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-0",
+      "mark": 66,
+      "name": "1.0 alpha Avatar for Rias216 Rias216 • 12 minutes ago",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:544",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 146
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 67,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:544",
+      "ref": "ref:cc5772c95a9d:545",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 146
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 68,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:545",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:546",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 170
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 69,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:546",
+      "ref": "ref:cc5772c95a9d:547",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 170
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 70,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:545",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:548",
+      "type": "Group",
+      "width": 76,
+      "x": 77,
+      "y": 170
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-1",
+      "mark": 71,
+      "name": "app lab Avatar for Rias216 Rias216 • 1 hour ago",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:549",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 196
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 72,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:549",
+      "ref": "ref:cc5772c95a9d:550",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 196
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 73,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:550",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:551",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 220
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 74,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:551",
+      "ref": "ref:cc5772c95a9d:552",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 220
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 75,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:550",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:553",
+      "type": "Group",
+      "width": 54,
+      "x": 77,
+      "y": 220
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-2",
+      "mark": 76,
+      "name": "app sidebar + performance Avatar for Rias216 Rias216 • 9 hours ago",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:554",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 246
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 77,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:554",
+      "ref": "ref:cc5772c95a9d:555",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 246
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 78,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:555",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:556",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 270
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 79,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:556",
+      "ref": "ref:cc5772c95a9d:557",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 270
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 80,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:555",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:558",
+      "type": "Group",
+      "width": 59,
+      "x": 77,
+      "y": 270
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-3",
+      "mark": 81,
+      "name": "muse1 Avatar for Rias216 Rias216 • 17 days ago",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:559",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 296
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 82,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:559",
+      "ref": "ref:cc5772c95a9d:560",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 296
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 83,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:560",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:561",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 320
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 84,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:561",
+      "ref": "ref:cc5772c95a9d:562",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 320
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 85,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:560",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:563",
+      "type": "Group",
+      "width": 60,
+      "x": 77,
+      "y": 320
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-4",
+      "mark": 86,
+      "name": "1 Avatar for Rias216 Rias216 • 19 days ago",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:564",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 346
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 87,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:564",
+      "ref": "ref:cc5772c95a9d:565",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 346
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 88,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:565",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:566",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 370
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 89,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:566",
+      "ref": "ref:cc5772c95a9d:567",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 370
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 90,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:565",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:568",
+      "type": "Group",
+      "width": 60,
+      "x": 77,
+      "y": 370
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-5",
+      "mark": 91,
+      "name": "so fkn cool Avatar for Rias216 Rias216 • 29 days ago",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:569",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 396
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 92,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:569",
+      "ref": "ref:cc5772c95a9d:570",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 396
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 93,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:570",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:571",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 420
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 94,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:571",
+      "ref": "ref:cc5772c95a9d:572",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 420
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 95,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:570",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:573",
+      "type": "Group",
+      "width": 60,
+      "x": 77,
+      "y": 420
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-6",
+      "mark": 96,
+      "name": "0.9 Avatar for Rias216 Rias216 • 29 days ago",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:574",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 446
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 97,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:574",
+      "ref": "ref:cc5772c95a9d:575",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 446
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 98,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:575",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:576",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 470
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 99,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:576",
+      "ref": "ref:cc5772c95a9d:577",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 470
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 100,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:575",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:578",
+      "type": "Group",
+      "width": 60,
+      "x": 77,
+      "y": 470
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-7",
+      "mark": 101,
+      "name": "1 Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:579",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 496
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 102,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:579",
+      "ref": "ref:cc5772c95a9d:580",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 496
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 103,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:580",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:581",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 520
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 104,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:581",
+      "ref": "ref:cc5772c95a9d:582",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 520
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 105,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:580",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:583",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 520
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-8",
+      "mark": 106,
+      "name": "ye Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:584",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 546
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 107,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:584",
+      "ref": "ref:cc5772c95a9d:585",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 546
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 108,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:585",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:586",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 570
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 109,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:586",
+      "ref": "ref:cc5772c95a9d:587",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 570
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 110,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:585",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:588",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 570
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-9",
+      "mark": 111,
+      "name": "1 Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:589",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 596
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 112,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:589",
+      "ref": "ref:cc5772c95a9d:590",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 596
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 113,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:590",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:591",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 620
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 114,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:591",
+      "ref": "ref:cc5772c95a9d:592",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 620
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 115,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:590",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:593",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 620
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-10",
+      "mark": 116,
+      "name": "a Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:594",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 646
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 117,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:594",
+      "ref": "ref:cc5772c95a9d:595",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 646
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 118,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:595",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:596",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 670
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 119,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:596",
+      "ref": "ref:cc5772c95a9d:597",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 670
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 120,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:595",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:598",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 670
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-11",
+      "mark": 121,
+      "name": "a Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:599",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 696
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 122,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:599",
+      "ref": "ref:cc5772c95a9d:600",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 696
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 123,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:600",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:601",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 720
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 124,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:601",
+      "ref": "ref:cc5772c95a9d:602",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 720
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 125,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:600",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:603",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 720
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-12",
+      "mark": 126,
+      "name": "1 Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:604",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 746
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 127,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:604",
+      "ref": "ref:cc5772c95a9d:605",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 746
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 128,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:605",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:606",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 770
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 129,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:606",
+      "ref": "ref:cc5772c95a9d:607",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 770
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 130,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:605",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:608",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 770
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-13",
+      "mark": 131,
+      "name": "1 Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:609",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 796
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 132,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:609",
+      "ref": "ref:cc5772c95a9d:610",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 796
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 133,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:610",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:611",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 820
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 134,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:611",
+      "ref": "ref:cc5772c95a9d:612",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 820
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 135,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:610",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:613",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 820
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-14",
+      "mark": 136,
+      "name": "sumfps Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:614",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 846
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 137,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:614",
+      "ref": "ref:cc5772c95a9d:615",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 846
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 138,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:615",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:616",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 870
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 139,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:616",
+      "ref": "ref:cc5772c95a9d:617",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 870
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 140,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:615",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:618",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 870
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-15",
+      "mark": 141,
+      "name": "dark Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:619",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 896
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 142,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:619",
+      "ref": "ref:cc5772c95a9d:620",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 896
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 143,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:620",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:621",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 920
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 144,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:621",
+      "ref": "ref:cc5772c95a9d:622",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 920
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 145,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:620",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:623",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 920
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-16",
+      "mark": 146,
+      "name": "1 Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:624",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 946
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 147,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:624",
+      "ref": "ref:cc5772c95a9d:625",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 946
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 148,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:625",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:626",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 970
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 149,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:626",
+      "ref": "ref:cc5772c95a9d:627",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 970
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 150,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:625",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:628",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 970
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-17",
+      "mark": 151,
+      "name": "a Avatar for Rias216 Rias216 • last month",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:629",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 996
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 152,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:629",
+      "ref": "ref:cc5772c95a9d:630",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 996
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 153,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:630",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:631",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 1020
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 154,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:631",
+      "ref": "ref:cc5772c95a9d:632",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 1020
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 155,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:630",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:633",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 1020
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-18",
+      "mark": 156,
+      "name": "yyy Avatar for Rias216 Rias216 • last month",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:634",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 1046
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 157,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:634",
+      "ref": "ref:cc5772c95a9d:635",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 1046
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 158,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:635",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:636",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 1070
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 159,
+      "name": "Avatar for Rias216",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:636",
+      "ref": "ref:cc5772c95a9d:637",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 1070
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 160,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:635",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:638",
+      "type": "Group",
+      "width": 53,
+      "x": 77,
+      "y": 1070
+    },
+    {
+      "class": "list-item",
+      "depth": 13,
+      "enabled": true,
+      "height": 50,
+      "id": "__ListRow-19",
+      "mark": 161,
+      "name": "Rust prototype: terminal-mode tiling harness Avatar for Rias216 Avatar for Claude Opus 5 Rias216, Claude Opus 5 • last month",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:543",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:639",
+      "type": "ListItem",
+      "width": 269,
+      "x": 0,
+      "y": 1096
+    },
+    {
+      "class": "list-item-content-wrapper",
+      "depth": 14,
+      "enabled": true,
+      "height": 50,
+      "mark": 162,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:639",
+      "ref": "ref:cc5772c95a9d:640",
+      "type": "Group",
+      "width": 269,
+      "x": 0,
+      "y": 1096
+    },
+    {
+      "class": "summary",
+      "depth": 15,
+      "enabled": true,
+      "height": 19,
+      "mark": 163,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:640",
+      "patterns": [
+        "Invoke",
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:641",
+      "type": "Group",
+      "width": 244,
+      "x": 10,
+      "y": 1099
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 164,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:640",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:642",
+      "type": "Group",
+      "width": 5,
+      "x": 10,
+      "y": 1120
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 165,
+      "name": "Avatar for Rias216",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:642",
+      "ref": "ref:cc5772c95a9d:643",
+      "type": "Image",
+      "width": 16,
+      "x": 10,
+      "y": 1120
+    },
+    {
+      "class": "avatar-container",
+      "depth": 15,
+      "enabled": true,
+      "height": 17,
+      "mark": 166,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:640",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:644",
+      "type": "Group",
+      "width": 5,
+      "x": 15,
+      "y": 1120
+    },
+    {
+      "class": "avatar",
+      "depth": 16,
+      "enabled": true,
+      "height": 17,
+      "mark": 167,
+      "name": "Avatar for Claude Opus 5",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:644",
+      "ref": "ref:cc5772c95a9d:645",
+      "type": "Image",
+      "width": 16,
+      "x": 15,
+      "y": 1120
+    },
+    {
+      "depth": 15,
+      "enabled": true,
+      "height": 16,
+      "mark": 168,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:640",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:646",
+      "type": "Group",
+      "width": 53,
+      "x": 159,
+      "y": 1120
+    },
+    {
+      "class": "sr-only",
+      "depth": 11,
+      "enabled": true,
+      "height": 1,
+      "mark": 169,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:540",
+      "ref": "ref:cc5772c95a9d:647",
+      "type": "Group",
+      "width": 1,
+      "x": 0,
+      "y": 146
+    },
+    {
+      "class": "resize-handle",
+      "depth": 10,
+      "enabled": true,
+      "height": 953,
+      "mark": 170,
+      "name": "Resize handle",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:536",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:648",
+      "type": "Button",
+      "width": 6,
+      "x": 266,
+      "y": 79
+    },
+    {
+      "class": "sr-only",
+      "depth": 10,
+      "enabled": true,
+      "height": 1,
+      "mark": 171,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:536",
+      "patterns": [
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:649",
+      "type": "Group",
+      "width": 1,
+      "x": 0,
+      "y": 79
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 16,
+      "mark": 172,
+      "name": "  ",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:649",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:650",
+      "type": "Text",
+      "width": 7,
+      "x": 0,
+      "y": 80
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 19,
+      "mark": 173,
+      "name": "1.0 alpha",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:651",
+      "type": "Text",
+      "width": 56,
+      "x": 280,
+      "y": 87
+    },
+    {
+      "class": "button-component expander",
+      "depth": 9,
+      "enabled": true,
+      "height": 19,
+      "mark": 174,
+      "name": "Expand commit details",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "ExpandCollapse"
+      ],
+      "ref": "ref:cc5772c95a9d:652",
+      "type": "Button",
+      "width": 17,
+      "x": 345,
+      "y": 89
+    },
+    {
+      "class": "avatar-container",
+      "depth": 9,
+      "enabled": true,
+      "height": 17,
+      "mark": 175,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:653",
+      "type": "Group",
+      "width": 5,
+      "x": 280,
+      "y": 113
+    },
+    {
+      "class": "avatar",
+      "depth": 10,
+      "enabled": true,
+      "height": 17,
+      "mark": 176,
+      "name": "Avatar for Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:653",
+      "ref": "ref:cc5772c95a9d:654",
+      "type": "Image",
+      "width": 16,
+      "x": 280,
+      "y": 113
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 15,
+      "mark": 177,
+      "name": "Rias216",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:655",
+      "type": "Text",
+      "width": 38,
+      "x": 300,
+      "y": 113
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 15,
+      "mark": 178,
+      "name": "22c8c82",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:656",
+      "type": "Text",
+      "width": 41,
+      "x": 368,
+      "y": 113
+    },
+    {
+      "class": "button-component copy-button",
+      "depth": 9,
+      "enabled": true,
+      "height": 17,
+      "mark": 179,
+      "name": "Copy the full SHA",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:657",
+      "type": "Button",
+      "width": 17,
+      "x": 413,
+      "y": 113
+    },
+    {
+      "class": "sr-only",
+      "depth": 10,
+      "enabled": true,
+      "height": 2,
+      "mark": 180,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:657",
+      "patterns": [
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:658",
+      "type": "Group",
+      "width": 2,
+      "x": 413,
+      "y": 129
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 15,
+      "mark": 181,
+      "name": "+",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:659",
+      "type": "Text",
+      "width": 9,
+      "x": 1836,
+      "y": 113
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 15,
+      "mark": 182,
+      "name": "178",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:660",
+      "type": "Text",
+      "width": 18,
+      "x": 1844,
+      "y": 113
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 15,
+      "mark": 183,
+      "name": "-",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:661",
+      "type": "Text",
+      "width": 6,
+      "x": 1866,
+      "y": 113
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 15,
+      "mark": 184,
+      "name": "1078",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:662",
+      "type": "Text",
+      "width": 24,
+      "x": 1871,
+      "y": 113
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 17,
+      "mark": 185,
+      "name": "22",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:663",
+      "type": "Text",
+      "width": 14,
+      "x": 351,
+      "y": 142
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 17,
+      "mark": 186,
+      "name": " changed ",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:664",
+      "type": "Text",
+      "width": 53,
+      "x": 364,
+      "y": 142
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 17,
+      "mark": 187,
+      "name": "files",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:665",
+      "type": "Text",
+      "width": 22,
+      "x": 416,
+      "y": 142
+    },
+    {
+      "class": "focus-container list-focus-container",
+      "depth": 9,
+      "enabled": true,
+      "height": 868,
+      "mark": 188,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:666",
+      "type": "Group",
+      "width": 249,
+      "x": 270,
+      "y": 165
+    },
+    {
+      "class": "ReactVirtualized__Grid",
+      "depth": 10,
+      "enabled": true,
+      "height": 868,
+      "mark": 189,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:666",
+      "patterns": [
+        "Value"
+      ],
+      "ref": "ref:cc5772c95a9d:667",
+      "type": "List",
+      "width": 249,
+      "x": 270,
+      "y": 165
+    },
+    {
+      "class": "list-item selected",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-0",
+      "mark": 190,
+      "name": ".action-edit.py Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:668",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 165
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-1",
+      "mark": 191,
+      "name": ".opencode/skills/feather-app/SKILL.md Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:669",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 194
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-2",
+      "mark": 192,
+      "name": ".opencode/skills/feather-app/scripts/win32_control.ps1 Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:670",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 223
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-3",
+      "mark": 193,
+      "name": ".opencode/skills/feather-browser/SKILL.md Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:671",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 252
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-4",
+      "mark": 194,
+      "name": "benchmark-existing.txt Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:672",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 281
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-5",
+      "mark": 195,
+      "name": "discord_krisp.log Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:673",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 310
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-6",
+      "mark": 196,
+      "name": "effect-website/index.html Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:674",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 339
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-7",
+      "mark": 197,
+      "name": "effect-website/script.js Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:675",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 368
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-8",
+      "mark": 198,
+      "name": "effect-website/styles.css Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:676",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 397
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-9",
+      "mark": 199,
+      "name": "idea.txt Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:677",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 426
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-10",
+      "mark": 200,
+      "name": "internal/apphost/native_host.cs Modified",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:678",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 455
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-11",
+      "mark": 201,
+      "name": "internal/core/sessions.go Modified",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:679",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 484
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-12",
+      "mark": 202,
+      "name": "internal/core/sidebar.go Modified",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:680",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 513
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-13",
+      "mark": 203,
+      "name": "internal/gui/state.go Modified",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:681",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 542
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-14",
+      "mark": 204,
+      "name": "internal/gui/testdata/frontend_runtime.cjs Modified",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:682",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 571
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-15",
+      "mark": 205,
+      "name": "internal/proc/proc.go Modified",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:683",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 600
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-16",
+      "mark": 206,
+      "name": "internal/repo/line_stats.go Modified",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:684",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 629
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-17",
+      "mark": 207,
+      "name": "internal/repo/operations.go Modified",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:685",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 658
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-18",
+      "mark": 208,
+      "name": "internal/repo/operations_test.go Modified",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:686",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 687
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-19",
+      "mark": 209,
+      "name": "internal/voice/plan.go Modified",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:687",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 716
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-20",
+      "mark": 210,
+      "name": "test-err.txt Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:688",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 745
+    },
+    {
+      "class": "list-item",
+      "depth": 11,
+      "enabled": true,
+      "height": 30,
+      "id": "__ListRow_1-21",
+      "mark": 211,
+      "name": "test-out.txt Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:667",
+      "patterns": [
+        "Invoke",
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:689",
+      "type": "ListItem",
+      "width": 249,
+      "x": 270,
+      "y": 774
+    },
+    {
+      "class": "resize-handle",
+      "depth": 9,
+      "enabled": true,
+      "height": 897,
+      "mark": 212,
+      "name": "Resize handle",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:690",
+      "type": "Button",
+      "width": 6,
+      "x": 517,
+      "y": 135
+    },
+    {
+      "class": "sr-only",
+      "depth": 9,
+      "enabled": true,
+      "height": 2,
+      "mark": 213,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:691",
+      "type": "Group",
+      "width": 1,
+      "x": 270,
+      "y": 135
+    },
+    {
+      "depth": 10,
+      "enabled": true,
+      "height": 17,
+      "mark": 214,
+      "name": "  ",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:691",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:692",
+      "type": "Text",
+      "width": 7,
+      "x": 270,
+      "y": 136
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 16,
+      "mark": 215,
+      "name": ".action-edit.py",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:693",
+      "type": "Text",
+      "width": 76,
+      "x": 530,
+      "y": 142
+    },
+    {
+      "depth": 9,
+      "enabled": true,
+      "height": 20,
+      "mark": 216,
+      "name": "Diff Options",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "ExpandCollapse"
+      ],
+      "ref": "ref:cc5772c95a9d:694",
+      "type": "Button",
+      "width": 32,
+      "x": 1857,
+      "y": 140
+    },
+    {
+      "class": "octicon status status-deleted",
+      "depth": 9,
+      "enabled": true,
+      "height": 16,
+      "mark": 217,
+      "name": "Deleted",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Invoke"
+      ],
+      "ref": "ref:cc5772c95a9d:695",
+      "type": "Image",
+      "width": 16,
+      "x": 1894,
+      "y": 142
+    },
+    {
+      "class": "sr-only",
+      "depth": 9,
+      "enabled": true,
+      "height": 2,
+      "mark": 218,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:696",
+      "type": "Group",
+      "width": 1,
+      "x": 520,
+      "y": 165
+    },
+    {
+      "depth": 10,
+      "enabled": true,
+      "height": 14,
+      "mark": 219,
+      "name": "  ",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:696",
+      "patterns": [
+        "Text"
+      ],
+      "ref": "ref:cc5772c95a9d:697",
+      "type": "Text",
+      "width": 13,
+      "x": 520,
+      "y": 166
+    },
+    {
+      "class": "ReactVirtualized__Grid ReactVirtualized__List",
+      "depth": 9,
+      "enabled": true,
+      "height": 868,
+      "mark": 220,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:488",
+      "patterns": [
+        "Value",
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:698",
+      "type": "DataGrid",
+      "width": 1400,
+      "x": 520,
+      "y": 165
+    },
+    {
+      "class": "ReactVirtualized__Grid__innerScrollContainer",
+      "depth": 10,
+      "enabled": true,
+      "height": 1041,
+      "mark": 221,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:698",
+      "patterns": [
+        "Scroll"
+      ],
+      "ref": "ref:cc5772c95a9d:699",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 165
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 222,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:700",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 165
+    },
+    {
+      "class": "hunk-info row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 223,
+      "name": "      @@ -1,39 +0,0 @@",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:700",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:701",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 165
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 224,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:702",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 185
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 225,
+      "name": "Line 1 deleted   -   from pathlib import Path",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:702",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:703",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 185
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 226,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:704",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 205
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 227,
+      "name": "Line 2 deleted   -   p=Path('internal/core/session.go');s=p.read_text().replace('\"fmt\"','\"fmt\"\\n\"os\"\\n\"github.com/Rias216/feather/internal/browse\"')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:704",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:705",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 205
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 41,
+      "mark": 228,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:706",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 225
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 41,
+      "mark": 229,
+      "name": "Line 3 deleted   -   s=s.replace('type Session struct {','type Session struct {\\n Browser *browse.Manager\\n BrowserOwner string\\n generation uint64\\n DirectoryMode string\\n DirectoryTarget tiling.ID\\n DirectoryConfirm bool\\n DirectoryValue string')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:706",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:707",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 225
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 230,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:708",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 265
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 231,
+      "name": "Line 4 deleted   -   s=s.replace('OnOutput func(tiling.ID, []byte)','OnOutput func(tiling.ID, uint64, []byte)')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:708",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:709",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 265
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 232,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:710",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 285
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 233,
+      "name": "Line 5 deleted   -   s=s.replace('return \u0026Session{\\n\\t\\tCfg:', 'cwd,_:=os.Getwd()\\n return \u0026Session{\\n Browser:browse.NewManager(),cwd:cwd,\\n\\t\\tCfg:')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:710",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:711",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 285
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 234,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:712",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 305
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 235,
+      "name": "Line 6 deleted   -   s=s.replace('want := clamp(s.Cfg.Sidebar.Width, 20, 80)','want := clamp(s.Cfg.Sidebar.Width, 20, 160)\\n if s.SideTab==SideBrowser {return min(want,max(16,s.Area.Dx()-24))}')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:712",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:713",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 305
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 41,
+      "mark": 236,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:714",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 325
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 41,
+      "mark": 237,
+      "name": "Line 7 deleted   -   s=s.replace('id := s.nextID\\n\\tprevious := s.Root','if spec.Kind==KindBrowser { return s.OpenBrowser(spec.URL,axis) }\\n var err error\\n spec,err=s.validateSpec(spec);if err!=nil{return 0,err}\\n id := s.nextID\\n\\tprevious := s.Root')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:714",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:715",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 325
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 238,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:716",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 365
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 239,
+      "name": "Line 8 deleted   -   s=s.replace('pane, err := Spawn(SpawnOptions{','pane, err := s.spawn(SpawnOptions{')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:716",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:717",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 365
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 240,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:718",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 385
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 241,
+      "name": "Line 9 deleted   -   s=s.replace('for _, paneName := range preset.Panes {','browserRequested:=false\\n for _, paneName := range preset.Panes {\\n if paneName==BrowserAgent {browserRequested=true;continue}')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:718",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:719",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 385
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 242,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:720",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 405
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 243,
+      "name": "Line 10 deleted   -   s=s.replace('if len(plans) == 0 {\\n\\t\\treturn first','if len(plans) == 0 {\\n if first==nil {_,e:=s.OpenBrowser(\"\",nil);return e}\\n\\t\\treturn first')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:720",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:721",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 405
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 244,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:722",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 425
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 245,
+      "name": "Line 11 deleted   -   s=s.replace('spec, err := s.SpecFor(paneName)','spec, err := s.SpecFor(paneName)\\n if err==nil {spec,err=s.validateSpec(spec)}')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:722",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:723",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 425
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 246,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:724",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 445
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 247,
+      "name": "Line 12 deleted   -   s=s.replace('s.Focus = ids[0]\\n\\ts.Zoom', 's.Focus = ids[0]\\n if browserRequested {s.OpenBrowser(\"\",nil)}\\n\\ts.Zoom')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:724",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:725",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 445
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 248,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:726",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 465
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 249,
+      "name": "Line 13 deleted   -   s=s.replace('p.Close()\\n', 's.Browser.Revoke(p.Owner())\\n p.Close()\\n')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:726",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:727",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 465
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 250,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:728",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 485
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 251,
+      "name": "Line 14 deleted   -   s=s.replace('func (s *Session) Restart(id tiling.ID) error {','func (s *Session) Restart(id tiling.ID) error {return s.restart(id, \"\")}\\nfunc (s *Session) restart(id tiling.ID, directory string) error {')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:728",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:729",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 485
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 41,
+      "mark": 252,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:730",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 505
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 41,
+      "mark": 253,
+      "name": "Line 15 deleted   -   s=s.replace('spec, accent := old.Spec, old.Accent','spec, accent := old.Spec, old.Accent\\n if directory!=\"\" {spec.Dir=directory}\\n var err error\\n spec,err=s.validateSpec(spec);if err!=nil{return err}\\n s.Browser.Revoke(old.Owner())\\n if s.OnPaneClosed!=nil{s.OnPaneClosed(id)}')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:730",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:731",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 505
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 41,
+      "mark": 254,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:732",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 545
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 41,
+      "mark": 255,
+      "name": "Line 16 deleted   -   s=s.replace('if p == nil {\\n\\t\\treturn\\n\\t}\\n\\ts.Dirty = true\\n\\ts.Log(exitLevel(info.Code)', 'if p == nil || p.Generation!=info.Generation {\\n\\t\\treturn\\n\\t}\\n s.Browser.Revoke(p.Owner())\\n\\ts.Dirty = true\\n\\ts.Log(exitLevel(info.Code)')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:732",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:733",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 545
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 256,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:734",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 585
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 257,
+      "name": "Line 17 deleted   -   s=s.replace('func (s *Session) OnKey(ev uv.KeyPressEvent) {','func (s *Session) OnKey(ev uv.KeyPressEvent) {\\n if s.DirectoryMode!=\"\" {s.keyDirectory(ev);s.Dirty=true;return}')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:734",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:735",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 585
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 41,
+      "mark": 258,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:736",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 605
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 41,
+      "mark": 259,
+      "name": "Line 18 deleted   -   s=s.replace('func (s *Session) OnPaste(text string) {','func (s *Session) OnPaste(text string) {\\n if s.DirectoryMode!=\"\" {if !s.DirectoryConfirm {for _,r:=range text {if !unicode.IsControl(r){s.Editor.Insert(r)}}};s.Dirty=true;return}')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:736",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:737",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 605
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 260,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:738",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 645
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 261,
+      "name": "Line 19 deleted   -   s=s.replace('case \"b\":\\n', 'case \"d\":return Action{Kind:ActDirectory},true\\n case \"D\":return Action{Kind:ActRestartHere},true\\n case \"b\":\\n',1)",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:738",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:739",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 645
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 262,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:740",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 665
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 263,
+      "name": "Line 20 deleted   -   p.write_text(s)",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:740",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:741",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 665
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 264,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:742",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 685
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 265,
+      "name": "Line 21 deleted   -   p=Path('internal/core/pane.go');s=p.read_text().replace('\"sync\"','\"sync\"\\n\"sync/atomic\"\\n\"net/url\"\\n\"github.com/Rias216/feather/internal/config\"')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:742",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:743",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 685
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 266,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:744",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 705
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 267,
+      "name": "Line 22 deleted   -   s=s.replace('type Pane struct {','type Pane struct {\\n Generation uint64\\n closed atomic.Bool')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:744",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:745",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 705
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 268,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:746",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 725
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 269,
+      "name": "Line 23 deleted   -   s=s.replace('tee func(tiling.ID, []byte)','tee func(tiling.ID, uint64, []byte)').replace('Tee func(tiling.ID, []byte)','Tee func(tiling.ID, uint64, []byte)')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:746",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:747",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 725
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 270,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:748",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 745
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 271,
+      "name": "Line 24 deleted   -   s=s.replace('type ExitInfo struct {','type ExitInfo struct {\\n Generation uint64')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:748",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:749",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 745
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 272,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:750",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 765
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 273,
+      "name": "Line 25 deleted   -   s=s.replace('type SpawnOptions struct {','type SpawnOptions struct {\\n Generation uint64\\n Theme *config.Theme')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:750",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:751",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 765
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 274,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:752",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 785
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 275,
+      "name": "Line 26 deleted   -   s=s.replace('ID: id,','ID: id,\\n Generation:o.Generation,workDir:spec.Dir,')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:752",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:753",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 785
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 41,
+      "mark": 276,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:754",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 805
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 41,
+      "mark": 277,
+      "name": "Line 27 deleted   -   s=s.replace('p.emu.SetScrollbackSize(o.Scrollback)','p.emu.SetScrollbackSize(o.Scrollback)\\n if o.Theme!=nil {p.emu.SetDefaultForegroundColor(o.Theme.Text);p.emu.SetDefaultBackgroundColor(o.Theme.Surface);p.emu.SetDefaultCursorColor(o.Theme.Accent);for i:=0;i\u003c256;i++{p.emu.SetIndexedColor(i,config.ANSI(i))}}')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:754",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:755",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 805
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 41,
+      "mark": 278,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:756",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 845
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 41,
+      "mark": 279,
+      "name": "Line 28 deleted   -   s=s.replace('WorkingDirectory: func(s string) { p.setState(func() { p.workDir = s }) },','WorkingDirectory: func(s string) { if u,e:=url.Parse(s);e==nil\u0026\u0026u.Scheme==\"file\"\u0026\u0026(u.Host==\"\"||u.Host==\"localhost\") {dir:=filepath.FromSlash(u.Path);if len(dir)\u003e2\u0026\u0026dir[0]==\\'\\\\\\\\\\'\u0026\u0026dir[2]==\\':\\'{dir=dir[1:]};if d,e:=ResolveDirectory(spec.Dir,dir);e==nil{p.setState(func(){p.workDir=d})}} },')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:756",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:757",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 845
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 280,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:758",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 885
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 281,
+      "name": "Line 29 deleted   -   a=s.index('\\tif dir := spec.Dir; dir != \"\" {');b=s.index('\\tif err := cmd.Start()',a)",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:758",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:759",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 885
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 282,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:760",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 905
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 283,
+      "name": "Line 30 deleted   -   s=s[:a]+''' if spec.Dir!=\"\" {info,e:=os.Stat(spec.Dir);if e!=nil||!info.IsDir(){tty.Close();return nil,fmt.Errorf(\"invalid working directory %q\",spec.Dir)};cmd.Dir=spec.Dir}",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:760",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:761",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 905
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 284,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:762",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 925
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 285,
+      "name": "Line 31 deleted   -   '''+s[b:]",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:762",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:763",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 925
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 286,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:764",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 945
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 287,
+      "name": "Line 32 deleted   -   s=s.replace('if p.tee != nil {\\n\\t\\t\\t\\tp.tee(p.ID, buf[:count])','if p.tee != nil \u0026\u0026 !p.closed.Load() {\\n\\t\\t\\t\\tp.tee(p.ID,p.Generation, buf[:count])')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:764",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:765",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 945
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 41,
+      "mark": 288,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:766",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 965
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 41,
+      "mark": 289,
+      "name": "Line 33 deleted   -   s=s.replace('ExitInfo{Pane: p.ID}','ExitInfo{Pane: p.ID,Generation:p.Generation}').replace('func (p *Pane) Close() {','func(p *Pane)Owner()string{return fmt.Sprintf(\"%d:%d\",p.ID,p.Generation)}\\nfunc (p *Pane) Close() {\\n p.closed.Store(true)')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:766",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:767",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 965
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 290,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:768",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1005
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 291,
+      "name": "Line 34 deleted   -   s=s.replace('if strings.HasPrefix(kv, prefix) {','if strings.EqualFold(strings.SplitN(kv,\"=\",2)[0],key) {')",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:768",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:769",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1005
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 292,
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:770",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1025
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 21,
+      "mark": 293,
+      "name": "Line 35 deleted   -   p.write_text(s)",
+      "offscreen": false,
+      "parentRef": "ref:cc5772c95a9d:770",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:771",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1025
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 41,
+      "mark": 294,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:772",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1045
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 41,
+      "mark": 295,
+      "name": "Line 36 deleted   -   p=Path('internal/core/sidebar.go');s=p.read_text().replace('sideTabs\\n','SideBrowser\\n sideTabs\\n',1).replace('case SideActivity:\\n','case SideBrowser:return \"browser\"\\n case SideActivity:\\n',1).replace('case \"activity\":\\n','case \"browser\":return SideBrowser\\n case \"activity\":\\n',1);p.write_text(s)",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:772",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:773",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1045
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 61,
+      "mark": 296,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:774",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1085
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 61,
+      "mark": 297,
+      "name": "Line 37 deleted   -   p=Path('internal/core/actions.go');s=p.read_text().replace('ActLaunch ActionKind = iota','ActLaunch ActionKind = iota\\n ActDirectory\\n ActRestartHere\\n ActBrowserHelp').replace('case ActLaunch:\\n','case ActDirectory:s.BeginDirectory(\"workspace\")\\n case ActRestartHere:s.BeginDirectory(\"restart\")\\n case ActBrowserHelp:s.Sidebar=true;s.SideTab=SideBrowser;s.Say(Info,\"feather browser --help · guide: %s\",s.Browser.GuidePath);s.Relayout()\\n case ActLaunch:\\n',1)",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:774",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:775",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1085
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 41,
+      "mark": 298,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:776",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1145
+    },
+    {
+      "class": "deleted row",
+      "depth": 12,
+      "enabled": true,
+      "height": 41,
+      "mark": 299,
+      "name": "Line 38 deleted   -   s=s.replace('{\"R\", \"restart pane\", Action{Kind: ActRestart}},','{\"R\", \"restart pane\", Action{Kind: ActRestart}},\\n {\"d\",\"workspace directory\",Action{Kind:ActDirectory}},\\n {\"D\",\"restart in directory\",Action{Kind:ActRestartHere}},\\n {\"\",\"browser help\",Action{Kind:ActBrowserHelp}},')",
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:776",
+      "patterns": [
+        "SelectionItem"
+      ],
+      "ref": "ref:cc5772c95a9d:777",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1145
+    },
+    {
+      "depth": 11,
+      "enabled": true,
+      "height": 21,
+      "mark": 300,
+      "offscreen": true,
+      "parentRef": "ref:cc5772c95a9d:699",
+      "ref": "ref:cc5772c95a9d:778",
+      "type": "DataItem",
+      "width": 1390,
+      "x": 520,
+      "y": 1185
+    }
+  ],
+  "incomplete": false,
+  "marks": 300,
+  "truncated": true,
+  "warnings": null
+}

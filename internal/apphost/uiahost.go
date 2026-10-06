@@ -343,7 +343,7 @@ func uiaInspectDetailed(ctx context.Context, hwnd uintptr, pid, maxElements int)
 // provider rejection is returned without replaying the action or guessing pixels.
 func uiaInvoke(ctx context.Context, hwnd uintptr, pid int, elem UIElement) (map[string]any, error) {
 	return uiaCall(ctx, "invoke", map[string]any{
-		"hwnd": hwnd, "pid": pid, "ref": elem.Ref, "handle": elem.Handle, "elementId": elem.ID, "name": elem.Name,
+		"hwnd": hwnd, "pid": pid, "ref": elem.Ref, "handle": elem.Handle, "elementId": elem.ID, "name": elem.Name, "role": elem.Type,
 	})
 }
 
@@ -356,7 +356,7 @@ func uiaSetValue(ctx context.Context, hwnd uintptr, pid int, elem UIElement, tex
 		verificationTime = min(verificationTime, max(0, time.Until(deadline)))
 	}
 	res, err := uiaCall(ctx, "setvalue", map[string]any{
-		"hwnd": hwnd, "pid": pid, "ref": elem.Ref, "handle": elem.Handle, "elementId": elem.ID, "name": elem.Name, "text": text, "timeoutMs": verificationTime.Milliseconds(),
+		"hwnd": hwnd, "pid": pid, "ref": elem.Ref, "handle": elem.Handle, "elementId": elem.ID, "name": elem.Name, "role": elem.Type, "text": text, "timeoutMs": verificationTime.Milliseconds(),
 	})
 	if err != nil {
 		return uintptr(num(res["handle"])), err
@@ -366,6 +366,6 @@ func uiaSetValue(ctx context.Context, hwnd uintptr, pid int, elem UIElement, tex
 
 // uiaFocus moves UIA focus to an element.
 func uiaFocus(ctx context.Context, hwnd uintptr, elem UIElement) error {
-	_, err := uiaCall(ctx, "focus", map[string]any{"hwnd": hwnd, "ref": elem.Ref, "handle": elem.Handle, "elementId": elem.ID, "name": elem.Name})
+	_, err := uiaCall(ctx, "focus", map[string]any{"hwnd": hwnd, "ref": elem.Ref, "handle": elem.Handle, "elementId": elem.ID, "name": elem.Name, "role": elem.Type})
 	return err
 }

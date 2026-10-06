@@ -243,8 +243,15 @@ public static class FeatherNativeHost {
         }
         string selector=S(r,"elementId"); if (selector=="") selector=S(r,"name");
         if (selector=="") return root;
-        var cond=new OrCondition(new PropertyCondition(AutomationElement.AutomationIdProperty,selector,PropertyConditionFlags.IgnoreCase),
+        Condition cond=new OrCondition(new PropertyCondition(AutomationElement.AutomationIdProperty,selector,PropertyConditionFlags.IgnoreCase),
             new PropertyCondition(AutomationElement.NameProperty,selector,PropertyConditionFlags.IgnoreCase));
+        string role=S(r,"role");
+        if(role!="") {
+            var field=typeof(ControlType).GetField(role,System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.IgnoreCase);
+            var type=field==null ? null : field.GetValue(null) as ControlType;
+            if(type==null) throw new InvalidOperationException("unknown control role: "+role);
+            cond=new AndCondition(cond,new PropertyCondition(AutomationElement.ControlTypeProperty,type));
+        }
         var matches=root.FindAll(TreeScope.Descendants,cond);
         if (matches.Count==0) throw new InvalidOperationException("control not found: "+selector);
         if (matches.Count>1) throw new InvalidOperationException("ambiguous control: "+selector+"; inspect and use ref");
@@ -292,6 +299,12 @@ public static class FeatherNativeHost {
         if (root==null) throw new InvalidOperationException("app window unavailable");
         if (method=="inspect") return Inspect(r,root);
         var e=Resolve(r,root); object p;
+        if (method=="bounds") {
+            var b=e.Current.BoundingRectangle;var origin=new Point();ClientToScreen(RootHandle,ref origin);
+            if(!e.Current.IsEnabled || e.Current.IsOffscreen || b.IsEmpty || b.Width<=0 || b.Height<=0 || double.IsInfinity(b.X) || double.IsNaN(b.X) || double.IsInfinity(b.Y) || double.IsNaN(b.Y))
+                throw new InvalidOperationException("control is disabled, offscreen or has no usable bounds");
+            return Result("x",b.X-origin.X,"y",b.Y-origin.Y,"width",b.Width,"height",b.Height);
+        }
         if (method=="find") return Result("ref",Remember(e),"name",e.Current.Name,"handle",(long)(uint)e.Current.NativeWindowHandle);
         if (method=="getvalue") {
             string value=Read(e); if (value=="" && e.Current.ControlType==ControlType.Text) value=e.Current.Name;

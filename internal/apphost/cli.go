@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,10 @@ const AppHelp = `feather app [--connection FILE] [--app ID] <command>
     detach [ID]            restore an attached window without closing it
 
   Native UI Automation (no vision / coordinate guessing)
+    flow [FILE]           run checked action steps from JSON file or stdin
+    expect TARGET TEXT    wait up to 1.5s for exact text; reads only
+    snapshot [--find TEXT] [--interactive] [--max N] [--screenshot FILE] [--json]
+                          compact text controls; optionally save pixels too
     inspect [--max N]      bounded native tree with refs, capabilities and values
     request [JSON]        structured action JSON (or read JSON from stdin)
     annotate               number operable controls on the app
@@ -40,7 +45,10 @@ const AppHelp = `feather app [--connection FILE] [--app ID] <command>
     key KEY [MARK|HWND]    send a hotkey (Enter, Esc, Tab, F5, Ctrl+S)
     scroll [DIR] [STEPS]   scroll the app (up/down/left/right, default down 3)
 
-  Target: ref:WORKER:ELEMENT, mark, hwnd:N, or exact name/id
+  Target: ref:WORKER:ELEMENT, mark, hwnd:N, id:NAME_OR_ID, or exact name/id
+  Aliases: read=get, fill/set=type, invoke=click, press=key
+  JSON actions accept target with the same target syntax.
+  role:Text:LABEL narrows duplicate names; click TARGET --via input uses live bounds.
   Click flags for coordinates: --button left|right|middle --clicks N --double
 
   Scripting & headless bridge
@@ -62,6 +70,15 @@ const AppHelp = `feather app [--connection FILE] [--app ID] <command>
 // element id. A bare integer is a mark; "hwnd:12345" or a large integer is a
 // window handle; anything else is an element name/id.
 func parseTarget(req *Request, tok string) {
+	if parts := strings.SplitN(tok, ":", 3); len(parts) == 3 && parts[0] == "role" {
+		req.Role, req.ElementID = parts[1], parts[2]
+		return
+	}
+	// Escape numeric AutomationIds (and names beginning with reserved prefixes).
+	if strings.HasPrefix(tok, "id:") {
+		req.ElementID = strings.TrimPrefix(tok, "id:")
+		return
+	}
 	if strings.HasPrefix(tok, "ref:") {
 		req.Ref = tok
 		return
@@ -92,6 +109,13 @@ func parseClickFlags(req *Request, flags []string) {
 			if i+1 < len(flags) {
 				req.Button = flags[i+1]
 				i++
+			}
+		case "--via":
+			if i+1 < len(flags) {
+				req.Via = flags[i+1]
+				i++
+			} else {
+				req.Via = "missing"
 			}
 		case "--clicks", "-c":
 			if i+1 < len(flags) {
@@ -142,6 +166,8 @@ func CLI(args []string) error {
 	}
 
 	req.Action = args[0]
+	req = normalizeRequest(req)
+	snapshotJSON := false
 	arg := func(i int) string {
 		if len(args) > i {
 			return args[i]
@@ -150,6 +176,72 @@ func CLI(args []string) error {
 	}
 
 	switch req.Action {
+	case "flow":
+		if len(args) > 2 {
+			return fmt.Errorf("flow accepts one JSON file or stdin")
+		}
+		var raw []byte
+		var err error
+		if len(args) == 2 {
+			raw, err = os.ReadFile(args[1])
+		} else {
+			raw, err = io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+		}
+		if err != nil {
+			return err
+		}
+		raw = bytes.TrimSpace(raw)
+		selectedApp := req.App
+		if len(raw) > 0 && raw[0] == '[' {
+			err = json.Unmarshal(raw, &req.Steps)
+		} else {
+			err = json.Unmarshal(raw, &req)
+		}
+		if err != nil {
+			return fmt.Errorf("invalid flow JSON: %w", err)
+		}
+		req.Action = "flow"
+		if req.App == "" {
+			req.App = selectedApp
+		}
+		if err := validateFlow(req); err != nil {
+			return err
+		}
+	case "expect":
+		if len(args) != 3 {
+			return fmt.Errorf("expect requires TARGET TEXT (quote text with spaces)")
+		}
+		parseTarget(&req, args[1])
+		req.Text = args[2]
+	case "snapshot":
+		for i := 1; i < len(args); i++ {
+			switch args[i] {
+			case "--json":
+				snapshotJSON = true
+			case "--interactive":
+				req.Interactive = true
+			case "--find", "--max", "--screenshot":
+				flag := args[i]
+				if i+1 >= len(args) {
+					return fmt.Errorf("%s requires a value", flag)
+				}
+				i++
+				switch flag {
+				case "--find":
+					req.Query = args[i]
+				case "--screenshot":
+					req.Path = args[i]
+				case "--max":
+					var err error
+					req.MaxElements, err = strconv.Atoi(args[i])
+					if err != nil || req.MaxElements < 1 || req.MaxElements > 2000 {
+						return fmt.Errorf("--max must be between 1 and 2000")
+					}
+				}
+			default:
+				return fmt.Errorf("unknown snapshot option %q", args[i])
+			}
+		}
 	case "launch":
 		if len(args) >= 3 && args[1] == "--mode" {
 			req.Mode = args[2]
@@ -193,6 +285,7 @@ func CLI(args []string) error {
 			return fmt.Errorf("inspect accepts --max N")
 		}
 	case "request":
+		selectedApp := req.App
 		var raw []byte
 		var err error
 		if len(args) == 1 {
@@ -205,6 +298,9 @@ func CLI(args []string) error {
 		}
 		if err = json.Unmarshal(raw, &req); err != nil {
 			return fmt.Errorf("invalid app request: %w", err)
+		}
+		if req.App == "" {
+			req.App = selectedApp
 		}
 	case "session-status":
 		if os.Getenv("FEATHER_APP_URL") == "" {
@@ -364,6 +460,14 @@ func CLI(args []string) error {
 		return fmt.Errorf("unknown app command %q; run feather app --help", req.Action)
 	}
 
+	// Resolve exports in the caller's directory, not Feather's server cwd.
+	if (req.Action == "snapshot" || req.Action == "screenshot" || req.Action == "flow") && req.Path != "" {
+		var err error
+		req.Path, err = filepath.Abs(req.Path)
+		if err != nil {
+			return fmt.Errorf("resolve screenshot path: %w", err)
+		}
+	}
 	body, _ := json.Marshal(req)
 
 	endpoint := os.Getenv("FEATHER_APP_URL")
@@ -392,7 +496,48 @@ func CLI(args []string) error {
 		return fmt.Errorf("%w; if Feather restarted, use app connections and explicitly select the intended session with --connection FILE (the action was not retried)", err)
 	}
 	_ = resp
+	if req.Action == "flow" {
+		if err := printResponse(respBytes); err != nil {
+			return err
+		}
+		var flow struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(respBytes, &flow); err != nil {
+			return err
+		}
+		if flow.Status == "stopped" {
+			return fmt.Errorf("flow stopped; inspect step results before continuing; completed actions were not rolled back")
+		}
+		return nil
+	}
+	if req.Action == "snapshot" && args[0] != "request" && !snapshotJSON {
+		return printSnapshot(respBytes)
+	}
 	return printResponse(respBytes)
+}
+
+func printSnapshot(raw []byte) error {
+	var result map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber() // HWNDs must stay copyable integers, never scientific notation.
+	if err := decoder.Decode(&result); err != nil {
+		return err
+	}
+	fmt.Printf("App %v | window %v | controls %v/%v\n", result["app"], result["window"], result["matched"], result["scanned"])
+	if text, ok := result["text"].(string); ok {
+		fmt.Print(text)
+	}
+	if result["truncated"] == true {
+		fmt.Println("Tree truncated: increase --max (up to 2000). Search filters only scanned controls.")
+	}
+	for _, key := range []string{"warnings", "inspectError", "screenshot", "screenshotError"} {
+		if value := result[key]; value != nil {
+			encoded, _ := json.Marshal(value)
+			fmt.Printf("%s: %s\n", key, encoded)
+		}
+	}
+	return nil
 }
 
 // postAction sends one request to an apphost endpoint.
