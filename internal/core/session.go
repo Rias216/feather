@@ -180,7 +180,7 @@ type Session struct {
 	// OnOutput, when set, receives a copy of every pane's raw output. Window
 	// mode uses it to feed its own terminals. Set it before opening any pane,
 	// or the first thing a child prints is missed.
-	OnOutput func(tiling.ID, uint64, []byte)
+	OnOutput OutputSink
 
 	// OnPaneClosed, when set, is told which pane went away, so a frontend
 	// holding anything on its behalf — a cookie jar, a live view — can let go
@@ -219,6 +219,8 @@ type Session struct {
 	tree     atomic.Pointer[repo.Status]
 	treeScan atomic.Bool
 	treeAt   time.Time
+	// The shared snapshot last copied into this session's own mutable file list.
+	treeShared *repo.Status
 }
 
 func NewSession(cfg *config.Config, n *Notifier) *Session {

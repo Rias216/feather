@@ -1,0 +1,44 @@
+// Feather's Windows exe resources: version identity and icons.
+//
+// Do not hand-edit resource.syso. Regenerate it from here:
+//
+//   py ..\..\scripts\build-icon.py          (refreshes icon.ico)
+//   windres -i feather.rc -o resource.syso -O coff
+//
+// Icon 1 is the file icon Explorer and Task Manager show. Icon 3 is the
+// window icon Wails loads for the taskbar, title bar and Alt+Tab
+// (see NewIconFromResource in the Wails application package).
+// FileDescription is the short "feather" name Task Manager displays.
+
+1 ICON "icon.ico"
+3 ICON "icon.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,5,0,0
+PRODUCTVERSION 1,5,0,0
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0x0
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "Comments", "Tiling harness for coding agents"
+      VALUE "CompanyName", "Rias216"
+      VALUE "FileDescription", "feather"
+      VALUE "FileVersion", "1.5.0"
+      VALUE "InternalName", "feather.exe"
+      VALUE "LegalCopyright", "MIT License"
+      VALUE "OriginalFilename", "feather.exe"
+      VALUE "ProductName", "feather"
+      VALUE "ProductVersion", "1.5.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 0x4B0
+  END
+END

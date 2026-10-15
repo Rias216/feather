@@ -3,13 +3,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const source = fs.readFileSync(process.argv[2], "utf8")
+const source = fs.readFileSync(require.main === module ? process.argv[2] : path.join(__dirname, "..", "assets", "app.js"), "utf8")
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/wails\/runtime\.js";/m, "")
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/git\.js";/m, "")
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/voice\.js";/m, "")
   .replace('hello().catch((err) => report("startup failed: " + (err?.stack || err)));', "");
 
-function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false, realGit = false, clipboardReader = async () => "", storage = new Map() } = {}) {
+function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false, realGit = false, clipboardReader = async () => "", storage = new Map(), onSend = null, recordWrites = true } = {}) {
   const counts = { html: 0, styles: 0, layout: 0, focus: 0, blur: 0, resize: 0, src: 0 };
   const events = new Map();
   const windowEvents = new Map();
@@ -26,6 +26,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
   };
   const sent = [];
   const gitCalls = { contexts: [], updates: [], results: [], branches: 0, focused: 0, destroyed: 0 };
+  const gitWork = { diffs: 0, lines: 0 };
   const timers = new Map();
   const terminals = [];
   const images = [];
@@ -284,6 +285,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     get rows() { return this.engine?.rows ?? this._rows; }
     set rows(value) { this._rows = value; }
     open(node) {
+      this.opened = true;
       this.isProbe = !!node.closest("#probe");
       if (this.isProbe) {
         const screen = new Element();
@@ -303,7 +305,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     write(bytes, callback) {
       const apply = () => {
         if (this.disposed) return;
-        if (bytes.length) this.writes.push({ bytes: Buffer.from(bytes), cols: this.cols, rows: this.rows });
+        if (recordWrites && bytes.length) this.writes.push({ bytes: Buffer.from(bytes), cols: this.cols, rows: this.rows });
         callback?.();
       };
       if (this.engine) this.engine.write(bytes, apply);
@@ -351,7 +353,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       addEventListener(name, callback) { windowEvents.set(name, [...(windowEvents.get(name) || []), callback]); },
       removeEventListener(name, callback) { windowEvents.set(name, (windowEvents.get(name) || []).filter((handler) => handler !== callback)); },
     },
-    System: { invoke: (json) => sent.push(JSON.parse(json)) },
+    System: { invoke: (json) => { const message = JSON.parse(json); sent.push(message); return onSend?.(message); } },
     createGitPanel: () => ({
       setContext(side) { gitCalls.contexts.push(side); },
       update(host, side) {
@@ -395,14 +397,17 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     console,
   });
   if (realGit) {
-    const gitSource = fs.readFileSync(path.join(__dirname, "..", "assets", "git.js"), "utf8").replace("export function createGitPanel", "function createGitPanel");
+    const gitSource = fs.readFileSync(process.env.FEATHER_GIT_SOURCE || path.join(__dirname, "..", "assets", "git.js"), "utf8").replace("export function createGitPanel", "function createGitPanel");
     vm.runInContext(gitSource, context);
+    context.gitWork = gitWork;
+    vm.runInContext(`const originalReviewDiffHTML = reviewDiffHTML;
+      reviewDiffHTML = (diff) => { gitWork.diffs++; gitWork.lines += diff.split("\\n").length; return originalReviewDiffHTML(diff); };`, context);
   }
   const voiceSource = fs.readFileSync(path.join(__dirname, "..", "assets", "voice.js"), "utf8").replace("export function createVoicePanel", "function createVoicePanel");
   vm.runInContext(voiceSource, context);
   vm.runInContext(source + `
 measuredFont = fontIdentity({ family: "monospace", size: 14 });
-globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, browserFrames, gitPanel, voicePanel,
+globalThis.frontend = { apply, write, panes, early, outputViewer, drawSidebar, resizeBrowser, browserFrames, gitPanel, voicePanel,
   hello, measureCell, loadTerminalFont, syncConfiguredFont, overview, openOverview, closeOverview, fitOverview, zoomOverview, overviewKey, selectOverview, pasteClipboard, get state() { return state; } };`, context);
   const advance = (duration) => {
     const target = clock + duration;
@@ -416,7 +421,7 @@ globalThis.frontend = { apply, write, panes, early, drawSidebar, resizeBrowser, 
     throw new Error("timer loop");
   };
   return {
-    ...context.frontend, document, counts, sent, gitCalls, terminals, images, advance, windowActions, fontLoads, pendingFonts, reports, mediaQueries, animations,
+    ...context.frontend, document, counts, sent, gitCalls, gitWork, terminals, images, advance, windowActions, fontLoads, pendingFonts, reports, mediaQueries, animations,
     setReducedMotion(matches) {
       motionQuery.matches = matches;
       for (const listener of motionListeners) listener({ matches });
@@ -511,7 +516,7 @@ const openMenu = (app, id = 1) => {
   return byID(app, "tile-menu");
 };
 const press = (app, key) => app.dispatch(app.document, "keydown", { key, preventDefault() {}, stopPropagation() {} });
-const test = (name, run) => { run(); console.log(`PASS ${name}`); };
+const test = (name, run) => { if (require.main !== module || process.argv.includes("--git-benchmark")) return; run(); console.log(`PASS ${name}`); };
 
 function overviewState() {
   const first = pane(1), hidden = pane(2), other = pane(3);
@@ -1740,6 +1745,9 @@ function gitState(overrides = {}) {
 }
 
 const gitRequests = (app) => app.sent.filter((message) => message.t === "git");
+// The DOM stub stores each node's assigned markup, rather than serializing its
+// descendants. Review now updates its bodies independently of the scroll host.
+const reviewHTML = (app) => app.document.querySelectorAll(".git-review-body").map(body => body.innerHTML).join("");
 const gitAction = (app, action) => app.document.querySelector(".git-panel").querySelectorAll("[data-git-action]").find((element) => element.dataset.gitAction === action);
 const gitResult = (app, request, data = {}) => app.emit("feather:git", { requestId: request.requestId, action: request.action, root: request.root, session: request.session, ok: true, ...data });
 const gitInput = (app, element, value) => {
@@ -1818,7 +1826,7 @@ test("Git diff escapes content and preserves selection surfaces during state ref
   const diff = "diff --git a/src/partial.js b/src/partial.js\n--- a/src/partial.js\n+++ b/src/partial.js\n@@ -1,2 +1,2 @@\n-old\n+<script>alert(1)</script>\n+++ marker\n";
   gitResult(app, request, { diff, truncated: true });
   const content = app.document.querySelector(".git-review-scroll");
-  assert.match(content.innerHTML, /&lt;script&gt;/);
+  assert.match(reviewHTML(app), /&lt;script&gt;/);
   assert.equal(content.querySelector("script"), null);
   assert.equal(content.querySelectorAll(".is-add").length, 2);
   assert.match(app.document.querySelector(".git-review-note").textContent, /truncated/);
@@ -1830,6 +1838,212 @@ test("Git diff escapes content and preserves selection surfaces during state ref
   assert.equal(content.htmlWrites, writes);
   assert.equal(content.scrollTop, 160);
   assert.equal(byID(app, "sidebar").inert, false);
+});
+
+test("Review keeps unrelated diff nodes while replies, controls and mutable stats change", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState();
+  snapshot.sidebar.tab = "review";
+  snapshot.sidebar.repo.files[0].workingStats = { known: true, added: 1, removed: 0 };
+  app.apply(snapshot);
+  gitResult(app, gitRequests(app).at(-1), { diff: "@@ -1 +1 @@\n+first <escaped>" });
+  const column = app.document.querySelector(".git-review-scroll");
+  const first = column.firstElementChild;
+  const line = first.querySelector(".git-diff-line");
+  const toggle = first.querySelector(".git-review-toggle");
+  toggle.focus();
+  column.scrollTop = 120;
+  const reads = app.gitWork.diffs;
+  for (let i = 0; i < 5; i++) app.apply(structuredClone(snapshot));
+  assert.equal(app.gitWork.diffs, reads, "unchanged snapshots never parse cached diffs");
+  assert.equal(first.querySelector(".git-review-toggle"), toggle);
+  assert.equal(app.document.activeElement, toggle);
+  column.children[1].querySelector(".git-review-toggle").click();
+  gitResult(app, gitRequests(app).at(-1), { diff: "@@ -1 +1 @@\n+second reply" });
+  assert.equal(app.gitWork.diffs, reads + 1, "a reply only parses its own diff");
+  assert.equal(first.querySelector(".git-diff-line"), line);
+  assert.equal(app.document.activeElement, toggle);
+  assert.equal(column.scrollTop, 120);
+  snapshot.sidebar.repo.files[0].workingStats.added = 9;
+  app.apply({ ...snapshot, sidebar: { ...snapshot.sidebar } });
+  assert.match(first.querySelector(".git-line-counts").textContent, /\+9/);
+  assert.equal(first.querySelector(".git-diff-line"), line);
+  assert.equal(app.gitWork.diffs, reads + 1);
+  first.querySelector(".git-file-action").click();
+  assert.equal(first.querySelector(".git-file-action").disabled, true);
+  assert.equal(first.querySelector(".git-diff-line"), line);
+  gitResult(app, gitRequests(app).at(-1));
+  assert.equal(first.querySelector(".git-file-action").disabled, false);
+  app.document.querySelector(".git-review-wrap").click();
+  assert.equal(first.querySelector(".git-diff-line"), line);
+  first.querySelector(".git-review-toggle").click();
+  assert.equal(first.querySelector(".git-review-body").hidden, true);
+  assert.equal(first.querySelector(".git-diff-line"), null, "closing releases diff DOM");
+  first.querySelector(".git-review-toggle").click();
+  assert.equal(first.querySelector(".git-review-body").hidden, false);
+  assert.match(reviewHTML(app), /first &lt;escaped&gt;/);
+  assert.equal(app.gitWork.diffs, reads + 2, "reopening builds only that body's markup");
+  assert.equal(gitRequests(app).filter(request => request.action === "diff").length, 2, "reopening retains the loaded raw result");
+});
+
+test("Review actual read revisions refresh same-count content while preserving unchanged diff DOM", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState({ revision: "10" });
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
+  const original = "@@ -1 +1 @@\n-before\n+version one";
+  gitResult(app, gitRequests(app).at(-1), { diff: original });
+  const article = app.document.querySelector(".git-review-file");
+  const line = article.querySelector(".git-diff-line");
+  const toggle = article.querySelector(".git-review-toggle");
+  toggle.focus();
+  const requests = gitRequests(app).length;
+  app.resetCounts();
+  for (let i = 0; i < 20; i++) app.apply(structuredClone(snapshot));
+  assert.equal(gitRequests(app).length, requests, "CPU/age snapshots do not refetch diffs");
+  assert.equal(app.counts.html, 0);
+  assert.equal(app.counts.layout, 0, "unchanged snapshots reuse the visibility scan");
+  snapshot.sidebar.repo.revision = "11";
+  app.apply(structuredClone(snapshot));
+  assert.equal(article.querySelector(".git-diff-line"), line, "old content remains while a fresh read is pending");
+  gitResult(app, gitRequests(app).at(-1), { diff: original });
+  assert.equal(article.querySelector(".git-diff-line"), line, "identical raw diff retains parsed DOM and selection");
+  snapshot.sidebar.repo.revision = "12";
+  app.apply(structuredClone(snapshot));
+  gitResult(app, gitRequests(app).at(-1), { diff: "@@ -1 +1 @@\n-before\n+version two" });
+  assert.match(reviewHTML(app), /version two/);
+  assert.doesNotMatch(reviewHTML(app), /version one/);
+  assert.equal(app.document.querySelector(".git-review-file"), article);
+  assert.equal(article.querySelector(".git-review-toggle"), toggle);
+  assert.equal(app.document.activeElement, toggle);
+  // This delayed same-root snapshot predates checkout; branch/head must not roll back.
+  const old = structuredClone(snapshot);
+  old.sidebar.repo.revision = "11";
+  old.sidebar.repo.branch = "obsolete";
+  app.apply(old);
+  assert.match(reviewHTML(app), /version two/);
+  article.querySelector(".git-file-action").click();
+  assert.equal(gitRequests(app).at(-1).expectedBranch, "main", "old same-root reads cannot roll the branch back");
+});
+
+test("Review manual refresh validates content and rejects older action snapshots", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState({ revision: "20" });
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
+  gitResult(app, gitRequests(app).at(-1), { diff: "@@ -1 +1 @@\n+old" });
+  app.document.querySelector(".git-review-refresh").click();
+  const refresh = gitRequests(app).at(-1);
+  assert.equal(refresh.action, "refresh");
+  gitResult(app, refresh, { repo: structuredClone(snapshot.sidebar.repo) });
+  const reread = gitRequests(app).at(-1);
+  assert.equal(reread.action, "diff", "manual refresh refetches even an equal read revision");
+  gitResult(app, reread, { diff: "@@ -1 +1 @@\n+manual update" });
+  app.document.querySelector(".git-review-refresh").click();
+  const delayed = gitRequests(app).at(-1);
+  snapshot.sidebar.repo.revision = "21";
+  snapshot.sidebar.repo.branch = "new-branch";
+  app.apply(structuredClone(snapshot));
+  gitResult(app, gitRequests(app).at(-1), { diff: "@@ -1 +1 @@\n+fresh branch" });
+  const count = gitRequests(app).length;
+  gitResult(app, delayed, { repo: { ...snapshot.sidebar.repo, revision: "20", branch: "main" } });
+  assert.equal(gitRequests(app).length, count, "late refresh cannot invalidate a newer status");
+  assert.match(reviewHTML(app), /fresh branch/);
+  app.document.querySelector(".git-review-file .git-file-action").click();
+  assert.equal(gitRequests(app).at(-1).expectedBranch, "new-branch");
+});
+
+test("Review refreshes only visible stale files with four concurrent requests and advances queued work", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState({ revision: "30", total: 100, staged: 0, changed: 100,
+    files: Array.from({ length: 100 }, (_, i) => ({ path: `file-${i}.js`, code: "M", unstaged: true })) });
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
+  const column = app.document.querySelector(".git-review-scroll");
+  gitResult(app, gitRequests(app).at(-1), { diff: "@@ -1 +1 @@\n+first" });
+  const rows = [...column.children];
+  for (let i = 1; i < rows.length; i++) rows[i].rect.top = 5000 + i * 100;
+  app.document.querySelector(".git-review-fold").click();
+  app.document.querySelector(".git-review-fold").click();
+  assert.equal(gitRequests(app).length, 1, "open offscreen rows stay lazy");
+  snapshot.sidebar.repo.revision = "31";
+  app.apply(structuredClone(snapshot));
+  const obsolete = gitRequests(app).at(-1);
+  snapshot.sidebar.repo.revision = "32";
+  app.apply(structuredClone(snapshot));
+  assert.equal(gitRequests(app).length, 2, "new revisions do not duplicate in-flight work");
+  gitResult(app, obsolete, { diff: "@@ -1 +1 @@\n+stale reply" });
+  assert.doesNotMatch(reviewHTML(app), /stale reply/);
+  gitResult(app, gitRequests(app).at(-1), { diff: "@@ -1 +1 @@\n+latest" });
+  assert.match(reviewHTML(app), /latest/);
+  for (const row of rows) row.rect.top = 0;
+  app.dispatch(column, "scroll", { target: column });
+  const firstBatch = gitRequests(app).slice(-4);
+  assert.equal(gitRequests(app).length, 7, "only four newly visible requests enter the bridge");
+  gitResult(app, firstBatch[0], { diff: "@@ -1 +1 @@\n+another" });
+  assert.equal(gitRequests(app).length, 8, "a completed slot advances the fifth visible file");
+  snapshot.sidebar.open = false;
+  app.apply(structuredClone(snapshot));
+  snapshot.sidebar.repo.revision = "33";
+  app.apply(structuredClone(snapshot));
+  for (const request of gitRequests(app).slice(-4)) gitResult(app, request, { diff: "@@ -1 +1 @@\n+late hidden" });
+  assert.equal(gitRequests(app).length, 8, "hidden review does not start stale loads");
+});
+
+test("Review reorders retained articles and removes absent files", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState();
+  snapshot.sidebar.tab = "review";
+  app.apply(snapshot);
+  gitResult(app, gitRequests(app).at(-1), { diff: "@@ -1 +1 @@\n+retained content" });
+  const column = app.document.querySelector(".git-review-scroll");
+  const [first, second] = column.children;
+  const line = first.querySelector(".git-diff-line");
+  snapshot.sidebar.repo.files.reverse();
+  app.apply(structuredClone(snapshot));
+  assert.deepEqual(column.children, [second, first]);
+  assert.equal(first.querySelector(".git-diff-line"), line);
+  snapshot.sidebar.repo.files.pop();
+  app.apply(structuredClone(snapshot));
+  assert.deepEqual(column.children, [second]);
+  assert.equal(first.parentNode, null);
+  snapshot.sidebar.repo.files.push({ path: "src/new.js", unstaged: true, code: "?" });
+  app.apply(structuredClone(snapshot));
+  const added = column.children[1];
+  added.querySelector(".git-review-toggle").click();
+  assert.equal(gitRequests(app).at(-1).path, "src/new.js");
+  gitResult(app, gitRequests(app).at(-1), { diff: "@@ -0,0 +1 @@\n+new content" });
+  assert.match(added.querySelector(".git-review-body").innerHTML, /new content/);
+});
+
+test("Review defers hidden diff markup and rejects replies from an invalidated branch", () => {
+  const app = runtime({ realGit: true });
+  const snapshot = gitState();
+  snapshot.sidebar.tab = "review";
+  app.apply(structuredClone(snapshot));
+  const old = gitRequests(app).at(-1);
+  snapshot.sidebar.repo.branch = "topic";
+  app.apply(structuredClone(snapshot));
+  const current = gitRequests(app).at(-1);
+  assert.notEqual(current.requestId, old.requestId);
+  gitResult(app, old, { diff: "@@ -1 +1 @@\n+obsolete branch" });
+  assert.equal(app.gitWork.diffs, 0);
+  assert.doesNotMatch(reviewHTML(app), /obsolete branch/);
+  snapshot.sidebar.open = false;
+  app.apply(structuredClone(snapshot));
+  gitResult(app, current, { diff: "@@ -1 +1 @@\n+current branch" });
+  assert.equal(app.gitWork.diffs, 0, "hidden replies retain data without building markup");
+  snapshot.sidebar.open = true;
+  app.apply(structuredClone(snapshot));
+  assert.equal(app.gitWork.diffs, 1);
+  assert.match(reviewHTML(app), /current branch/);
+  assert.doesNotMatch(reviewHTML(app), /obsolete branch/);
+  snapshot.sidebar.repo.head = "new-head";
+  app.apply(structuredClone(snapshot));
+  gitResult(app, gitRequests(app).at(-1), { diff: "@@ -1 +1 @@\n+changed current content" });
+  assert.equal(app.gitWork.diffs, 2);
+  assert.match(reviewHTML(app), /changed current content/);
+  assert.doesNotMatch(reviewHTML(app), /\+current branch/);
 });
 
 test("Review has its own column and opening a file from Changes lands on it there", () => {
@@ -1887,10 +2101,9 @@ test("The review column reads one side of a file and shows the diff without gutt
   const working = gitRequests(app).at(-1);
   assert.equal(working.path, "src/partial.js");
   gitResult(app, working, { diff: "@@ -1,2 +5,3 @@\n-old\n+new one\n+new two\n context" });
-  const body = app.document.querySelector(".git-review-scroll");
   // The four unchanged lines git left out are counted rather than dropped.
-  assert.match(body.innerHTML, /4 unmodified lines/);
-  assert.doesNotMatch(body.innerHTML, /@@/);
+  assert.match(reviewHTML(app), /4 unmodified lines/);
+  assert.doesNotMatch(reviewHTML(app), /@@/);
   const lines = app.document.querySelectorAll(".git-diff-line");
   assert.deepEqual(lines.map(line => line.querySelector(".git-line-text").textContent), ["old", "new one", "new two", "context"]);
   assert.deepEqual(lines.map(line => line.querySelector(".git-line-number").textContent), ["1", "5", "6", "7"]);
@@ -1914,8 +2127,8 @@ test("Review scope keeps each side's diff apart and stages the file it is showin
   // The working read comes back late; it belongs to the side nobody is on.
   gitResult(app, staged, { diff: "@@ -1 +1 @@\n+staged version" });
   gitResult(app, working, { diff: "@@ -1 +1 @@\n+wrong old result" });
-  assert.match(app.document.querySelector(".git-review-scroll").innerHTML, /staged version/);
-  assert.doesNotMatch(app.document.querySelector(".git-review-scroll").innerHTML, /wrong old result/);
+  assert.match(reviewHTML(app), /staged version/);
+  assert.doesNotMatch(reviewHTML(app), /wrong old result/);
   app.document.querySelector(".git-review-head .git-file-action").click();
   const request = gitRequests(app).at(-1);
   assert.equal(request.action, "unstage");
@@ -2095,7 +2308,7 @@ test("A diff that fails after its row is closed says so there and nowhere else",
   assert.doesNotMatch(app.document.querySelector(".git-feedback").textContent, /Old read error/);
   // Reopening the row shows what went wrong where it was asked for.
   app.document.querySelector(".git-review-toggle").click();
-  assert.match(app.document.querySelector(".git-review-scroll").innerHTML, /Old read error/);
+  assert.match(reviewHTML(app), /Old read error/);
 });
 
 test("Git external branch changes invalidate open diffs and refresh branch selection", () => {
@@ -2106,12 +2319,12 @@ test("Git external branch changes invalidate open diffs and refresh branch selec
   app.apply(structuredClone(snapshot));
   const first = gitRequests(app).at(-1);
   gitResult(app, first, { diff: "@@ -1 +1 @@\n+before the switch" });
-  assert.match(app.document.querySelector(".git-review-scroll").innerHTML, /before the switch/);
+  assert.match(reviewHTML(app), /before the switch/);
   // The tree the diff describes is gone, so it is read again rather than kept.
   const branched = gitState({ branch: "topic" });
   branched.sidebar.tab = "review";
   app.apply(branched);
-  assert.doesNotMatch(app.document.querySelector(".git-review-scroll").innerHTML, /before the switch/);
+  assert.doesNotMatch(reviewHTML(app), /before the switch/);
   const again = gitRequests(app).at(-1);
   assert.equal(again.action, "diff");
   assert.equal(again.path, first.path);
@@ -2464,6 +2677,113 @@ test("hidden sessions retain scrollback and resume the same terminal", () => {
   first.alive = [1];
   app.apply(first);
   assert.equal(app.panes.has(2), false);
+});
+
+test("unvisited sessions parse output without allocating terminal renderers", () => {
+  const app = runtime({ deferWrites: true });
+  const snapshot = state();
+  snapshot.alive = Array.from({ length: 64 }, (_, i) => i + 1);
+  snapshot.terminals = snapshot.alive.map((id) => ({ id, generation: 1, cols: 58, rows: 17 }));
+  app.apply(snapshot);
+  assert.equal(app.terminals.filter((term) => term.opened).length, 1);
+  const hidden = app.panes.get(2);
+  assert.equal(hidden.card.hidden, true);
+  assert.equal(hidden.term.opened, undefined);
+  assert.equal(hidden.term.canvasRenderer, undefined);
+  app.write(2, bytes("background history"), 1);
+  snapshot.terminals[1].cols = 40;
+  snapshot.terminals[1].rows = 12;
+  app.apply(snapshot);
+  app.write(2, bytes("after resize"), 1);
+  hidden.term.flush();
+  assert.deepEqual(hidden.term.writes.map(({ bytes, cols, rows }) => [bytes.toString(), cols, rows]), [
+    ["background history", 58, 17], ["after resize", 40, 12],
+  ]);
+  const visible = { ...pane(2), iw: 40, ih: 12, focused: true, scroll: 3 };
+  snapshot.panes = [visible];
+  app.apply(snapshot);
+  assert.equal(app.panes.get(2), hidden);
+  assert.equal(hidden.term.opened, true);
+  assert.equal(hidden.term.canvasRenderer, true);
+  assert.equal(app.terminals.filter((term) => term.opened).length, 2);
+  assert.deepEqual(hidden.term.scrolls, [97]);
+  app.apply(snapshot);
+  assert.equal(hidden.term.addons.length, 1, "repeat states do not reopen the renderer");
+  const unseen = app.panes.get(3).term;
+  snapshot.alive = snapshot.alive.filter((id) => id !== 3);
+  snapshot.terminals = snapshot.terminals.filter(({ id }) => id !== 3);
+  app.apply(snapshot);
+  assert.equal(unseen.disposed, true);
+  assert.equal(unseen.opened, undefined, "closing an unseen terminal never opens it");
+});
+
+test("terminal credit waits for parsing, including hidden output before its first state", () => {
+  const app = runtime({ deferWrites: true });
+  const packet = (text, end, generation = 1) => ({ id: 2, generation, viewer: app.outputViewer, end, b64: bytes(text) });
+  const first = packet("prefix", 6);
+  app.emit("feather:data", first);
+  assert.equal(app.sent.filter(m => m.t === "outputAck").length, 0);
+  const snapshot = state();
+  snapshot.alive = [1, 2];
+  snapshot.terminals.push({ id: 2, generation: 1, cols: 58, rows: 17 });
+  app.apply(snapshot);
+  const hidden = app.panes.get(2);
+  assert.equal(hidden.term.opened, undefined);
+  app.emit("feather:data", first); // Repeated in-flight delivery must not parse twice.
+  assert.equal(hidden.pendingWrites, 1);
+  assert.equal(app.sent.filter(m => m.t === "outputAck").length, 0);
+  hidden.term.flush();
+  assert.equal(hidden.term.writes.length, 1);
+  assert.deepEqual(app.sent.at(-1), { t: "outputAck", viewer: app.outputViewer, id: 2, generation: 1, end: 6 });
+  app.emit("feather:data", first); // Parsed duplicates resend cumulative ACK.
+  assert.equal(hidden.term.writes.length, 1);
+  const before = app.sent.length;
+  app.emit("feather:data", { ...packet("other view", 16), viewer: "replaced-viewer" });
+  assert.equal(app.sent.length, before);
+  app.emit("feather:data", packet("tail", 10));
+  snapshot.terminals[1].generation = 2;
+  app.apply(snapshot);
+  hidden.term.flush();
+  assert.equal(app.sent.length, before, "disposed generation cannot ACK replacement credit");
+  app.emit("feather:data", packet("new", 3, 2));
+  app.panes.get(2).term.flush();
+  assert.equal(app.sent.at(-1).generation, 2);
+  assert.equal(app.sent.at(-1).end, 3);
+});
+
+test("terminal parser failure pauses only its own producer and offers restart", () => {
+  const app = runtime();
+  app.apply(state([pane(1), pane(2)]));
+  const broken = app.panes.get(1);
+  broken.term.write = () => { throw Error("partial write failed"); };
+  app.emit("feather:data", { id: 1, generation: 1, viewer: app.outputViewer, end: 4, b64: bytes("data") });
+  assert.equal(broken.pendingWrites, 0);
+  assert.equal(broken.outputFailed, true);
+  assert.match(broken.card.querySelector(".terminal-output-error").textContent, /Restart/);
+  assert.equal(app.sent.some(m => m.t === "outputAck" && m.id === 1), false);
+  assert.equal(app.sent.at(-1).t, "outputError");
+  app.dispatch(broken.card.querySelector(".terminal-output-error button"), "click");
+  assert.deepEqual(app.sent.at(-1), { t: "tile", id: 1, do: "restart" });
+  app.emit("feather:data", { id: 2, generation: 1, viewer: app.outputViewer, end: 2, b64: bytes("ok") });
+  assert.equal(app.sent.at(-1).t, "outputAck");
+  assert.equal(app.sent.at(-1).id, 2);
+});
+
+test("terminal sequence gaps and stalled parser callbacks never acknowledge discarded bytes", () => {
+  for (const gap of [false, true]) {
+    const app = runtime({ deferWrites: true });
+    app.apply(state());
+    app.emit("feather:data", { id: 1, generation: 1, viewer: app.outputViewer, end: gap ? 8 : 4, b64: bytes("data") });
+    if (!gap) {
+      app.advance(14999);
+      assert.equal(app.panes.get(1).outputFailed, undefined);
+      app.advance(1);
+    }
+    assert.equal(app.panes.get(1).outputFailed, true);
+    app.panes.get(1).term.flush();
+    assert.equal(app.sent.some(m => m.t === "outputAck"), false);
+    assert.equal(app.sent.at(-1).t, "outputError");
+  }
 });
 
 test("hidden terminals resize before subsequent output", () => {
@@ -3244,4 +3564,42 @@ async function realTerminalChecks() {
   console.log("PASS bundled xterm preserves reflow, hidden viewport and queued resize order");
 }
 
-typographyChecks().then(realTerminalChecks).catch((error) => { console.error(error); process.exitCode = 1; });
+if (process.argv.includes("--git-benchmark")) {
+  const runs = [];
+  for (let trial = 0; trial < 3; trial++) {
+    const app = runtime({ realGit: true });
+    const count = 24, lines = 300;
+    const snapshot = gitState({ total: count, staged: 0, changed: count,
+      files: Array.from({ length: count }, (_, i) => ({ path: `src/file-${i}.js`, code: "M", unstaged: true })) });
+    snapshot.sidebar.tab = "review";
+    app.apply(snapshot);
+    app.document.querySelector(".git-review-fold").click();
+    app.document.querySelector(".git-review-fold").click();
+    const diff = `@@ -1,${lines / 2} +1,${lines / 2} @@\n` + Array.from({ length: lines }, (_, i) => `${i % 2 ? "+" : "-"}const line${i} = "example & <value>";`).join("\n");
+    app.resetCounts();
+    app.gitWork.diffs = app.gitWork.lines = 0;
+    let started = performance.now();
+    for (let i = 0; i < count; i++) {
+      const request = gitRequests(app).filter(request => request.action === "diff")[i];
+      assert.ok(request, "completed loads advance the bounded diff queue");
+      gitResult(app, request, { diff });
+    }
+    const load = { ms: performance.now() - started, ...app.gitWork, html: app.counts.html };
+    const frames = Array.from({ length: 50 }, () => structuredClone(snapshot));
+    app.resetCounts();
+    app.gitWork.diffs = app.gitWork.lines = 0;
+    started = performance.now();
+    for (const frame of frames) app.apply(frame);
+    const repeat = { usPerState: (performance.now() - started) * 1000 / frames.length, ...app.gitWork, html: app.counts.html };
+    runs.push({ load, repeat });
+  }
+  const median = {
+    load: runs.map(run => run.load).sort((a, b) => a.ms - b.ms)[1],
+    repeat: runs.map(run => run.repeat).sort((a, b) => a.usPerState - b.usPerState)[1],
+  };
+  console.log(JSON.stringify({ workload: "review-24-files-300-lines", states: 50, median, runs }));
+  process.exit(0);
+}
+
+module.exports = { runtime, pane, state };
+if (require.main === module) typographyChecks().then(realTerminalChecks).catch((error) => { console.error(error); process.exitCode = 1; });

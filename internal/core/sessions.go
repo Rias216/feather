@@ -30,15 +30,16 @@ type Sessions struct {
 	// Callbacks a frontend wants on every session, including the ones that do
 	// not exist yet. A session opened three hours in has to feed the same
 	// terminals as the one the window started with.
-	onOutput     func(tiling.ID, uint64, []byte)
+	onOutput     OutputSink
 	onPaneClosed func(tiling.ID)
 
 	// area is the whole grid, kept so a session opened later can be sized
 	// before its first pane starts rather than after.
 	area image.Rectangle
 	// The operating system process table is shared by all sessions in a window.
-	procs    atomic.Pointer[proc.Table]
-	scanning atomic.Bool
+	procs     atomic.Pointer[proc.Table]
+	scanning  atomic.Bool
+	repoPolls repoPollCache
 }
 
 // paneIDs hands out pane identifiers unique across every session in the
@@ -83,7 +84,7 @@ func (w *Sessions) Index() int { return w.active }
 // Watch records the callbacks every session should carry, now and later. It
 // has to run before the first pane opens, or the first thing a child prints
 // goes nowhere.
-func (w *Sessions) Watch(onOutput func(tiling.ID, uint64, []byte), onPaneClosed func(tiling.ID)) {
+func (w *Sessions) Watch(onOutput OutputSink, onPaneClosed func(tiling.ID)) {
 	w.onOutput, w.onPaneClosed = onOutput, onPaneClosed
 	for _, s := range w.list {
 		s.OnOutput, s.OnPaneClosed = onOutput, onPaneClosed
@@ -201,6 +202,7 @@ func (w *Sessions) Close(i int) {
 	}
 	w.list[i].Shutdown()
 	w.list = append(w.list[:i], w.list[i+1:]...)
+	w.pruneRepoPolls()
 	switch {
 	case w.active >= len(w.list):
 		w.active = len(w.list) - 1
@@ -248,6 +250,7 @@ func (w *Sessions) Owner(id tiling.ID) *Session {
 // Tick advances every session. Ages, sparklines and process trees carry on in
 // the ones nobody is watching, because being able to look away is the point.
 func (w *Sessions) Tick() {
+	w.pruneRepoPolls()
 	if w.scanning.CompareAndSwap(false, true) {
 		go func() {
 			defer w.scanning.Store(false)
@@ -305,6 +308,7 @@ func (w *Sessions) Quitting() bool {
 
 // Shutdown closes every session.
 func (w *Sessions) Shutdown() {
+	w.repoPolls.close()
 	for _, s := range w.list {
 		s.Shutdown()
 	}

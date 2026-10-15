@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type response struct {
@@ -24,6 +26,7 @@ type chrome struct {
 	reader, writer *os.File
 	profile        string
 	mu             sync.Mutex
+	writeGate      chan struct{}
 	pending        map[int64]chan response
 	next           atomic.Int64
 	done           chan struct{}
@@ -80,7 +83,7 @@ func startChrome() (*chrome, error) {
 	}
 	inR.Close()
 	outW.Close()
-	c := &chrome{cmd: cmd, reader: outR, writer: inW, profile: profile, pending: map[int64]chan response{}, done: make(chan struct{}), exited: make(chan struct{})}
+	c := &chrome{cmd: cmd, reader: outR, writer: inW, profile: profile, pending: map[int64]chan response{}, writeGate: make(chan struct{}, 1), done: make(chan struct{}), exited: make(chan struct{})}
 	go c.read()
 	go c.wait()
 	return c, nil
@@ -96,20 +99,72 @@ func (c *chrome) stopped() bool {
 func (c *chrome) wait() {
 	_ = c.cmd.Wait()
 	c.stop()
-	// Windows keeps profile files locked until the child has actually exited.
-	// Only the goroutine that reaps it removes its temporary profile.
-	_ = os.RemoveAll(c.profile)
+	// Chromium children can briefly retain Crashpad mappings after the main
+	// process exits. Only its reaper removes the profile, retrying those locks
+	// within the manager's bounded shutdown wait.
+	if err := cleanupBrowserProfile(func() error { return os.RemoveAll(c.profile) }, 2*time.Second); err != nil {
+		log.Printf("feather: could not remove browser profile %q: %v", c.profile, err)
+	}
 	close(c.exited)
+}
+
+func cleanupBrowserProfile(remove func() error, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := remove()
+		if err == nil {
+			return nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return err
+		}
+		time.Sleep(min(25*time.Millisecond, remaining))
+	}
 }
 func (c *chrome) stop() {
 	c.once.Do(func() {
 		close(c.done)
-		c.reader.Close()
-		c.writer.Close()
-		if c.cmd.Process != nil {
+		if c.cmd != nil && c.cmd.Process != nil {
 			c.cmd.Process.Kill()
 		}
+		c.reader.Close()
+		c.writer.Close()
 	})
+}
+
+// write serializes complete CDP messages without holding the response registry
+// lock. Closing the pipe interrupts an in-flight write when Chrome stops reading.
+// A partially sent request cannot be recovered safely, so cancellation during a
+// write closes the transport; waiting for the write gate only cancels that call.
+func (c *chrome) write(ctx context.Context, message []byte) error {
+	select {
+	case c.writeGate <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return fmt.Errorf("browser closed")
+	}
+	defer func() { <-c.writeGate }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.stopped() {
+		return fmt.Errorf("browser closed")
+	}
+	interrupt := context.AfterFunc(ctx, c.stop)
+	_, err := c.writer.Write(message)
+	if !interrupt() {
+		// Join a cancellation that has started closing the pipes before returning.
+		c.stop()
+	}
+	if err != nil {
+		c.stop()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 func (c *chrome) read() {
 	r := bufio.NewReader(c.reader)
@@ -158,9 +213,9 @@ func (c *chrome) call(ctx context.Context, session, method string, params any) (
 		return nil, fmt.Errorf("browser closed")
 	}
 	c.pending[id] = ch
-	_, e = c.writer.Write(append(b, 0))
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
+	e = c.write(ctx, append(b, 0))
 	if e != nil {
 		return nil, e
 	}

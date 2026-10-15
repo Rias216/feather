@@ -23,36 +23,43 @@ type LineStats struct {
 
 func readLineStats(ctx context.Context, root string, files []File) {
 	for _, staged := range []bool{false, true} {
-		needed := false
-		for _, f := range files {
-			needed = needed || (staged && f.Staged) || (!staged && f.Unstaged && f.WorktreeCode != "?")
+		counts := make(map[string]LineStats, len(files))
+		for _, paths := range numstatPathBatches(files, staged) {
+			args := []string{"diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"}
+			if staged {
+				args = append(args, "--cached")
+			}
+			args = append(args, "--")
+			args = append(args, paths...)
+			result, err := runGit(ctx, root, nil, true, 2*1024*1024, args...)
+			if err != nil || result.truncated {
+				continue
+			}
+			// A requested path missing from numstat has no changed lines. Only
+			// successful batches can establish that zero; failures stay unknown.
+			for _, path := range paths {
+				counts[path] = LineStats{Known: true}
+			}
+			for path, stats := range parseNumstat(result.data) {
+				counts[path] = stats
+			}
 		}
-		if !needed {
-			continue
-		}
-		args := []string{"diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"}
-		if staged {
-			args = append(args, "--cached")
-		}
-		result, err := runGit(ctx, root, nil, true, 2*1024*1024, args...)
-		if err != nil || result.truncated {
-			continue
-		}
-		counts := parseNumstat(result.data)
 		for i := range files {
 			f := &files[i]
-			if f.Code == "U" || (staged && !f.Staged) || (!staged && (!f.Unstaged || f.WorktreeCode == "?")) {
+			if !needsNumstat(*f, staged) {
 				continue
 			}
 			stats := LineStats{Known: true}
 			// readDiff uses --no-renames and includes both paths as well.
 			for _, path := range []string{f.Path, f.OriginalPath} {
-				if part, ok := counts[path]; ok {
-					stats.Added += part.Added
-					stats.Removed += part.Removed
-					stats.Binary = stats.Binary || part.Binary
-					stats.Known = stats.Known && part.Known
+				if path == "" {
+					continue
 				}
+				part, ok := counts[path]
+				stats.Added += part.Added
+				stats.Removed += part.Removed
+				stats.Binary = stats.Binary || part.Binary
+				stats.Known = stats.Known && ok && part.Known
 			}
 			if staged {
 				f.StagedStats = stats
@@ -69,6 +76,49 @@ func readLineStats(ctx context.Context, root string, files []File) {
 			files[i].WorkingStats = untrackedLineStats(root, files[i].Path)
 		}
 	}
+}
+
+func needsNumstat(f File, staged bool) bool {
+	return f.Code != "U" && (staged && f.Staged || !staged && f.Unstaged && f.WorktreeCode != "?")
+}
+
+// Status retains at most fileLimit paths. Restrict the expensive diff to those
+// rows, including both sides of renames, instead of reading every changed file.
+// runGit treats paths literally. Budget conservatively for Windows quoting and
+// UTF-16 command lines; leave room for the executable, root and fixed options.
+const numstatPathBudget = 8 * 1024
+
+func numstatPathBatches(files []File, staged bool) [][]string {
+	var batches [][]string
+	var batch []string
+	used := 0
+	seen := make(map[string]bool, len(files))
+	for _, f := range files {
+		if !needsNumstat(f, staged) {
+			continue
+		}
+		for _, path := range []string{f.Path, f.OriginalPath} {
+			if path == "" || seen[path] {
+				continue
+			}
+			seen[path] = true
+			cost := 2*len(path) + 3
+			if cost > numstatPathBudget {
+				// An individual argument beyond the safe budget stays unknown.
+				continue
+			}
+			if used+cost > numstatPathBudget {
+				batches = append(batches, batch)
+				batch, used = nil, 0
+			}
+			batch = append(batch, path)
+			used += cost
+		}
+	}
+	if len(batch) > 0 {
+		batches = append(batches, batch)
+	}
+	return batches
 }
 
 // --no-renames -z keeps each path verbatim, even with tabs and newlines.

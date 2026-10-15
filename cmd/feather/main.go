@@ -91,6 +91,18 @@ func run() error {
 		return err
 	}
 
+	// Window mode belongs to the desktop, not to this console. On Windows it
+	// relaunches detached, so the terminal returns at once — the same as
+	// double-clicking run.bat. The parent's work is done; only the child
+	// continues into gui.Run.
+	if opts.gui && detachGUI() {
+		return nil
+	}
+	initializeProcessOwnership()
+	if opts.gui {
+		initializeDesktopIdentity()
+	}
+
 	cfg, warning := config.Load()
 	notifier := core.NewNotifier()
 	sessions := core.NewSessions(cfg, notifier)

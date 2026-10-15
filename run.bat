@@ -42,7 +42,7 @@ rem  cost. Plain `go build ./...` remains the path when you need symbols
 rem  (Delve, `go tool nm`). Falls back to a plain build if the flagged
 rem  build fails (e.g. an old toolchain).
 echo   Building feather...
-powershell.exe -NoProfile -File "%HERE%scripts\build-native.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%HERE%scripts\build-native.ps1"
 if errorlevel 1 exit /b 1
 go build -trimpath -ldflags="-s -w" -o "bin\feather.exe" ./cmd/feather
 if errorlevel 1 (
@@ -67,6 +67,9 @@ if "%~1"=="" (
 )
 
 rem  Called with arguments: run here, in this console, and keep the exit code.
+rem  Window mode (--gui) detaches itself from the calling console and
+rem  returns at once, like the double-click above; set FEATHER_DETACHED=1 to
+rem  keep it attached instead.
 "%EXE%" %*
 exit /b %ERRORLEVEL%
 

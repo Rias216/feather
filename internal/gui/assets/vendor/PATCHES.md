@@ -14,8 +14,10 @@ on reveal while the scrollbar retains its old height and clamps the live view.
 The application restores its authoritative scroll offset after that render and
 sync, including a nonzero scrollback offset.
 
-Every terminal, including the off-screen metrics probe, loads the bundled
-`@xterm/addon-canvas` 0.7.0 renderer. Its custom glyph drawing keeps box lines
+Every revealed terminal, including the off-screen metrics probe, loads the
+bundled `@xterm/addon-canvas` 0.7.0 renderer. Unvisited sessions keep their parser
+and buffer without opening the DOM or loading a renderer until first reveal.
+The renderer's custom glyph drawing keeps box lines
 continuous and paints cell backgrounds without DOM span seams at fractional
 browser scales. `LICENSE-xterm` covers the core and the renderer addon.
 

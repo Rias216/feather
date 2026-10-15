@@ -75,6 +75,11 @@ Naming several agents on one command line gives them equal space — columns for
 two or three, a grid for four or more. Splitting by hand halves whichever pane
 you split from, the way a multiplexer does.
 
+On Windows, `--gui` detaches into its own top-level process — one feather in
+Task Manager — and the terminal returns at once. Set `FEATHER_DETACHED=1` to
+keep the window attached to its console instead. The terminal UI always stays
+in the console it was started from.
+
 ## Keys
 
 Everything is under a leader key, `ctrl+b` by default. Press it, then:

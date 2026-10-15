@@ -91,7 +91,10 @@ type Pane struct {
 	lastTTYCols int
 	lastTTYRows int
 	// tee mirrors the child's output to a second consumer; see SpawnOptions.
-	tee func(tiling.ID, uint64, []byte)
+	tee OutputSink
+	// outputDone interrupts a window frontend waiting for parser credit. It
+	// closes before PTY teardown, independently of the UI/session goroutine.
+	outputDone chan struct{}
 	// input is the emulator's own input pipe, held so that closing the pane can
 	// unblock the input pump. Emulator.Close would do it too, but it also flips
 	// a flag the pump reads without synchronisation.
@@ -178,9 +181,14 @@ type SpawnOptions struct {
 	Notifier   *Notifier
 	// Tee, when set, receives a copy of everything the child writes. Window
 	// mode uses it to feed terminals that do their own emulation. It is called
-	// from the output pump and must not block.
-	Tee func(tiling.ID, uint64, []byte)
+	// from the output pump after releasing screenMu. It may apply backpressure
+	// until done closes; it must never wait for the session goroutine to close.
+	Tee OutputSink
 }
+
+// OutputSink consumes raw PTY bytes. A sink that waits for downstream capacity
+// must select on done so closing/restarting a pane always unblocks its pump.
+type OutputSink func(id tiling.ID, generation uint64, data []byte, done <-chan struct{})
 
 // Spawn terminal
 func Spawn(o SpawnOptions) (*Pane, error) {
@@ -209,6 +217,7 @@ func Spawn(o SpawnOptions) (*Pane, error) {
 		Spec:        spec,
 		Accent:      o.Accent,
 		tee:         o.Tee,
+		outputDone:  make(chan struct{}),
 		emu:         vt.NewEmulator(cols, rows),
 		tty:         tty,
 		cursorOn:    true,
@@ -313,7 +322,7 @@ func (p *Pane) pumpOutput(n *Notifier) {
 			p.screenMu.Unlock()
 			p.setState(func() { p.written += uint64(count) })
 			if p.tee != nil && !p.closed.Load() {
-				p.tee(p.ID, p.Generation, buf[:count])
+				p.tee(p.ID, p.Generation, buf[:count], p.outputDone)
 			}
 			n.Wakeup()
 		}
@@ -789,6 +798,9 @@ func (p *Pane) Owner() string { return fmt.Sprintf("%d:%d", p.ID, p.Generation) 
 func (p *Pane) Close() {
 	if p.closed.Swap(true) {
 		return
+	}
+	if p.outputDone != nil {
+		close(p.outputDone)
 	}
 	if p.Running() && p.pid > 0 {
 		killTree(p.pid)

@@ -168,12 +168,7 @@ func (b *bridge) completeGit(job gitJob, result repo.Result, err error) {
 		response["branches"] = result.Branches
 	}
 	if result.Status != nil {
-		for _, session := range b.sessions.All() {
-			if session == job.Owner {
-				session.SetRepoStatus(*result.Status)
-				break
-			}
-		}
+		b.sessions.SetRepoStatus(*result.Status)
 		status := repoState(*result.Status)
 		status.Session = job.Message.Session
 		response["repo"] = status

@@ -30,6 +30,9 @@ import (
 //go:embed assets
 var assets embed.FS
 
+//go:embed assets/icon.png
+var windowIcon []byte
+
 // frame is the shortest gap between pushes to the page, matching the terminal
 // frontend. Coalescing output is what keeps a chatty pane cheap.
 const frame = 8 * time.Millisecond
@@ -58,17 +61,15 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 	// Selecting and copying are left to the terminal widget in the page, which
 	// already does word and line selection properly. Every session gets both
 	// callbacks, including the ones opened later.
-	sessions.Watch(b.onOutput, func(id tiling.ID) {
-		b.outMu.Lock()
-		delete(b.pending, id)
-		delete(b.generations, id)
-		b.outMu.Unlock()
-	})
+	sessions.Watch(b.onPaneOutput, b.closeOutput)
 
 	theme := session.Cfg.Theme
 	app := application.New(application.Options{
 		Name:        "feather",
 		Description: "A tiling harness for coding agents",
+		// Window icon for the taskbar, title bar and Alt+Tab. Wails prefers
+		// the icon resource in the exe and falls back to these bytes.
+		Icon: windowIcon,
 		Assets: application.AssetOptions{
 			Handler: assetHandler(assets),
 		},
@@ -105,6 +106,7 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 	go b.loop()
 	defer b.stopGit()
 	defer b.stopVoice()
+	defer b.stopOutput()
 	return app.Run()
 }
 
@@ -134,6 +136,7 @@ type bridge struct {
 	outMu        sync.Mutex
 	pending      map[tiling.ID][]byte
 	generations  map[tiling.ID]uint64
+	output       *outputFlow
 	browserQueue chan browserJob
 	appQueue     chan appJob
 	gitQueue     chan gitJob
@@ -161,24 +164,19 @@ type bridge struct {
 // rather than held, because switching sessions changes it under the caller.
 func (b *bridge) session() *core.Session { return b.sessions.Active() }
 
-// onOutput is called from a pane's output pump and must not block.
-func (b *bridge) onOutput(id tiling.ID, generation uint64, data []byte) {
-	b.outMu.Lock()
-	if generation >= b.generations[id] {
-		if generation > b.generations[id] {
-			delete(b.pending, id)
-		}
-		b.generations[id] = generation
-		b.pending[id] = append(b.pending[id], data...)
-	}
-	b.outMu.Unlock()
-}
-
 // onMessage is the only way the page can reach Go. It parses and queues; the
 // work happens on the session goroutine.
 func (b *bridge) onMessage(_ application.Window, message string, _ *application.OriginInfo) {
 	var msg inbound
 	if err := json.Unmarshal([]byte(message), &msg); err != nil {
+		return
+	}
+	if msg.T == "outputAck" || msg.T == "outputError" {
+		b.acknowledgeOutput(msg.Viewer, tiling.ID(msg.ID), msg.Generation, msg.End, msg.T == "outputError")
+		return
+	}
+	if msg.T == "hello" && msg.Viewer != "" && !b.beginOutput(msg.Viewer) {
+		b.emit("feather:fatal", "This terminal view was replaced. Close Feather and open it again to restore a consistent terminal session.")
 		return
 	}
 
@@ -222,6 +220,9 @@ func (b *bridge) onMessage(_ application.Window, message string, _ *application.
 
 type inbound struct {
 	T                string          `json:"t"`
+	Viewer           string          `json:"viewer"`
+	Generation       uint64          `json:"generation"`
+	End              uint64          `json:"end"`
 	Owner            string          `json:"owner"`
 	App              string          `json:"app"`
 	Request          browse.Request  `json:"request"`
@@ -744,8 +745,17 @@ func (b *bridge) flush(withState bool) {
 	b.outMu.Lock()
 	pending := b.pending
 	generations := make(map[tiling.ID]uint64, len(pending))
+	ends := make(map[tiling.ID]uint64, len(pending))
+	viewer := ""
 	for id := range pending {
 		generations[id] = b.generations[id]
+		if f := b.output; f != nil && !f.stopped {
+			viewer = f.viewer
+			if stream := f.streams[id]; stream != nil {
+				stream.sent += uint64(len(pending[id]))
+				ends[id] = stream.sent
+			}
+		}
 	}
 	b.pending = map[tiling.ID][]byte{}
 	b.outMu.Unlock()
@@ -766,11 +776,14 @@ func (b *bridge) flush(withState bool) {
 		b.emit("feather:data", dataOut{
 			ID: int(id), Generation: p.Generation,
 			Base64: base64.StdEncoding.EncodeToString(data),
+			Viewer: viewer, End: ends[id],
 		})
 	}
 }
 
 type dataOut struct {
+	Viewer     string `json:"viewer,omitempty"`
+	End        uint64 `json:"end,omitempty"`
 	Generation uint64 `json:"generation"`
 	ID         int    `json:"id"`
 	Base64     string `json:"b64"`
@@ -972,40 +985,9 @@ func appReply(msg inbound, value any, message string) map[string]any {
 // Route work into ordered per-app lanes. Frame capture has a separate lane:
 // neither an inspection in another app nor a slow frame can hold up input.
 func (b *bridge) appLoop() {
-	lanes := map[string]chan appJob{}
-	var pending sync.WaitGroup
-	for job := range b.appQueue {
-		key := job.Manager.ID + "/" + job.Message.Owner + "/" + job.Message.AppRequest.App
-		switch job.Message.AppRequest.Action {
-		case "frame", "screenshot":
-			key += "/frames"
-		case "resize", "pointer", "type", "key", "click", "move", "scroll", "focus":
-			key += "/input"
-		case "exec":
-			key += "/exec"
-		}
-		lane := lanes[key]
-		if lane == nil {
-			lane = make(chan appJob, 64)
-			lanes[key] = lane
-			pending.Add(1)
-			go func(queue <-chan appJob) {
-				defer pending.Done()
-				for job := range queue {
-					b.runAppJob(job)
-				}
-			}(lane)
-		}
-		select {
-		case lane <- job:
-		default:
-			b.emit("feather:app", appReply(job.Message, nil, "app action queue is full"))
-		}
-	}
-	for _, lane := range lanes {
-		close(lane)
-	}
-	pending.Wait()
+	runAppQueue(b.appQueue, b.runAppJob, func(job appJob) {
+		b.emit("feather:app", appReply(job.Message, nil, "app action queue is full"))
+	})
 }
 func (b *bridge) runAppJob(job appJob) {
 	ctx, cancel := context.WithDeadline(context.Background(), job.Deadline)

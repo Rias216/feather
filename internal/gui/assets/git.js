@@ -107,6 +107,11 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
   let seeded = false;
   const opened = new Set();
   const loaded = new Map();
+  const diffLoads = new Map();
+  const activeDiffs = new Set();
+  const diffConcurrency = 4;
+  let refreshEpoch = 0;
+  let contentRevision = "";
   const pending = new Map();
   const drafts = new Map();
   const painted = new WeakMap();
@@ -338,7 +343,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
   }
 
   function render() {
-    if (!view) return;
+    if (!view) { renderReview(); return; }
     const active = !!repo?.git;
     view.repo.hidden = !active;
     view.empty.hidden = active && !repo.err;
@@ -419,13 +424,14 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
   }
 
   function setContext(nextSide) {
-    if (nextSide === side) return;
     const previousBranch = repo?.branch;
     const previousHead = repo?.head;
-    const nextRepo = nextSide?.repo || null;
+    let nextRepo = nextSide?.repo || null;
     const nextKey = repositoryKey(nextRepo);
+    if (nextRepo?.root === repo?.root && olderRevision(nextRepo?.revision, repo?.revision)) nextRepo = { ...repo, session: nextRepo.session };
     side = nextSide;
     repo = nextRepo;
+    if (!repo?.err) contentRevision = repo?.revision || "";
     if (nextKey !== key) {
       key = nextKey;
       for (const request of pending.values()) clearTimeout(request.timer);
@@ -434,12 +440,15 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
       feedback = null;
       closeDialog(false);
       loaded.clear();
+      diffLoads.clear();
+      activeDiffs.clear();
       opened.clear();
       seeded = false;
       if (view) view.input.value = drafts.get(key) || "";
     } else if (previousBranch !== repo?.branch || previousHead !== repo?.head) {
       // Every diff on screen is now describing a tree that is no longer there.
       loaded.clear();
+      diffLoads.clear();
     }
     if (dialog?.confirmButton && !confirmationCurrent(dialog)) {
       setFeedback("The branch changed or has new commits. Close this dialog and review the operation again.", true);
@@ -449,13 +458,13 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
   }
 
   function syncReview() {
-    const selected = side?.tab === "review";
+    const selected = side?.open && side.tab === "review";
     document.getElementById("sidebar")?.classList.toggle("reviewing", selected);
     if (selected && !review) mountReview();
     if (!review) return;
     if (!selected && review.scopeOpen) setScopeOpen(false);
+    if (review.element.hidden && selected) review.visibilityDirty = true;
     review.element.hidden = !selected;
-    if (selected) renderReview();
   }
 
   // Which files this scope is asking about, and which side of each one — a file
@@ -477,8 +486,16 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     return `${staged ? "staged" : "working"}:${path}`;
   }
 
+  function olderRevision(next, previous) {
+    if (!/^\d+$/.test(previous || "")) return false;
+    if (!/^\d+$/.test(next || "")) return true;
+    return next.length < previous.length || next.length === previous.length && next < previous;
+  }
+
+  function diffRevision() { return `${contentRevision}:${refreshEpoch}`; }
+
   function mountReview() {
-    review = { element: document.createElement("section") };
+    review = { element: document.createElement("section"), rows: new Map(), visibilityDirty: true, visiblePaths: new Set() };
     review.element.className = "git-review";
     review.element.dataset.gitUi = "";
     review.element.setAttribute("aria-label", "Review changes");
@@ -508,6 +525,9 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     review.empty = review.element.querySelector(".git-review-empty");
     review.element.addEventListener("click", reviewClick);
     review.element.addEventListener("keydown", reviewKeydown);
+    review.scroll.addEventListener("scroll", () => { review.visibilityDirty = true; refreshVisibleDiffs(); });
+    review.resizeObserver = new ResizeObserver(() => { if (review) { review.visibilityDirty = true; refreshVisibleDiffs(); } });
+    review.resizeObserver.observe(review.scroll);
   }
 
   function setScopeOpen(open) {
@@ -543,6 +563,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
       seeded = true;
       if (opened.has(path)) opened.delete(path);
       else opened.add(path);
+      review.visibilityDirty = true;
       renderReview();
       filterFiles();
       return;
@@ -558,6 +579,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
       seeded = true;
       if (opened.size) opened.clear();
       else for (const file of reviewFiles()) opened.add(file.path);
+      review.visibilityDirty = true;
       renderReview();
       filterFiles();
     }
@@ -583,46 +605,92 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
 
   function loadReviewDiff(path, staged) {
     const id = diffKey(path, staged);
-    if (loaded.has(id)) return;
-    loaded.set(id, { loading: true });
+    const revision = diffRevision();
+    if (loaded.get(id)?.revision === revision || diffLoads.has(id) || activeDiffs.size >= diffConcurrency) return;
+    const loading = { revision };
+    diffLoads.set(id, loading);
+    activeDiffs.add(loading);
     const sent = request("diff", { path, staged }, (data) => {
-      if (loaded.get(id)?.loading !== true) return;
-      loaded.set(id, data.ok
-        ? { diff: data.diff || "", truncated: !!data.truncated }
-        : { error: data.error || "Git could not read this diff." });
+      activeDiffs.delete(loading);
+      if (diffLoads.get(id) !== loading) { renderReview(); return; }
+      diffLoads.delete(id);
+      if (revision !== diffRevision()) { renderReview(); return; }
+      const previous = loaded.get(id);
+      const next = data.ok
+        ? { diff: data.diff || "", truncated: !!data.truncated, revision }
+        : { error: data.error || "Git could not read this diff.", revision };
+      // An actual read can validate unchanged content without disturbing the
+      // user's selection, parsed markup or scroll position.
+      if (previous && previous.diff === next.diff && previous.truncated === next.truncated && previous.error === next.error) previous.revision = revision;
+      else loaded.set(id, next);
       renderReview();
     });
-    if (!sent) loaded.delete(id);
+    if (!sent) { diffLoads.delete(id); activeDiffs.delete(loading); }
   }
 
-  function reviewFileHTML(file) {
+  function refreshVisibleDiffs(entries = reviewFiles()) {
+    if (!review || review.element.hidden || activeDiffs.size >= diffConcurrency) return;
+    if (review.visibilityDirty || review.scanRevision !== diffRevision()) {
+      const viewport = review.scroll.getBoundingClientRect();
+      review.visiblePaths.clear();
+      for (const file of entries) {
+        if (!opened.has(file.path)) continue;
+        const row = review.rows.get(file.path);
+        if (!row) continue;
+        const bounds = row.element.getBoundingClientRect();
+        if (bounds.bottom >= viewport.top && bounds.top <= viewport.bottom) review.visiblePaths.add(file.path);
+      }
+      review.visibilityDirty = false;
+      review.scanRevision = diffRevision();
+    }
+    for (const file of entries) {
+      if (!opened.has(file.path) || !review.visiblePaths.has(file.path)) continue;
+      const staged = reviewStaged(file), id = diffKey(file.path, staged);
+      if (loaded.get(id)?.revision === diffRevision() || diffLoads.has(id)) continue;
+      loadReviewDiff(file.path, staged);
+      if (activeDiffs.size >= diffConcurrency) break;
+    }
+  }
+
+  function renderReviewFile(row, file) {
     const staged = reviewStaged(file);
     const open = opened.has(file.path);
-    const parts = file.path.split(/[\\/]/);
-    const name = parts.pop();
-    const dir = parts.join("/");
     const code = fileCode(file, staged);
     const state = open ? loaded.get(diffKey(file.path, staged)) : null;
-    let body = "";
-    if (open) {
-      if (!state || state.loading) body = `<p class="git-review-note">Loading diff…</p>`;
-      else if (state.error) body = `<p class="git-review-note is-error">${escapeHTML(state.error)}</p>`;
-      else if (!state.diff) body = `<p class="git-review-note">No changes in this version of the file.</p>`;
-      else body = reviewDiffHTML(state.diff) +
-        (state.truncated ? `<p class="git-review-note">Diff truncated. Read the rest with Git in a terminal.</p>` : "");
-    }
-    const act = staged ? "Unstage" : "Stage";
-    return `<article class="git-review-file${open ? " is-open" : ""}" data-path="${escapeHTML(file.path)}">` +
-      `<div class="git-review-head">` +
+    const stats = staged ? file.stagedStats : file.workingStats;
+    const inputs = [staged, code, stats?.known, stats?.binary, stats?.added, stats?.removed, ready() && !busy, open];
+    if (!row.inputs || inputs.some((value, index) => value !== row.inputs[index])) {
+      row.inputs = inputs;
+      const parts = file.path.split(/[\\/]/);
+      const name = parts.pop();
+      const dir = parts.join("/");
+      const act = staged ? "Unstage" : "Stage";
+      paint(row.head,
         `<button type="button" class="git-review-toggle" data-review-path="${escapeHTML(file.path)}" aria-expanded="${open}" title="${escapeHTML(file.path)}">` +
           `<span class="git-status ${statusTone(code)}">${escapeHTML(code === "?" ? "U" : code)}</span>` +
           `<span class="git-review-path">${dir ? `<small>${escapeHTML(dir)}/</small>` : ""}<b>${escapeHTML(name)}</b></span>` +
           lineStatsHTML(file, staged) +
         `</button>` +
-        `<button type="button" class="git-file-action" data-review-stage="${escapeHTML(file.path)}" data-staged="${staged}" title="${act} ${escapeHTML(file.path)}" aria-label="${act} ${escapeHTML(file.path)}"${ready() && !busy ? "" : " disabled"}>${gitIcon(staged ? "minus" : "plus")}</button>` +
-      `</div>` +
-      (open ? `<div class="git-review-body">${body}</div>` : "") +
-    `</article>`;
+        `<button type="button" class="git-file-action" data-review-stage="${escapeHTML(file.path)}" data-staged="${staged}" title="${act} ${escapeHTML(file.path)}" aria-label="${act} ${escapeHTML(file.path)}"${inputs[6] ? "" : " disabled"}>${gitIcon(staged ? "minus" : "plus")}</button>`);
+      row.element.classList.toggle("is-open", open);
+      row.body.hidden = !open;
+    }
+    if (row.state === state && row.open === open) return;
+    row.state = state;
+    row.open = open;
+    review.visibilityDirty = true;
+    let body = "";
+    if (open) {
+      if (!state || state.loading) body = `<p class="git-review-note">Loading diff…</p>`;
+      else if (state.error) body = `<p class="git-review-note is-error">${escapeHTML(state.error)}</p>`;
+      else if (!state.diff) body = `<p class="git-review-note">No changes in this version of the file.</p>`;
+      // Unrelated snapshots and controls stop at the result identity above.
+      // Closing clears the body's markup as well as its DOM, so cached raw
+      // results do not retain a second, expanded copy of every closed diff.
+      else body = reviewDiffHTML(state.diff) +
+        (state.truncated ? `<p class="git-review-note">Diff truncated. Read the rest with Git in a terminal.</p>` : "");
+    }
+    paint(row.body, body);
   }
 
   // Asking for a diff redraws the panel's controls, which redraws this column,
@@ -646,9 +714,6 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
       seeded = true;
       opened.add(entries[0].path);
     }
-    for (const file of entries) {
-      if (opened.has(file.path)) loadReviewDiff(file.path, reviewStaged(file));
-    }
     text(review.scope.querySelector("span"), reviewScopes[reviewScope]);
     paint(review.scopeMenu, Object.entries(reviewScopes).map(([value, label]) =>
       `<button type="button" role="menuitemradio" class="git-scope-item" data-scope="${value}" aria-checked="${value === reviewScope}">` +
@@ -663,7 +728,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
       ? `<span class="git-line-counts"><b>+${added}</b><i>−${removed}</i>${unknown ? '<span aria-label="Some line counts unavailable">*</span>' : ""}</span>`
       : "");
     const folded = opened.size === 0;
-    review.fold.innerHTML = gitIcon(folded ? "unfold" : "fold");
+    paint(review.fold, gitIcon(folded ? "unfold" : "fold"));
     review.fold.title = folded ? "Open every diff" : "Close every diff";
     review.fold.setAttribute("aria-label", review.fold.title);
     review.fold.disabled = !entries.length;
@@ -671,10 +736,36 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     review.scroll.classList.toggle("wrap-lines", wrapLines);
     const scrolled = review.scroll.scrollTop;
     const active = document.activeElement?.closest?.(".git-review-toggle")?.dataset.reviewPath;
-    if (paint(review.scroll, entries.map(reviewFileHTML).join(""))) {
-      review.scroll.scrollTop = scrolled;
-      if (active) reviewToggle(active)?.focus();
+    const seen = new Set();
+    let cursor = review.scroll.firstElementChild;
+    for (const file of entries) {
+      seen.add(file.path);
+      let row = review.rows.get(file.path);
+      if (!row) {
+        const element = document.createElement("article");
+        element.className = "git-review-file";
+        element.dataset.path = file.path;
+        const head = document.createElement("div"), body = document.createElement("div");
+        head.className = "git-review-head";
+        body.className = "git-review-body";
+        element.appendChild(head);
+        element.appendChild(body);
+        row = { element, head, body };
+        review.rows.set(file.path, row);
+        review.visibilityDirty = true;
+      }
+      renderReviewFile(row, file);
+      if (row.element !== cursor) { review.scroll.insertBefore(row.element, cursor); review.visibilityDirty = true; }
+      cursor = row.element.nextElementSibling;
     }
+    for (const [path, row] of review.rows) {
+      if (seen.has(path)) continue;
+      row.element.remove();
+      review.rows.delete(path);
+      review.visibilityDirty = true;
+    }
+    if (review.scroll.scrollTop !== scrolled) review.scroll.scrollTop = scrolled;
+    if (active && !review.scroll.contains(document.activeElement)) reviewToggle(active)?.focus();
     review.empty.hidden = !!entries.length;
     text(review.empty, repo?.err || (!repo?.git ? "This workspace is not a Git repository."
       : reviewScope === "staged" ? "Nothing is staged yet."
@@ -688,6 +779,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
         head.focus();
       }
     }
+    refreshVisibleDiffs(entries);
   }
 
   // A path is not a selector — it is full of slashes and dots — so rows are
@@ -751,7 +843,15 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     pending.delete(data.requestId);
     if (busy === entry) busy = null;
     if (entry.key !== key) return;
-    if (data.repo && repositoryKey(data.repo) === key) repo = data.repo;
+    let acceptedRepo = false;
+    if (data.repo && repositoryKey(data.repo) === key && !olderRevision(data.repo.revision, repo?.revision)) {
+      const previous = repo;
+      repo = data.repo;
+      if (!repo.err) contentRevision = repo.revision || "";
+      acceptedRepo = true;
+      if (previous?.branch !== repo.branch || previous?.head !== repo.head) { loaded.clear(); diffLoads.clear(); }
+    }
+    if (data.ok && entry.action === "refresh" && (!data.repo || acceptedRepo)) refreshEpoch++;
     // A diff that failed says so where it was asked for, in the row that is
     // open; repeating it across the panel is noise, and worse once the reader
     // has closed the row and moved on.
@@ -976,9 +1076,12 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     pending.clear();
     drafts.clear();
     loaded.clear();
+    diffLoads.clear();
+    activeDiffs.clear();
     opened.clear();
     view?.panel.remove();
     review?.element.remove();
+    review?.resizeObserver.disconnect();
     review = null;
     view = null;
     host = null;

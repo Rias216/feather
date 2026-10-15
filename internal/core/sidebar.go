@@ -280,6 +280,10 @@ func (s *Session) readTree() {
 			break
 		}
 	}
+	if s.sessions != nil {
+		s.sessions.repoPolls.request(root, every, s.notifier)
+		return
+	}
 	status := s.tree.Load()
 	current := status != nil && (repo.SameRoot(status.Root, root) || !status.Git && root == "")
 	if current && !s.treeAt.IsZero() && time.Since(s.treeAt) < every {
@@ -307,8 +311,19 @@ func (s *Session) readTree() {
 // empty until the first read comes back, and for a session that is not in a
 // repository at all.
 func (s *Session) Repo() repo.Status {
+	root := s.Workspace().Root
+	if s.sessions != nil {
+		shared := s.sessions.repoPolls.snapshot(root)
+		if shared == nil {
+			return repo.Status{}
+		}
+		if shared != s.treeShared {
+			status := cloneRepoStatus(*shared)
+			s.tree.Store(&status)
+			s.treeShared = shared
+		}
+	}
 	if status := s.tree.Load(); status != nil {
-		root := s.Workspace().Root
 		if root == "" || !repo.SameRoot(status.Root, root) {
 			return repo.Status{}
 		}
@@ -319,6 +334,10 @@ func (s *Session) Repo() repo.Status {
 
 // Refresh status.
 func (s *Session) SetRepoStatus(status repo.Status) {
+	if s.sessions != nil {
+		s.sessions.SetRepoStatus(status)
+		return
+	}
 	root, ok := repo.Root(s.Workspace().Path)
 	if !ok || !repo.SameRoot(status.Root, root) {
 		return

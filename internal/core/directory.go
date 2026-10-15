@@ -138,6 +138,9 @@ func (s *Session) SetDirectory(input string) error {
 		return e
 	}
 	s.cwd = dir
+	if s.sessions != nil {
+		s.sessions.pruneRepoPolls()
+	}
 	s.Say(Info, "future launches: %s", dir)
 	return nil
 }

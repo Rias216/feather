@@ -145,7 +145,7 @@ func (u *uiaHost) start(ctx context.Context) error {
 	if desktop := windowDesktopName(u.hwnd); desktop != "" {
 		cmd.Args = append(cmd.Args, "--desktop", desktop)
 	}
-	cmd.SysProcAttr = execHideWindow()
+	configureNativeWorker(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err

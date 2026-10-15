@@ -12,7 +12,13 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Automation;
 
+[assembly: System.Reflection.AssemblyTitle("Feather native automation worker")]
+[assembly: System.Reflection.AssemblyProduct("feather")]
+[assembly: System.Reflection.AssemblyCompany("Rias216")]
+
 public static class FeatherNativeHost {
+	// Match the GUI process's Windows shell identity before creating UIA objects.
+	[DllImport("shell32.dll", CharSet=CharSet.Unicode)] static extern int SetCurrentProcessExplicitAppUserModelID(string id);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr OpenDesktop(string name, uint flags, bool inherit, uint access);
     [DllImport("user32.dll", SetLastError=true)] static extern bool SetThreadDesktop(IntPtr desktop);
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16777216 };
@@ -364,6 +370,7 @@ public static class FeatherNativeHost {
         }
     }
     [MTAThread] public static void Main(string[] args) {
+		SetCurrentProcessExplicitAppUserModelID("Rias216.Feather");
         if(args.Length==2 && args[0]=="--desktop") {
             PrivateDesktop=args[1].StartsWith("Feather-",StringComparison.Ordinal);
             IntPtr desktop=OpenDesktop(args[1],0,false,0x01ff);

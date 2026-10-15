@@ -11,7 +11,7 @@
   "StringFileInfo": {
     "Comments": "Tiling harness for coding agents",
     "CompanyName": "Rias216",
-    "FileDescription": "feather - tiling harness for coding agents",
+    "FileDescription": "feather",
     "FileVersion": "1.5.0",
     "InternalName": "feather.exe",
     "LegalCopyright": "MIT License",

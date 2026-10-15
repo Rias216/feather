@@ -111,6 +111,9 @@ const probeHost = document.getElementById("probe");
 const panes = new Map();
 /** Output that arrived before its terminal existed. */
 const early = new Map();
+// Identifies the actual parser instances in this page. Repeated readiness can
+// reuse them; a fresh page cannot safely acknowledge another page's bytes.
+const outputViewer = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const motionPreference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 const surfaceMotions = new Map();
 function animateSurface(node, frames, duration = 180, done = () => {}) {
@@ -309,7 +312,7 @@ async function hello() {
     cell = measured;
   }
   measuredFont = fontIdentity({ family, size });
-  send({ t: "hello", ...windowMetrics() });
+  send({ t: "hello", viewer: outputViewer, ...windowMetrics() });
 }
 
 function windowMetrics() {
@@ -375,7 +378,7 @@ Events.On("feather:git", (event) => gitPanel.handleResult(payload(event)));
 Events.On("feather:voice", (event) => voicePanel.handleResult(payload(event)));
 Events.On("feather:data", (event) => {
   const chunk = payload(event);
-  if (chunk) write(chunk.id, chunk.b64,chunk.generation);
+  if (chunk) write(chunk.id, chunk.b64, chunk.generation, chunk);
 });
 Events.On("feather:fatal", (event) => {
   const message = payload(event);
@@ -385,24 +388,111 @@ Events.On("feather:fatal", (event) => {
   document.body.appendChild(node);
 });
 
-function write(id, b64,generation) {
+function write(id, b64, generation, delivery = null) {
+  if (delivery?.viewer && delivery.viewer !== outputViewer) return;
   const pane = panes.get(id);
   const pending = early.get(id);
   if (pane?.generation > generation || pending?.generation > generation) return;
-  const bytes = decode(b64);
+  let bytes;
+  try { bytes = decode(b64); }
+  catch (error) {
+    if (pane?.generation === generation) failOutput(pane, error);
+    else early.set(id, { generation, chunks: [], error });
+    return;
+  }
   if (!pane?.term || pane.generation !== generation) {
     // The state message that creates this pane is on its way; hold the bytes
     // until it lands rather than losing the first thing a program prints.
-    if (pending?.generation === generation) pending.chunks.push(bytes);
-    else early.set(id, { generation, chunks: [bytes] });
+    if (pending?.generation === generation) pending.chunks.push({ bytes, delivery });
+    else early.set(id, { generation, chunks: [{ bytes, delivery }] });
     return;
   }
-  writePane(pane, bytes);
+  writePane(pane, bytes, delivery);
 }
 
-function writePane(pane, bytes) {
+function acknowledgeOutput(pane, end) {
+  if (pane.disposed || pane.outputFailed) return;
+  try {
+    Promise.resolve(send({ t: "outputAck", viewer: outputViewer, id: pane.id, generation: pane.generation, end })).catch(() => {
+      // Cumulative ACKs are idempotent. A temporary bridge failure should not
+      // strand producer credit; one retry timer suffices for this parser.
+      if (!pane.disposed && !pane.ackTimer) pane.ackTimer = setTimeout(() => {
+        pane.ackTimer = 0;
+        acknowledgeOutput(pane, pane.outputParsed);
+      }, 250);
+    });
+  } catch (error) { failOutput(pane, error); }
+}
+
+function failOutput(pane, error) {
+  if (pane.disposed || pane.outputFailed) return;
+  pane.outputFailed = true;
+  clearTimeout(pane.outputWatchdog);
+  const notice = document.createElement("div");
+  notice.className = "terminal-output-error";
+  notice.setAttribute("role", "alert");
+  notice.textContent = "Terminal output paused. Restart this terminal to continue.";
+  const restart = document.createElement("button");
+  restart.type = "button";
+  restart.textContent = "Restart terminal";
+  restart.addEventListener("click", () => send({ t: "tile", id: pane.id, do: "restart" }));
+  notice.appendChild(restart);
+  pane.card.appendChild(notice);
+  report(`terminal ${pane.id}:${pane.generation} output paused: ${error}`);
+  send({ t: "outputError", viewer: outputViewer, id: pane.id, generation: pane.generation });
+}
+
+function queueTermWrite(pane, bytes, done) {
+  if (pane.disposed || pane.outputFailed) return;
   pane.pendingWrites++;
-  pane.term.write(bytes, () => { pane.pendingWrites--; });
+  try {
+    pane.term.write(bytes, () => {
+      pane.pendingWrites--;
+      if (!pane.disposed && !pane.outputFailed) {
+        try { done?.(); } catch (error) { failOutput(pane, error); }
+      }
+    });
+  } catch (error) {
+    pane.pendingWrites--;
+    failOutput(pane, error);
+  }
+}
+
+function writePane(pane, bytes, delivery) {
+  if (pane.disposed || pane.outputFailed) return;
+  const end = delivery?.viewer ? delivery.end : 0;
+  if (delivery?.viewer) {
+    if (!Number.isSafeInteger(end) || end <= 0) {
+      failOutput(pane, "terminal output has an invalid byte position");
+      return;
+    }
+    if (end <= (pane.outputReceived || 0)) {
+      if (end <= pane.outputParsed) acknowledgeOutput(pane, pane.outputParsed);
+      return;
+    }
+    if (end !== (pane.outputReceived || 0) + bytes.length) {
+      failOutput(pane, "terminal output arrived out of order");
+      return;
+    }
+    pane.outputReceived = end;
+    watchOutput(pane);
+  }
+  queueTermWrite(pane, bytes, () => {
+    if (!end) return;
+    pane.outputParsed = end;
+    clearTimeout(pane.outputWatchdog);
+    pane.outputWatchdog = 0;
+    acknowledgeOutput(pane, end);
+    if (pane.outputParsed < pane.outputReceived) watchOutput(pane);
+  });
+}
+
+function watchOutput(pane) {
+  if (pane.outputWatchdog) return;
+  pane.outputWatchdog = setTimeout(() => {
+    pane.outputWatchdog = 0;
+    failOutput(pane, "terminal parser stopped acknowledging output");
+  }, 15000);
 }
 
 function afterWrites(pane, action) {
@@ -410,11 +500,7 @@ function afterWrites(pane, action) {
     action();
     return;
   }
-  pane.pendingWrites++;
-  pane.term.write("", () => {
-    pane.pendingWrites--;
-    if (!pane.disposed) action();
-  });
+  queueTermWrite(pane, "", action);
 }
 
 function decode(b64) {
@@ -961,6 +1047,7 @@ function drawOverview(s) {
       setStyle(termEl, "left", px(Math.max(padding, (box.w - contentW * scale) / 2)));
       setStyle(termEl, "top", px(top + padding));
       setStyle(termEl, "transform", `scale(${scale})`);
+      openTerm(pane);
       if (revealed) term.refresh(0, term.rows - 1);
     }
     return `<section class="overview-group${group.active ? " current" : ""}">` +
@@ -1703,6 +1790,8 @@ function disposePane(id) {
   const pane = panes.get(id);
   if (!pane) return;
   pane.disposed = true;
+  clearTimeout(pane.outputWatchdog);
+  clearTimeout(pane.ackTimer);
   pane.term?.dispose();
   pane.card.remove();
   panes.delete(id);
@@ -1720,6 +1809,7 @@ function syncTerm(pane, p, revealed) {
   setStyle(termEl, "width", px(p.iw * cell.w));
   setStyle(termEl, "height", px(p.ih * cell.h));
 
+  openTerm(pane);
   resizeTerm(pane, p.iw, p.ih);
   syncScroll(pane, p, revealed);
 
@@ -1768,6 +1858,7 @@ function observeViewport(pane) {
 function createPane(p, s) {
   const card = document.createElement("div");
   card.className = "card kind-" + p.kind + " entering";
+  card.hidden = true;
   setTimeout(() => card.classList.remove("entering"), 240);
   card.dataset.id = String(p.id);
 
@@ -1776,7 +1867,7 @@ function createPane(p, s) {
   card.appendChild(title);
   cards.appendChild(card);
 
-  const pane = { generation:p.generation,kind: p.kind, card, title, lastScroll: 0 };
+  const pane = { id: p.id, generation: p.generation, kind: p.kind, card, title, lastScroll: 0 };
   panes.set(p.id, pane);
 
   buildTerm(pane,p,s);
@@ -1803,8 +1894,6 @@ function buildTerm(pane, p, s) {
     allowProposedApi: true,
     allowTransparency: true,
   });
-  term.open(termEl);
-  installTerminalRenderer(term);
   // Every key is handled at the document level and routed through Go, so the
   // terminal must not act on any of them itself.
   term.attachCustomKeyEventHandler(() => false);
@@ -1818,9 +1907,20 @@ function buildTerm(pane, p, s) {
   observeViewport(pane);
   const pending = early.get(p.id);
   if (pending?.generation === p.generation) {
-    for (const chunk of pending.chunks) writePane(pane, chunk);
+    if (pending.error) failOutput(pane, pending.error);
+    for (const chunk of pending.chunks) writePane(pane, chunk.bytes, chunk.delivery);
   }
   early.delete(p.id);
+}
+
+function openTerm(pane) {
+  if (pane.opened) return;
+  // Background sessions still parse bytes and resize in order. Only their
+  // first reveal needs xterm's DOM, canvas, observers and rendering services.
+  // Keep that parser instance so opening cannot replay or lose scrollback.
+  pane.term.open(pane.termEl);
+  installTerminalRenderer(pane.term);
+  pane.opened = true;
 }
 
 function xtermTheme(t) {

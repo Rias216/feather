@@ -119,12 +119,7 @@ func TestBrowserPreview(t *testing.T) {
 			case <-done:
 			}
 		}
-		sessions.Watch(b.onOutput, func(id tiling.ID) {
-			b.outMu.Lock()
-			delete(b.pending, id)
-			delete(b.generations, id)
-			b.outMu.Unlock()
-		})
+		sessions.Watch(b.onPaneOutput, b.closeOutput)
 		b.seed = func() error {
 			names := strings.Fields(os.Getenv("FEATHER_PREVIEW_AGENTS"))
 			if len(names) == 0 {
@@ -154,6 +149,7 @@ func TestBrowserPreview(t *testing.T) {
 		go b.browserLoop()
 		go b.appLoop()
 		defer func() {
+			b.stopOutput()
 			b.stopVoice()
 			b.stopGit()
 			close(done)

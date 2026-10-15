@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,6 +25,10 @@ const deadline = 4 * time.Second
 // fileLimit is how many changed paths are carried back. A refactor can touch
 // thousands, nobody reads past the first dozen, and the panel is narrow.
 const fileLimit = 200
+
+// Read ordering is independent of the wall clock and survives asynchronous
+// status/action delivery within this process. Zero is reserved for no reading.
+var nextReadRevision atomic.Uint64
 
 // File is one path git has something to say about.
 type File struct {
@@ -66,8 +71,9 @@ type Status struct {
 
 	// Err is set when git was there and refused. The panel says so rather than
 	// quietly showing a clean tree, which would be a lie worth acting on.
-	Err  string
-	Read time.Time
+	Err      string
+	Read     time.Time
+	Revision uint64
 }
 
 // Clean reports a repository with nothing to show for itself.
@@ -123,7 +129,7 @@ func readContext(parent context.Context, dir string, decorate bool) Status {
 	if !ok {
 		return Status{Read: time.Now()}
 	}
-	out := Status{Git: true, Root: root, Read: time.Now()}
+	out := Status{Git: true, Root: root, Read: time.Now(), Revision: nextReadRevision.Add(1)}
 
 	ctx, cancel := context.WithTimeout(parent, deadline)
 	defer cancel()

@@ -219,6 +219,7 @@ type repoOut struct {
 	Session        string        `json:"session"`
 	Branch         string        `json:"branch"`
 	Head           string        `json:"head"`
+	Revision       string        `json:"revision,omitempty"`
 	Upstream       string        `json:"upstream"`
 	Ahead          int           `json:"ahead"`
 	Behind         int           `json:"behind"`
@@ -924,6 +925,9 @@ func repoState(status repo.Status) repoOut {
 		Untracked: status.Untracked, Conflicts: status.Conflicts,
 		Total: status.Total(), Clean: status.Clean(), Err: status.Err,
 		FilesTruncated: status.Total() > min(len(status.Files), changeLimit),
+	}
+	if status.Git && status.Revision != 0 {
+		out.Revision = strconv.FormatUint(status.Revision, 10)
 	}
 	for i, f := range status.Files {
 		if i >= changeLimit {

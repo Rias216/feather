@@ -2286,3 +2286,14 @@ body.dragging .title .grip { cursor: grabbing; }
   .side-new:active,
   .headline:hover .head-go { transform: none !important; }
 }
+.terminal-output-error {
+  position: absolute;
+  inset: auto 14px 14px;
+  z-index: 8;
+  padding: 12px;
+  color: var(--text);
+  background: var(--surface-hi);
+  border: 1px solid var(--error);
+  border-radius: 8px;
+}
+.terminal-output-error button { display: block; margin-top: 8px; }
