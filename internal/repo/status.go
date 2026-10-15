@@ -159,20 +159,44 @@ func readContext(parent context.Context, dir string, decorate bool) Status {
 // documented as line-oriented, but -z is worth the small awkwardness: paths go
 // through verbatim instead of being quoted and escaped the moment they contain
 // anything interesting.
+//
+// Records are sliced out of data in place: only branch lines and the paths
+// that are kept become strings, instead of copying every record and splitting
+// each one into fields. A large status output is mostly fields nothing reads.
 func Parse(out *Status, data []byte) {
-	records := bytes.Split(data, []byte{0})
-	for i := 0; i < len(records); i++ {
-		rec := string(records[i])
-		if rec == "" {
+	pos := 0
+	next := func() ([]byte, bool) {
+		if pos > len(data) {
+			return nil, false
+		}
+		end := pos
+		for end < len(data) && data[end] != 0 {
+			end++
+		}
+		rec := data[pos:end]
+		pos = end + 1
+		return rec, true
+	}
+	for {
+		rec, ok := next()
+		if !ok {
+			break
+		}
+		if len(rec) == 0 {
 			continue
 		}
 		switch {
-		case strings.HasPrefix(rec, "# branch."):
-			branchLine(out, strings.TrimPrefix(rec, "# branch."))
-		case strings.HasPrefix(rec, "1 "), strings.HasPrefix(rec, "2 "):
+		case bytes.HasPrefix(rec, []byte("# branch.")):
+			branchLine(out, string(rec[len("# branch."):]))
+		case bytes.HasPrefix(rec, []byte("1 ")), bytes.HasPrefix(rec, []byte("2 ")):
 			// A rename carries its old path in the record that follows, which
 			// has to be stepped over whether or not it is interesting.
 			renamed := rec[0] == '2'
+			var original []byte
+			var hasOriginal bool
+			if renamed {
+				original, hasOriginal = next()
+			}
 			if f, ok := changedFile(rec); ok {
 				if f.Staged {
 					out.Staged++
@@ -180,16 +204,13 @@ func Parse(out *Status, data []byte) {
 				if f.Unstaged {
 					out.Changed++
 				}
-				if renamed && i+1 < len(records) {
-					f.OriginalPath = string(records[i+1])
+				if renamed && hasOriginal {
+					f.OriginalPath = string(original)
 				}
 				out.total++
 				out.Files = append(out.Files, f)
 			}
-			if renamed {
-				i++
-			}
-		case strings.HasPrefix(rec, "u "):
+		case bytes.HasPrefix(rec, []byte("u ")):
 			if f, ok := changedFile(rec); ok {
 				f.Code = "U"
 				f.Staged = false
@@ -198,10 +219,10 @@ func Parse(out *Status, data []byte) {
 				out.total++
 				out.Files = append(out.Files, f)
 			}
-		case strings.HasPrefix(rec, "? "):
+		case bytes.HasPrefix(rec, []byte("? ")):
 			out.Untracked++
 			out.total++
-			out.Files = append(out.Files, File{Path: rec[2:], Code: "?", Unstaged: true, WorktreeCode: "?"})
+			out.Files = append(out.Files, File{Path: string(rec[2:]), Code: "?", Unstaged: true, WorktreeCode: "?"})
 		}
 	}
 	byPath := make(map[string]int, len(out.Files))
@@ -257,13 +278,19 @@ func branchLine(out *Status, rest string) {
 
 // changedFile pulls the status letter and the path out of an ordinary or
 // unmerged entry. The fields between them are modes and object ids, which
-// nothing here has any use for.
-func changedFile(rec string) (File, bool) {
-	fields := strings.SplitN(rec, " ", 4)
-	if len(fields) < 3 {
+// nothing here has any use for. It works on the raw record so the caller keeps
+// the one string it needs — the path — instead of splitting every field.
+func changedFile(rec []byte) (File, bool) {
+	first := bytes.IndexByte(rec, ' ')
+	if first < 0 {
 		return File{}, false
 	}
-	xy := fields[1]
+	rest := rec[first+1:]
+	second := bytes.IndexByte(rest, ' ')
+	if second < 0 {
+		return File{}, false
+	}
+	xy := rest[:second]
 	if len(xy) < 2 {
 		return File{}, false
 	}
@@ -278,7 +305,7 @@ func changedFile(rec string) (File, bool) {
 		skip = 10
 	}
 	path := tail(rec, skip)
-	if path == "" {
+	if len(path) == 0 {
 		return File{}, false
 	}
 	// X is the index against HEAD and Y the working tree against the index. A
@@ -289,19 +316,19 @@ func changedFile(rec string) (File, bool) {
 	if staged {
 		code = string(xy[0])
 	}
-	return File{Path: path, Code: code, Staged: staged, Unstaged: xy[1] != '.',
+	return File{Path: string(path), Code: code, Staged: staged, Unstaged: xy[1] != '.',
 		IndexCode: string(xy[0]), WorktreeCode: string(xy[1])}, true
 }
 
 // tail is everything after the first n space-separated fields, which is the
 // path — spaces and all, since -z means it was never quoted.
-func tail(rec string, n int) string {
+func tail(rec []byte, n int) []byte {
 	for range n {
-		_, rest, ok := strings.Cut(rec, " ")
-		if !ok {
-			return ""
+		i := bytes.IndexByte(rec, ' ')
+		if i < 0 {
+			return nil
 		}
-		rec = rest
+		rec = rec[i+1:]
 	}
 	return rec
 }

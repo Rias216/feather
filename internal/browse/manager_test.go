@@ -12,6 +12,9 @@ import (
 )
 
 func TestChromeIsolation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping live-Chrome isolation in -short mode")
+	}
 	if _, e := findChrome(); e != nil {
 		t.Skip(e)
 	}
@@ -92,6 +95,9 @@ func TestChromeIsolation(t *testing.T) {
 }
 
 func TestInstancesAndNotes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping live-Chrome notes in -short mode")
+	}
 	if _, err := findChrome(); err != nil {
 		t.Skip(err)
 	}

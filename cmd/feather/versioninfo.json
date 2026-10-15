@@ -1,0 +1,25 @@
+{
+  "FixedFileInfo": {
+    "FileVersion": { "Major": 1, "Minor": 5, "Patch": 0, "Build": 0 },
+    "ProductVersion": { "Major": 1, "Minor": 5, "Patch": 0, "Build": 0 },
+    "FileFlagsMask": "3f",
+    "FileFlags": "00",
+    "FileOS": "40004",
+    "FileType": "01",
+    "FileSubType": "00"
+  },
+  "StringFileInfo": {
+    "Comments": "Tiling harness for coding agents",
+    "CompanyName": "Rias216",
+    "FileDescription": "feather - tiling harness for coding agents",
+    "FileVersion": "1.5.0",
+    "InternalName": "feather.exe",
+    "LegalCopyright": "MIT License",
+    "OriginalFilename": "feather.exe",
+    "ProductName": "feather",
+    "ProductVersion": "1.5.0"
+  },
+  "VarFileInfo": {
+    "Translation": { "LangID": "0409", "CharsetID": "04B0" }
+  }
+}

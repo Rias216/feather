@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/Rias216/feather/internal/apphost"
 	"github.com/Rias216/feather/internal/browse"
@@ -297,18 +298,42 @@ func parseArgs(args []string) (options, bool, error) {
 func list() {
 	cfg, warning := config.Load()
 
-	fmt.Println("agents")
-	for _, a := range cfg.Agents {
+	// PATH walks dominate `feather ls`: each agent binary fans out over every
+	// PATH directory times PATHEXT. The binaries are distinct so the cache
+	// cannot dedupe them, but the walks are independent, so run them
+	// concurrently and print in config order to keep output identical.
+	type agentLine struct {
+		argv []string
+		note string
+		key  string
+		name string
+	}
+	lines := make([]agentLine, len(cfg.Agents))
+	var wg sync.WaitGroup
+	for i, a := range cfg.Agents {
 		argv := a.Command(cfg.Shell)
-		note := ""
-		if _, ok := config.Which(argv[0]); !ok {
-			note = "  (not on PATH)"
-		}
 		key := ""
 		if a.Key != "" {
 			key = fmt.Sprintf("  [%s]", a.Key)
 		}
-		fmt.Printf("  %-12s %s%s%s\n", a.Name, strings.Join(argv, " "), key, note)
+		lines[i] = agentLine{argv: argv, key: key, name: a.Name}
+		if len(argv) == 0 {
+			lines[i].note = "  (not on PATH)"
+			continue
+		}
+		wg.Add(1)
+		go func(i int, bin string) {
+			defer wg.Done()
+			if _, ok := config.Which(bin); !ok {
+				lines[i].note = "  (not on PATH)"
+			}
+		}(i, argv[0])
+	}
+	wg.Wait()
+
+	fmt.Println("agents")
+	for _, l := range lines {
+		fmt.Printf("  %-12s %s%s%s\n", l.name, strings.Join(l.argv, " "), l.key, l.note)
 	}
 	// The browser is not a program and is on nobody's PATH, which is exactly
 	// why it belongs on this list: it is a tile you open by name like any other.

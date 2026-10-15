@@ -140,6 +140,9 @@ func TestBrowserProfileCleanupAfterProcessExit(t *testing.T) {
 }
 
 func TestBrowserRecoveryAcrossOwners(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping live-Chrome recovery in -short mode (spawns real Chrome, ~5s)")
+	}
 	if _, err := findChrome(); err != nil {
 		t.Skip(err)
 	}

@@ -104,7 +104,7 @@ func TestBrowserPreview(t *testing.T) {
 			commands: make(chan func(), 4096), started: make(chan struct{}),
 			pending: map[tiling.ID][]byte{}, generations: map[tiling.ID]uint64{},
 			browserQueue: make(chan browserJob, 64),
-			appQueue: make(chan appJob, 64),
+			appQueue:     make(chan appJob, 64),
 		}
 		b.emitEvent = func(name string, value any) {
 			data, err := json.Marshal(struct {

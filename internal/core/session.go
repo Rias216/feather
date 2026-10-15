@@ -819,6 +819,21 @@ func (s *Session) CloseAll() {
 	s.Root = nil
 	s.Geom = nil
 	s.Focus = 0
+	// Drop per-pane caches now rather than waiting for the next sample tick.
+	// A shutdown session never ticks again, and its scrollback is already gone
+	// with the panes above.
+	for id := range s.activity {
+		delete(s.activity, id)
+	}
+	for id := range s.children {
+		delete(s.children, id)
+	}
+	for id := range s.states {
+		delete(s.states, id)
+	}
+	for id := range s.lines {
+		delete(s.lines, id)
+	}
 }
 
 // Close kills a pane and heals the layout around it.
@@ -842,6 +857,8 @@ func (s *Session) Close(id tiling.ID) {
 	s.Root = s.Root.Without(id).Flatten()
 	delete(s.activity, id)
 	delete(s.children, id)
+	delete(s.states, id)
+	delete(s.lines, id)
 	if s.OnPaneClosed != nil {
 		s.OnPaneClosed(id)
 	}
@@ -1355,6 +1372,12 @@ func (s *Session) remember(text string) {
 		}
 	}
 	s.History = append(kept, text)
+	// Prompts accumulate one per submit; cap the list so a long-lived
+	// session cannot grow it without bound.
+	const historyLimit = 200
+	if len(s.History) > historyLimit {
+		s.History = append([]string(nil), s.History[len(s.History)-historyLimit:]...)
+	}
 }
 
 // sendPrompt delivers one line to every target pane at once, which is the whole
@@ -1686,8 +1709,17 @@ func Score(label, query string) (int, bool) {
 	if query == "" {
 		return 0, true
 	}
+	return scoreLowered(label, []rune(strings.ToLower(query)))
+}
+
+// scoreLowered rates a label against an already-lowered query. The palette
+// filters every item per keystroke, and lowering the same query once instead
+// of once per item is what keeps that cheap.
+func scoreLowered(label string, needle []rune) (int, bool) {
+	if len(needle) == 0 {
+		return 0, true
+	}
 	hay := []rune(strings.ToLower(label))
-	needle := []rune(strings.ToLower(query))
 
 	total, at := 0, 0
 	prev := -1
@@ -1754,9 +1786,14 @@ func NewPicker(items []Item) *Picker {
 
 func (p *Picker) refilter() {
 	type hit struct{ score, index int }
+	// Lower once for the whole pass: Score would redo it for every item.
+	var needle []rune
+	if query := strings.TrimSpace(p.Query); query != "" {
+		needle = []rune(strings.ToLower(query))
+	}
 	var hits []hit
 	for i, item := range p.Items {
-		if score, ok := Score(item.Label, strings.TrimSpace(p.Query)); ok {
+		if score, ok := scoreLowered(item.Label, needle); ok {
 			hits = append(hits, hit{score: score, index: i})
 		}
 	}

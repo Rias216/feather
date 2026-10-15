@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -562,13 +564,65 @@ func DefaultShell() []string {
 
 func isWindows() bool { return os.PathSeparator == '\\' }
 
+// whichTTL bounds how long a PATH lookup is trusted. See Which.
+const whichTTL = 30 * time.Second
+
+type whichEntry struct {
+	path  string
+	found bool
+	at    time.Time
+}
+
+var (
+	whichCacheMu   sync.Mutex
+	whichCache     = map[string]whichEntry{}
+	whichCachePath string
+	whichCacheExt  string
+)
+
 // Which resolves a binary on PATH, honouring PATHEXT on Windows.
+//
+// Results are cached for whichTTL: a Windows PATH walk fans out over dozens
+// of directories times PATHEXT, and feather asks about the same handful of
+// agent binaries repeatedly (OpenPreset resolves then validates each pane,
+// the palette re-checks on every open, `feather ls` checks them all). The
+// cache is keyed on PATH/PATHEXT, so a changed environment invalidates it,
+// and entries expire so a newly installed agent appears within half a minute.
+// Binaries containing a path separator bypass the cache: those resolve against
+// the filesystem (and cwd) rather than PATH.
 func Which(bin string) (string, bool) {
 	if bin == "" {
 		return "", false
 	}
+	if strings.ContainsAny(bin, `/\`) {
+		p, err := exec.LookPath(bin)
+		if err != nil {
+			return "", false
+		}
+		return p, true
+	}
+	pathEnv, extEnv := os.Getenv("PATH"), os.Getenv("PATHEXT")
+	whichCacheMu.Lock()
+	if whichCachePath == pathEnv && whichCacheExt == extEnv {
+		if e, ok := whichCache[bin]; ok && time.Since(e.at) < whichTTL {
+			whichCacheMu.Unlock()
+			return e.path, e.found
+		}
+	} else {
+		whichCache = map[string]whichEntry{}
+		whichCachePath, whichCacheExt = pathEnv, extEnv
+	}
+	whichCacheMu.Unlock()
+
 	p, err := exec.LookPath(bin)
-	if err != nil {
+	found := err == nil
+	if !found {
+		p = ""
+	}
+	whichCacheMu.Lock()
+	whichCache[bin] = whichEntry{path: p, found: found, at: time.Now()}
+	whichCacheMu.Unlock()
+	if !found {
 		return "", false
 	}
 	return p, true

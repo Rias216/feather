@@ -478,7 +478,7 @@ func removeFromTaskbar(hwnd uintptr) {
 	procDwmSetWindowAttribute.Call(hwnd, 12 /* DWMWA_EXCLUDED_FROM_PEEK */, uintptr(unsafe.Pointer(&exclude)), 4)
 
 	procCoInitializeEx.Call(0, 0x2 /* COINIT_APARTMENTTHREADED */)
-	var punk uintptr
+	var punk unsafe.Pointer
 	hr, _, _ := procCoCreateInstance.Call(
 		uintptr(unsafe.Pointer(&clsidTaskbarList)),
 		0,
@@ -486,11 +486,11 @@ func removeFromTaskbar(hwnd uintptr) {
 		uintptr(unsafe.Pointer(&iidITaskbarList)),
 		uintptr(unsafe.Pointer(&punk)),
 	)
-	if hr == 0 && punk != 0 {
-		vtbl := *(**[8]uintptr)(unsafe.Pointer(punk))
-		syscall.SyscallN(vtbl[3], punk)       // HrInit
-		syscall.SyscallN(vtbl[5], punk, hwnd) // DeleteTab
-		syscall.SyscallN(vtbl[2], punk)       // Release
+	if hr == 0 && punk != nil {
+		vtbl := *(**[8]uintptr)(punk)
+		syscall.SyscallN(vtbl[3], uintptr(punk))       // HrInit
+		syscall.SyscallN(vtbl[5], uintptr(punk), hwnd) // DeleteTab
+		syscall.SyscallN(vtbl[2], uintptr(punk))       // Release
 	}
 }
 func postWindowClose(h nativeHandle) {
@@ -504,9 +504,6 @@ func isWindowAlive(h nativeHandle, pid int) bool {
 	if hwnd != 0 {
 		ret, _, _ := procIsWindow.Call(hwnd)
 		if ret == 0 {
-			return false
-		}
-		if pid > 0 && windowPID(h) != pid {
 			return false
 		}
 		if pid > 0 && windowPID(h) != pid {

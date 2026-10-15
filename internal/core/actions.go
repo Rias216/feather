@@ -359,12 +359,16 @@ func Commands() []Command {
 
 // PaletteItems is everything the palette can offer, in a deliberate order:
 // agents first, because launching one is what it is mostly used for.
+//
+// Agent readiness reuses the session's cached PATH probe (30s TTL with async
+// refresh, shared with the sidebar launchers) instead of walking PATH on
+// every palette open.
 func (s *Session) PaletteItems() []Item {
 	items := make([]Item, 0, len(s.Cfg.Agents)+len(s.Cfg.Presets)+len(Commands()))
 
 	for _, a := range s.Cfg.Agents {
 		argv := a.Command(s.Cfg.Shell)
-		_, ready := config.Which(argv[0])
+		ready := len(argv) > 0 && s.executableReady(argv[0])
 		items = append(items, Item{
 			Icon:   a.Icon,
 			Group:  "agents",

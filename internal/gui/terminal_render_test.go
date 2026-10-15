@@ -13,6 +13,9 @@ import (
 )
 
 func TestTerminalCanvasHasNoGridSeams(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping headless-Chrome pixel rendering in -short mode (5 browser launches)")
+	}
 	chrome := terminalRenderChrome()
 	if chrome == "" {
 		t.Skip("Chrome, Chromium, or Edge is not installed")

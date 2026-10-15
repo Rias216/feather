@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"image"
 	"path"
+	"strconv"
+	"sync"
 
 	"strings"
 	"time"
@@ -658,9 +660,18 @@ func (b *bridge) state() stateOut {
 
 // clip trims a line to something a narrow panel can hold. Anything longer is a
 // wrapped paragraph, and the head of it is the part that says what is going on.
+// The rune scan stops at the limit instead of converting the whole line, so a
+// short line — the common case — costs no allocation at all.
 func clip(line string, limit int) string {
-	if len([]rune(line)) > limit {
-		return string([]rune(line)[:limit]) + "…"
+	if limit < 0 {
+		return line
+	}
+	seen := 0
+	for i := range line {
+		if seen == limit {
+			return line[:i] + "…"
+		}
+		seen++
 	}
 	return line
 }
@@ -943,15 +954,16 @@ func touched(at time.Time) string {
 }
 
 // since is a duration at the resolution anyone actually reads: seconds for the
-// first minute, then minutes, then hours.
+// first minute, then minutes, then hours. Plain integer formatting keeps it off
+// the fmt path; snapshots call it for every pane row on every frame.
 func since(d time.Duration) string {
 	switch {
 	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d.Seconds()))
+		return strconv.Itoa(int(d.Seconds())) + "s"
 	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d.Minutes()))
+		return strconv.Itoa(int(d.Minutes())) + "m"
 	default:
-		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
+		return strconv.Itoa(int(d.Hours())) + "h" + strconv.Itoa(int(d.Minutes())%60) + "m"
 	}
 }
 
@@ -1008,11 +1020,13 @@ func levelName(l core.Level) string {
 }
 
 // ansiPalette is the sixteen system colours, so terminals in the window agree
-// with terminals outside it about what "red" means.
-func ansiPalette() []string {
+// with terminals outside it about what "red" means. The palette never changes,
+// so every snapshot shares one read-only copy instead of building sixteen
+// strings per frame.
+var ansiPalette = sync.OnceValue(func() []string {
 	out := make([]string, 16)
 	for i := range out {
 		out[i] = hex(config.ANSI(i))
 	}
 	return out
-}
+})

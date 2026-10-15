@@ -195,7 +195,7 @@ func NewManager() *Manager {
 	go m.server.Serve(ln)
 	if dir, e := os.MkdirTemp("", "feather-guide-"); e == nil {
 		m.GuidePath = filepath.Join(dir, "BROWSER.md")
-		os.WriteFile(m.GuidePath, []byte(Guide), 0o600)
+		_ = os.WriteFile(m.GuidePath, []byte(Guide), 0o600)
 	}
 	return m
 }
@@ -569,7 +569,9 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		var v struct {
 			BrowserContextID string `json:"browserContextId"`
 		}
-		json.Unmarshal(b, &v)
+		if err := json.Unmarshal(b, &v); err != nil || v.BrowserContextID == "" {
+			return nil, fmt.Errorf("creating browser context: %v", err)
+		}
 		in.context = v.BrowserContextID
 		b, e = c.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "browserContextId": in.context})
 		if e != nil {
@@ -578,7 +580,9 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		var t struct {
 			TargetID string `json:"targetId"`
 		}
-		json.Unmarshal(b, &t)
+		if err := json.Unmarshal(b, &t); err != nil || t.TargetID == "" {
+			return nil, fmt.Errorf("creating browser target: %v", err)
+		}
 		b, e = c.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": t.TargetID, "flatten": true})
 		if e != nil {
 			return nil, e
@@ -586,7 +590,9 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		var s struct {
 			SessionID string `json:"sessionId"`
 		}
-		json.Unmarshal(b, &s)
+		if err := json.Unmarshal(b, &s); err != nil || s.SessionID == "" {
+			return nil, fmt.Errorf("attaching to browser target: %v", err)
+		}
 		in.session = s.SessionID
 		in.tab.Open = true
 		call("Page.enable", map[string]any{})

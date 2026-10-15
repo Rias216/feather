@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -85,8 +84,8 @@ type Pane struct {
 	Spec       Spec
 	Accent     color.RGBA
 
-	tty pty.Pty
-	cmd *pty.Cmd
+	tty         pty.Pty
+	cmd         *pty.Cmd
 	ptyMu       sync.Mutex
 	ttyTimer    *time.Timer
 	lastTTYCols int
@@ -207,13 +206,13 @@ func Spawn(o SpawnOptions) (*Pane, error) {
 	p := &Pane{
 		ID:         id,
 		Generation: o.Generation, onExit: o.OnExit, workDir: spec.Dir,
-		Spec:       spec,
-		Accent:     o.Accent,
-		tee:        o.Tee,
-		emu:        vt.NewEmulator(cols, rows),
-		tty:        tty,
-		cursorOn:   true,
-		mouseModes: map[ansi.DECMode]bool{},
+		Spec:        spec,
+		Accent:      o.Accent,
+		tee:         o.Tee,
+		emu:         vt.NewEmulator(cols, rows),
+		tty:         tty,
+		cursorOn:    true,
+		mouseModes:  map[ansi.DECMode]bool{},
 		cols:        cols,
 		rows:        rows,
 		lastTTYCols: cols,
@@ -578,9 +577,25 @@ func (p *Pane) DisplayName() string {
 	// narrow tile. The last component is the part that carries anything, and a
 	// space somewhere in the path does not make the rest of it worth reading.
 	if strings.ContainsAny(title, `/\`) {
-		title = path.Base(strings.TrimRight(filepath.ToSlash(title), "/"))
+		title = baseName(title)
 	}
 	return p.Spec.Label + " · " + title
+}
+
+// baseName is the last component of a slash- or backslash-separated path,
+// without converting the whole title first. DisplayName runs on every snapshot
+// for every visible tile, chip and sidebar row; slicing the tail off costs no
+// allocation while ToSlash plus path.Base copies twice.
+func baseName(title string) string {
+	trimmed := strings.TrimRight(title, `/\`)
+	if trimmed == "" {
+		// Matches path.Base("") for a title of only separators.
+		return "."
+	}
+	if j := strings.LastIndexAny(trimmed, `/\`); j >= 0 {
+		return trimmed[j+1:]
+	}
+	return trimmed
 }
 
 // Heading is what to call the tile: its own name first, because that is what
@@ -793,6 +808,13 @@ func (p *Pane) Close() {
 		_ = p.tty.Close()
 	}
 	p.ptyMu.Unlock()
+	// Drop scrollback promptly so a closed pane's history does not linger
+	// until the pane itself is garbage-collected.
+	if p.emu != nil {
+		p.screenMu.Lock()
+		p.emu.SetScrollbackSize(0)
+		p.screenMu.Unlock()
+	}
 }
 
 // ---------------------------------------------------------------------------

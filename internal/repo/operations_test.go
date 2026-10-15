@@ -279,6 +279,9 @@ func TestOperationsSwitchBranchesWithoutOverwritingChanges(t *testing.T) {
 }
 
 func TestOperationsNetworkUsesFastForwardAndNeverForcesPush(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping multi-clone git network flow in -short mode (~5s, ~20 git spawns)")
+	}
 	root := fixture(t, true)
 	remote := t.TempDir()
 	fixtureGit(t, remote, "init", "--bare", "--initial-branch=main", "--quiet")

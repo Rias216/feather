@@ -450,7 +450,9 @@ func (m *Manager) Close() {
 			disposeInstance(inst, false)
 		}
 	}
-
+	if m.GuidePath != "" {
+		_ = os.RemoveAll(filepath.Dir(m.GuidePath))
+	}
 }
 
 func (m *Manager) pruneDead() {
