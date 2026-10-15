@@ -252,13 +252,15 @@ async function measureCell(font) {
 
   let size = null;
   for (let attempt = 0; attempt < 30 && !size; attempt++) {
-    await tick();
     const screen = host.querySelector(".xterm-screen");
-    if (!screen || term.cols < 1 || term.rows < 1) continue;
-    const box = screen.getBoundingClientRect();
-    if (box.width > 0 && box.height > 0) {
-      size = { w: box.width / term.cols, h: box.height / term.rows };
+    if (screen && term.cols >= 1 && term.rows >= 1) {
+      const box = screen.getBoundingClientRect();
+      if (box.width > 0 && box.height > 0) {
+        size = { w: box.width / term.cols, h: box.height / term.rows };
+        break;
+      }
     }
+    await tick();
   }
   term.dispose();
   host.remove();
@@ -504,6 +506,11 @@ function afterWrites(pane, action) {
 }
 
 function decode(b64) {
+  if (typeof Uint8Array.fromBase64 === "function") {
+    try {
+      return Uint8Array.fromBase64(b64);
+    } catch {}
+  }
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -1918,8 +1925,9 @@ function openTerm(pane) {
   // Background sessions still parse bytes and resize in order. Only their
   // first reveal needs xterm's DOM, canvas, observers and rendering services.
   // Keep that parser instance so opening cannot replay or lose scrollback.
-  pane.term.open(pane.termEl);
-  installTerminalRenderer(pane.term);
+  const term = pane.term;
+  term.open(pane.termEl);
+  installTerminalRenderer(term);
   pane.opened = true;
 }
 
@@ -3002,7 +3010,12 @@ sidebar.addEventListener("mousedown", (e) => {
   const tabButton = e.target.closest("button[data-tab]");
   if (tabButton) {
     e.preventDefault();
-    send({ t: "side", tab: tabButton.dataset.tab });
+    const tab = tabButton.dataset.tab;
+    if (state?.sidebar && state.sidebar.tab !== tab) {
+      state.sidebar.tab = tab;
+      drawSidebar(state);
+    }
+    send({ t: "side", tab });
     return;
   }
   const action = e.target.closest("[data-tile]");

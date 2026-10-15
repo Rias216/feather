@@ -1,20 +1,48 @@
 package repo
 
 import (
-	"path"
 	"sort"
 	"strings"
 )
 
+type scoredFile struct {
+	file  File
+	score int
+}
+
 // Project role is a stable, explainable review order, not a dependency score.
 func sortByImportance(files []File) {
-	sort.SliceStable(files, func(i, j int) bool {
-		a, b := importance(files[i]), importance(files[j])
-		if a != b {
-			return a < b
+	if len(files) <= 1 {
+		return
+	}
+	scored := make([]scoredFile, len(files))
+	for i := range files {
+		scored[i] = scoredFile{file: files[i], score: importance(files[i])}
+	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score < scored[j].score
 		}
-		return files[i].Path < files[j].Path
+		return scored[i].file.Path < scored[j].file.Path
 	})
+	for i := range files {
+		files[i] = scored[i].file
+	}
+}
+
+func containsDirSegment(path, dir string) bool {
+	if path == dir {
+		return true
+	}
+	prefix := dir + "/"
+	if strings.HasPrefix(path, prefix) {
+		return true
+	}
+	suffix := "/" + dir
+	if strings.HasSuffix(path, suffix) {
+		return true
+	}
+	return strings.Contains(path, "/"+dir+"/")
 }
 
 func importance(file File) int {
@@ -22,27 +50,34 @@ func importance(file File) int {
 		return 0
 	}
 	p := strings.ToLower(file.Path)
-	base := path.Base(p)
-	segments := "/" + p + "/"
+	base := p
+	if j := strings.LastIndexByte(p, '/'); j >= 0 {
+		base = p[j+1:]
+	}
 	for _, dir := range []string{"vendor", "node_modules", "dist", "build", "generated", "__generated__"} {
-		if strings.Contains(segments, "/"+dir+"/") {
+		if containsDirSegment(p, dir) {
 			return 8
 		}
 	}
 	if strings.HasSuffix(base, ".lock") || strings.HasSuffix(base, ".sum") || strings.Contains(base, "lock.json") || strings.HasSuffix(base, ".min.js") || strings.HasSuffix(base, ".map") || strings.Contains(base, ".generated.") || strings.HasSuffix(base, ".gen.go") {
 		return 8
 	}
-	if strings.Contains(segments, "/test/") || strings.Contains(segments, "/tests/") || strings.Contains(segments, "/testdata/") || strings.Contains(segments, "/__tests__/") || strings.Contains(base, "_test.") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
+	if containsDirSegment(p, "test") || containsDirSegment(p, "tests") || containsDirSegment(p, "testdata") || containsDirSegment(p, "__tests__") || strings.Contains(base, "_test.") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
 		return 5
 	}
-	if strings.Contains(segments, "/docs/") || strings.Contains(segments, "/doc/") || strings.HasSuffix(base, ".md") || strings.HasSuffix(base, ".rst") || strings.HasPrefix(base, "license") {
+	if containsDirSegment(p, "docs") || containsDirSegment(p, "doc") || strings.HasSuffix(base, ".md") || strings.HasSuffix(base, ".rst") || strings.HasPrefix(base, "license") {
 		return 6
 	}
-	stem := strings.TrimSuffix(base, path.Ext(base))
-	if stem == "main" || stem == "app" || stem == "server" || stem == "index" || stem == "layout" || strings.Contains(segments, "/core/") {
+	ext := ""
+	stem := base
+	if k := strings.LastIndexByte(base, '.'); k >= 0 {
+		ext = base[k:]
+		stem = base[:k]
+	}
+	if stem == "main" || stem == "app" || stem == "server" || stem == "index" || stem == "layout" || containsDirSegment(p, "core") {
 		return 1
 	}
-	switch path.Ext(base) {
+	switch ext {
 	case ".go", ".js", ".jsx", ".ts", ".tsx", ".py", ".rs", ".c", ".cpp", ".h", ".java", ".swift", ".kt", ".rb", ".vue", ".svelte", ".cs", ".php":
 		return 2
 	case ".css", ".scss", ".sass", ".less", ".html":
@@ -55,3 +90,4 @@ func importance(file File) int {
 	}
 	return 7
 }
+

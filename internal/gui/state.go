@@ -1,7 +1,6 @@
 package gui
 
 import (
-	"fmt"
 	"image"
 	"path"
 	"strconv"
@@ -609,7 +608,7 @@ func (b *bridge) state() stateOut {
 	}
 
 	if s.Mode == core.ModeHelp {
-		out.Help = helpRows(s.Cfg.Leader)
+		out.Help = cachedHelpRows(s.Cfg.Leader)
 	}
 
 	for index, other := range b.sessions.All() {
@@ -725,12 +724,65 @@ func (b *bridge) rail() railOut {
 	return out
 }
 
+var (
+	helpMu    sync.RWMutex
+	helpCache = map[string][]helpOut{}
+)
+
+func cachedHelpRows(leader string) []helpOut {
+	helpMu.RLock()
+	rows, ok := helpCache[leader]
+	helpMu.RUnlock()
+	if ok {
+		return rows
+	}
+	helpMu.Lock()
+	defer helpMu.Unlock()
+	if rows, ok := helpCache[leader]; ok {
+		return rows
+	}
+	rows = helpRows(leader)
+	helpCache[leader] = rows
+	return rows
+}
+
 func helpRows(leader string) []helpOut {
 	var out []helpOut
 	for _, section := range core.HelpSections(leader) {
 		out = append(out, helpOut{Name: section.Name, Rows: section.Rows})
 	}
 	return out
+}
+
+func formatEventTime(t time.Time) string {
+	var buf [16]byte
+	h, m, s := t.Hour(), t.Minute(), t.Second()
+	pos := 0
+	pos = appendInt(buf[:], pos, h)
+	buf[pos] = ':'
+	pos++
+	pos = appendInt(buf[:], pos, m)
+	buf[pos] = ':'
+	pos++
+	pos = appendInt(buf[:], pos, s)
+	return string(buf[:pos])
+}
+
+func appendInt(buf []byte, pos, val int) int {
+	if val == 0 {
+		buf[pos] = '0'
+		return pos + 1
+	}
+	start := pos
+	for val > 0 {
+		buf[pos] = byte('0' + (val % 10))
+		pos++
+		val /= 10
+	}
+	for i, j := start, pos-1; i < j; i, j = i+1, j-1 {
+		buf[i], buf[j] = buf[j], buf[i]
+	}
+	return pos
 }
 
 // page describes a sidebar browser. Src is the address the frame is pointed at,
@@ -879,14 +931,14 @@ func (b *bridge) sidebar() sidebarOut {
 	for i := len(s.Events) - 1; i >= 0 && len(out.Events) < 60; i-- {
 		e := s.Events[i]
 		out.Events = append(out.Events, eventOut{
-			At:    fmt.Sprintf("%d:%d:%d", e.At.Hour(), e.At.Minute(), e.At.Second()),
+			At:    formatEventTime(e.At),
 			Pane:  int(e.Pane),
 			Level: levelName(e.Level),
 			Text:  e.Text,
 		})
 	}
 
-	out.Keys = helpRows(s.Cfg.Leader)
+	out.Keys = cachedHelpRows(s.Cfg.Leader)
 
 	// The desktop launcher lives in the command palette. Enumerating executable
 	// availability here only fed an unused launcher wall on every state update.

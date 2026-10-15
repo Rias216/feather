@@ -344,6 +344,11 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
 
   function render() {
     if (!view) { renderReview(); return; }
+    const visible = !!(side?.open && (side.tab === "tiles" || side.tab === "changes"));
+    if (!visible) {
+      renderReview();
+      return;
+    }
     const active = !!repo?.git;
     view.repo.hidden = !active;
     view.empty.hidden = active && !repo.err;

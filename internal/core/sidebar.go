@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -133,6 +134,8 @@ type pulse struct {
 	last   uint64
 	values [samples]float64
 	at     int
+	cached []float64
+	dirty  bool
 }
 
 func (p *pulse) push(total uint64) {
@@ -144,30 +147,36 @@ func (p *pulse) push(total uint64) {
 	p.last = total
 	p.values[p.at] = delta
 	p.at = (p.at + 1) % samples
+	p.dirty = true
 }
 
 // Series is the ring straightened out, oldest first, scaled to 0..1 against its
 // own busiest moment. Absolute byte counts mean nothing at a glance; the shape
 // of the last minute does.
 func (p *pulse) Series() []float64 {
-	out := make([]float64, 0, samples)
+	if !p.dirty && p.cached != nil {
+		return p.cached
+	}
+	if p.cached == nil {
+		p.cached = make([]float64, samples)
+	}
 	peak := 0.0
 	for i := range samples {
 		v := p.values[(p.at+i)%samples]
 		if v > peak {
 			peak = v
 		}
-		out = append(out, v)
+		p.cached[i] = v
 	}
-	if peak <= 0 {
-		return out
+	if peak > 0 {
+		for i := range p.cached {
+			// A square root keeps a quiet pane's trickle visible next to a build
+			// that dumped a megabyte in one tick.
+			p.cached[i] = min(1, sqrt(p.cached[i]/peak))
+		}
 	}
-	for i := range out {
-		// A square root keeps a quiet pane's trickle visible next to a build
-		// that dumped a megabyte in one tick.
-		out[i] = min(1, sqrt(out[i]/peak))
-	}
-	return out
+	p.dirty = false
+	return p.cached
 }
 
 // quiet is how many ticks of silence it takes for a pane to stop reading as
@@ -454,6 +463,14 @@ var prompts = []string{
 	"1)", "› 1.", "overwrite?", "are you sure",
 }
 
+var promptBytes = func() [][]byte {
+	out := make([][]byte, len(prompts))
+	for i, p := range prompts {
+		out[i] = []byte(p)
+	}
+	return out
+}()
+
 // asking reports whether a line reads as a question put to a person. A trailing
 // question mark is the strong signal; the rest are the phrasings agents reach
 // for when they want a yes.
@@ -468,9 +485,28 @@ func asking(line string) bool {
 	if strings.HasSuffix(strings.TrimSpace(trimmed), "?") {
 		return true
 	}
-	lower := strings.ToLower(line)
-	for _, hint := range prompts {
-		if strings.Contains(lower, hint) {
+	var stackBuf [256]byte
+	var lowerBytes []byte
+	if len(line) <= len(stackBuf) {
+		lowerBytes = stackBuf[:len(line)]
+		for i := 0; i < len(line); i++ {
+			c := line[i]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			lowerBytes[i] = c
+		}
+	} else {
+		lower := strings.ToLower(line)
+		for _, hint := range prompts {
+			if strings.Contains(lower, hint) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, hint := range promptBytes {
+		if bytes.Contains(lowerBytes, hint) {
 			return true
 		}
 	}

@@ -3,3 +3,6 @@
 /node_modules
 /.qa
 *.png
+internal/repo/perf_bench_test.go
+internal/core/perf_bench_test.go
+internal/config/perf_bench_test.go

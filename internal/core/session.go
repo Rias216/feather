@@ -1721,7 +1721,19 @@ func scoreLowered(label string, needle []rune) (int, bool) {
 	if len(needle) == 0 {
 		return 0, true
 	}
-	hay := []rune(strings.ToLower(label))
+	var stackBuf [64]rune
+	var hay []rune
+	if len(label) <= 64 {
+		hay = stackBuf[:0]
+		for _, r := range label {
+			hay = append(hay, unicode.ToLower(r))
+		}
+	} else {
+		hay = make([]rune, 0, len(label))
+		for _, r := range label {
+			hay = append(hay, unicode.ToLower(r))
+		}
+	}
 
 	total, at := 0, 0
 	prev := -1

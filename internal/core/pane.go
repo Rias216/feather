@@ -107,8 +107,9 @@ type Pane struct {
 	status   Status
 	exitCode int
 	exitErr  string
-	title    string
-	workDir  string
+	title       string
+	displayName string
+	workDir     string
 	cursorOn bool
 	// bellPending is set by the emulator's callback and cleared by whoever
 	// draws, which is how a bell in an unfocused pane leaves a mark.
@@ -247,7 +248,7 @@ func Spawn(o SpawnOptions) (*Pane, error) {
 	// only take stateMu. Setting them here, before anything runs, needs no lock.
 	p.emu.SetCallbacks(vt.Callbacks{
 		Bell:  func() { p.setState(func() { p.bellPending = true }) },
-		Title: func(s string) { p.setState(func() { p.title = strings.TrimSpace(s) }) },
+		Title: func(s string) { p.setState(func() { p.title = strings.TrimSpace(s); p.displayName = "" }) },
 		WorkingDirectory: func(s string) {
 			hostname, _ := os.Hostname()
 			if u, e := url.Parse(s); e == nil && u.Scheme == "file" && (u.Host == "" || u.Host == "localhost" || strings.EqualFold(u.Host, hostname)) {
@@ -577,9 +578,15 @@ func (p *Pane) WorkDir() string {
 // DisplayName is the pane's label, plus the child's own title when it has set
 // one worth showing.
 func (p *Pane) DisplayName() string {
-	title := p.Title()
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	if p.displayName != "" {
+		return p.displayName
+	}
+	title := p.title
 	if title == "" || strings.EqualFold(title, p.Spec.Label) {
-		return p.Spec.Label
+		p.displayName = p.Spec.Label
+		return p.displayName
 	}
 	// Shells habitually set their title to a full path — the working directory,
 	// or the executable they were launched from — which is mostly noise in a
@@ -588,7 +595,8 @@ func (p *Pane) DisplayName() string {
 	if strings.ContainsAny(title, `/\`) {
 		title = baseName(title)
 	}
-	return p.Spec.Label + " · " + title
+	p.displayName = p.Spec.Label + " · " + title
+	return p.displayName
 }
 
 // baseName is the last component of a slash- or backslash-separated path,

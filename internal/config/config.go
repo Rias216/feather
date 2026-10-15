@@ -543,8 +543,22 @@ func WriteDefault() (string, error) {
 // Helpers
 // ---------------------------------------------------------------------------
 
+var (
+	defaultShellOnce   sync.Once
+	cachedDefaultShell []string
+)
+
 // DefaultShell picks an interactive shell for the current platform.
 func DefaultShell() []string {
+	defaultShellOnce.Do(func() {
+		cachedDefaultShell = resolveDefaultShell()
+	})
+	res := make([]string, len(cachedDefaultShell))
+	copy(res, cachedDefaultShell)
+	return res
+}
+
+func resolveDefaultShell() []string {
 	if isWindows() {
 		for _, candidate := range []string{"pwsh.exe", "powershell.exe"} {
 			if _, ok := Which(candidate); ok {
@@ -561,6 +575,7 @@ func DefaultShell() []string {
 	}
 	return []string{"/bin/sh"}
 }
+
 
 func isWindows() bool { return os.PathSeparator == '\\' }
 
@@ -682,7 +697,7 @@ func ParseColor(s string) (color.RGBA, bool) {
 		if i < 0 || i > 255 {
 			return color.RGBA{}, false
 		}
-		return xterm256(i), true
+		return ANSI(i), true
 	}
 	if len(s) == 6 {
 		if c, ok := parseHex(s); ok {
@@ -722,15 +737,23 @@ var namedColors = map[string]color.RGBA{
 	"grey":    rgb(0x66, 0x66, 0x66),
 }
 
+var ansiPalette = func() [256]color.RGBA {
+	var pal [256]color.RGBA
+	for i := range pal {
+		pal[i] = computeXterm256(i)
+	}
+	return pal
+}()
+
 // ANSI resolves an ANSI palette index to a concrete colour: the sixteen system
 // colours, a 6x6x6 cube, then a 24-step grey ramp. Window mode needs these to
 // tell its terminals what "red" means.
-func ANSI(i int) color.RGBA { return xterm256(clamp(i, 0, 255)) }
+func ANSI(i int) color.RGBA { return ansiPalette[clamp(i, 0, 255)] }
 
-func xterm256(i int) color.RGBA {
+func computeXterm256(i int) color.RGBA {
 	switch {
 	case i < 16:
-		base := []color.RGBA{
+		base := [16]color.RGBA{
 			rgb(0x00, 0x00, 0x00), rgb(0xcd, 0x31, 0x31), rgb(0x0d, 0xbc, 0x79), rgb(0xe5, 0xe5, 0x10),
 			rgb(0x24, 0x72, 0xc8), rgb(0xbc, 0x3f, 0xbc), rgb(0x11, 0xa8, 0xcd), rgb(0xe5, 0xe5, 0xe5),
 			rgb(0x66, 0x66, 0x66), rgb(0xf1, 0x4c, 0x4c), rgb(0x23, 0xd1, 0x8b), rgb(0xf5, 0xf5, 0x43),
@@ -738,7 +761,7 @@ func xterm256(i int) color.RGBA {
 		}
 		return base[i]
 	case i < 232:
-		levels := []uint8{0, 95, 135, 175, 215, 255}
+		levels := [6]uint8{0, 95, 135, 175, 215, 255}
 		i -= 16
 		return rgb(levels[i/36], levels[(i/6)%6], levels[i%6])
 	default:
@@ -749,9 +772,16 @@ func xterm256(i int) color.RGBA {
 
 // Hex renders a colour the way CSS wants it, for the window frontend.
 func Hex(c color.Color) string {
+	const digits = "0123456789abcdef"
 	r, g, b, _ := c.RGBA()
-	return fmt.Sprintf("#%02x%02x%02x", r>>8, g>>8, b>>8)
+	var buf [7]byte
+	buf[0] = '#'
+	buf[1], buf[2] = digits[r>>12&0xf], digits[r>>8&0xf]
+	buf[3], buf[4] = digits[g>>12&0xf], digits[g>>8&0xf]
+	buf[5], buf[6] = digits[b>>12&0xf], digits[b>>8&0xf]
+	return string(buf[:])
 }
+
 
 func rgb(r, g, b uint8) color.RGBA { return color.RGBA{R: r, G: g, B: b, A: 0xff} }
 

@@ -6,8 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"unicode/utf8"
 )
@@ -123,24 +121,69 @@ func numstatPathBatches(files []File, staged bool) [][]string {
 
 // --no-renames -z keeps each path verbatim, even with tabs and newlines.
 func parseNumstat(data []byte) map[string]LineStats {
-	out := make(map[string]LineStats)
-	for _, record := range bytes.Split(data, []byte{0}) {
-		fields := strings.SplitN(string(record), "\t", 3)
-		if len(fields) != 3 || fields[2] == "" {
+	n := bytes.Count(data, []byte{0})
+	out := make(map[string]LineStats, n)
+	for len(data) > 0 {
+		idx := bytes.IndexByte(data, 0)
+		var record []byte
+		if idx >= 0 {
+			record = data[:idx]
+			data = data[idx+1:]
+		} else {
+			record = data
+			data = nil
+		}
+		if len(record) == 0 {
 			continue
 		}
-		if fields[0] == "-" || fields[1] == "-" {
-			out[fields[2]] = LineStats{Binary: true}
+		tab1 := bytes.IndexByte(record, '\t')
+		if tab1 < 0 {
 			continue
 		}
-		added, aerr := strconv.Atoi(fields[0])
-		removed, rerr := strconv.Atoi(fields[1])
-		if aerr == nil && rerr == nil && added >= 0 && removed >= 0 {
-			out[fields[2]] = LineStats{Added: added, Removed: removed, Known: true}
+		tab2 := bytes.IndexByte(record[tab1+1:], '\t')
+		if tab2 < 0 {
+			continue
+		}
+		tab2 += tab1 + 1
+
+		addedRaw := record[:tab1]
+		removedRaw := record[tab1+1 : tab2]
+		path := record[tab2+1:]
+		if len(path) == 0 {
+			continue
+		}
+
+		if (len(addedRaw) == 1 && addedRaw[0] == '-') || (len(removedRaw) == 1 && removedRaw[0] == '-') {
+			out[string(path)] = LineStats{Binary: true}
+			continue
+		}
+
+		added, aok := parseNonNegInt(addedRaw)
+		removed, rok := parseNonNegInt(removedRaw)
+		if aok && rok {
+			out[string(path)] = LineStats{Added: added, Removed: removed, Known: true}
 		}
 	}
 	return out
 }
+
+func parseNonNegInt(b []byte) (int, bool) {
+	if len(b) == 0 {
+		return 0, false
+	}
+	n := 0
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+		if n < 0 {
+			return 0, false
+		}
+	}
+	return n, true
+}
+
 
 func untrackedLineStats(root, path string) LineStats {
 	if _, err := validatePath(root, path); err != nil {
