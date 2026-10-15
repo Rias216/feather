@@ -484,7 +484,7 @@ func (b *bridge) state() stateOut {
 			Mode:   modeName(s.Mode),
 			Leader: s.Cfg.Leader,
 			Zoom:   s.Zoom,
-			Marked: len(s.Marked()),
+			Marked: s.MarkedCount(),
 		},
 	}
 	if s.LayoutHint != nil {
@@ -505,6 +505,7 @@ func (b *bridge) state() stateOut {
 	for i, id := range order {
 		numbers[id] = i + 1
 	}
+	out.Panes = make([]paneOut, 0, len(s.Geom))
 	for _, tile := range s.Geom {
 		p := s.Pane(tile.Pane)
 		if p == nil {
@@ -541,6 +542,7 @@ func (b *bridge) state() stateOut {
 		})
 	}
 
+	out.Status.Chips = make([]chipOut, 0, len(order))
 	for i, id := range order {
 		p := s.Pane(id)
 		if p == nil {
@@ -611,21 +613,30 @@ func (b *bridge) state() stateOut {
 		out.Help = cachedHelpRows(s.Cfg.Leader)
 	}
 
-	for index, other := range b.sessions.All() {
+	allSessions := b.sessions.All()
+	out.Overview = make([]overviewSessionOut, 0, len(allSessions))
+	for index, other := range allSessions {
 		area := other.TilesArea()
 		group := overviewSessionOut{
 			Index: index, Name: other.Name, Active: other == s,
 			Area: rectOut{X: area.Min.X, Y: area.Min.Y, W: area.Dx(), H: area.Dy()},
 		}
 		otherNumbers := numbers
-		if other != s {
-			order := other.Order()
-			otherNumbers = make(map[tiling.ID]int, len(order))
-			for i, id := range order {
-				otherNumbers[id] = i + 1
+		var tiles []tiling.Tile
+		if other != s || s.Zoom {
+			if other != s {
+				order := other.Order()
+				otherNumbers = make(map[tiling.ID]int, len(order))
+				for i, id := range order {
+					otherNumbers[id] = i + 1
+				}
 			}
+			tiles = other.Root.Geometry(area, other.Cfg.Gap)
+		} else {
+			tiles = s.Geom
 		}
-		for _, tile := range other.Root.Geometry(area, other.Cfg.Gap) {
+		group.Panes = make([]paneOut, 0, len(tiles))
+		for _, tile := range tiles {
 			if p := other.Pane(tile.Pane); p != nil {
 				inner := other.Inner(tile.Rect)
 				_, code, _ := p.Status()
@@ -797,51 +808,35 @@ func dividers(s *core.Session) []dividerOut {
 		return nil
 	}
 	gap := max(s.Cfg.Gap, 1)
-	var out []dividerOut
+	out := make([]dividerOut, 0, len(s.Geom))
 	for _, tile := range s.Geom {
 		if tile.Rect.Dx() == 0 || tile.Rect.Dy() == 0 {
 			continue
 		}
-		for _, edge := range []struct {
-			dir  tiling.Dir
-			name string
-		}{{tiling.Right, "right"}, {tiling.Down, "down"}} {
-			neighbour, ok := tiling.Neighbor(s.Geom, tile.Pane, edge.dir)
-			if !ok {
-				continue
-			}
-			r, found := rectOf(s.Geom, neighbour)
-			if !found {
-				continue
-			}
-			// Only a tile that actually touches this edge shares a boundary
-			// with it; anything further away belongs to somebody else's gap.
-			if edge.dir == tiling.Right {
-				if r.Min.X > tile.Rect.Max.X+gap {
-					continue
-				}
+		if neighbour, ok := tiling.Neighbor(s.Geom, tile.Pane, tiling.Right); ok {
+			if r, found := rectOf(s.Geom, neighbour); found && r.Min.X <= tile.Rect.Max.X+gap {
 				out = append(out, dividerOut{
 					ID: int(tile.Pane), Dir: "right",
 					X: tile.Rect.Max.X, Y: tile.Rect.Min.Y, W: gap, H: tile.Rect.Dy(),
 				})
-				continue
 			}
-			if r.Min.Y > tile.Rect.Max.Y+gap {
-				continue
+		}
+		if neighbour, ok := tiling.Neighbor(s.Geom, tile.Pane, tiling.Down); ok {
+			if r, found := rectOf(s.Geom, neighbour); found && r.Min.Y <= tile.Rect.Max.Y+gap {
+				out = append(out, dividerOut{
+					ID: int(tile.Pane), Dir: "down",
+					X: tile.Rect.Min.X, Y: tile.Rect.Max.Y, W: tile.Rect.Dx(), H: gap,
+				})
 			}
-			out = append(out, dividerOut{
-				ID: int(tile.Pane), Dir: "down",
-				X: tile.Rect.Min.X, Y: tile.Rect.Max.Y, W: tile.Rect.Dx(), H: gap,
-			})
 		}
 	}
 	return out
 }
 
 func rectOf(tiles []tiling.Tile, id tiling.ID) (r image.Rectangle, ok bool) {
-	for _, t := range tiles {
-		if t.Pane == id {
-			return t.Rect, true
+	for i := range tiles {
+		if tiles[i].Pane == id {
+			return tiles[i].Rect, true
 		}
 	}
 	return image.Rectangle{}, false
@@ -874,7 +869,7 @@ func (b *bridge) sidebar() sidebarOut {
 		Branch: space.Branch,
 		Uptime: since(s.Uptime()),
 		Tiles:  len(s.Panes),
-		Marked: len(s.Marked()),
+		Marked: s.MarkedCount(),
 	}
 	if s.LayoutHint != nil {
 		out.Space.Layout = s.LayoutHint.String()
@@ -885,7 +880,9 @@ func (b *bridge) sidebar() sidebarOut {
 		return out
 	}
 
-	for i, id := range s.Order() {
+	order := s.Order()
+	out.Items = make([]sideItemOut, 0, len(order))
+	for i, id := range order {
 		p := s.Pane(id)
 		if p == nil {
 			continue
@@ -928,6 +925,8 @@ func (b *bridge) sidebar() sidebarOut {
 
 	// Newest first: the panel is short and the interesting line is the last
 	// thing that happened.
+	eventLimit := min(len(s.Events), 60)
+	out.Events = make([]eventOut, 0, eventLimit)
 	for i := len(s.Events) - 1; i >= 0 && len(out.Events) < 60; i-- {
 		e := s.Events[i]
 		out.Events = append(out.Events, eventOut{
@@ -948,8 +947,15 @@ func (b *bridge) sidebar() sidebarOut {
 
 	if id, ok := s.Attention(); ok {
 		if p := s.Pane(id); p != nil {
+			num := 0
+			for idx, oid := range order {
+				if oid == id {
+					num = idx + 1
+					break
+				}
+			}
 			out.Attention = &attentionOut{
-				Pane: int(id), Number: s.Number(id), Label: p.Spec.Label, Name: p.Spec.Name,
+				Pane: int(id), Number: num, Label: p.Spec.Label, Name: p.Spec.Name,
 				State: s.Work(id), Since: since(s.WorkSince(id)),
 				Text: clip(s.Line(id), 120), Count: out.Space.Waiting,
 			}

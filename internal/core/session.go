@@ -282,13 +282,23 @@ func (s *Session) Number(id tiling.ID) int {
 }
 
 func (s *Session) Marked() []tiling.ID {
-	var out []tiling.ID
+	out := make([]tiling.ID, 0, len(s.Panes))
 	for _, id := range s.Order() {
 		if p := s.Pane(id); p != nil && p.Marked {
 			out = append(out, id)
 		}
 	}
 	return out
+}
+
+func (s *Session) MarkedCount() int {
+	n := 0
+	for _, p := range s.Panes {
+		if p.Marked {
+			n++
+		}
+	}
+	return n
 }
 
 // Targets is who a prompt goes to: every marked pane, or just the focused one.

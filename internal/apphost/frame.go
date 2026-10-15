@@ -12,7 +12,12 @@ import (
 // frameEncoder compares pixels before resampling and JPEG encoding. Its caller
 // holds the capture lock; cached frames are immutable and safe to return.
 type frameEncoder struct {
-	last *FrameResult
+	last     *FrameResult
+	lastPix  []byte
+	lastW    int
+	lastH    int
+	lastQ    int
+	lastMaxW int
 }
 
 func (e *frameEncoder) encode(pixels []byte, width, height, quality, maxWidth int, revision string) (*FrameResult, error) {
@@ -21,6 +26,15 @@ func (e *frameEncoder) encode(pixels []byte, width, height, quality, maxWidth in
 	}
 	if maxWidth <= 0 || maxWidth > width {
 		maxWidth = width
+	}
+	if e.last != nil && e.lastW == width && e.lastH == height && e.lastQ == quality && e.lastMaxW == maxWidth && bytes.Equal(e.lastPix, pixels) {
+		key := e.last.Revision
+		if revision == key {
+			unchanged := *e.last
+			unchanged.Data, unchanged.Unchanged = "", true
+			return &unchanged, nil
+		}
+		return e.last, nil
 	}
 	hash := sha256.Sum256(pixels)
 	key := fmt.Sprintf("%x:%d:%d:%d:%d", hash, width, height, quality, maxWidth)
@@ -45,6 +59,11 @@ func (e *frameEncoder) encode(pixels []byte, width, height, quality, maxWidth in
 		if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: quality}); err != nil {
 			return nil, err
 		}
+		e.lastPix = append(e.lastPix[:0], pixels...)
+		e.lastW = width
+		e.lastH = height
+		e.lastQ = quality
+		e.lastMaxW = maxWidth
 		e.last = &FrameResult{
 			Data:  "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(out.Bytes()),
 			Width: ow, Height: oh, NativeWidth: width, NativeHeight: height, Revision: key,

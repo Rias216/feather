@@ -10,7 +10,6 @@ package tiling
 import (
 	"image"
 	"math"
-	"sort"
 )
 
 // ID identifies a pane. Zero is never a valid pane.
@@ -679,11 +678,12 @@ func Neighbor(tiles []Tile, from ID, dir Dir) (ID, bool) {
 		return 0, false
 	}
 
-	type candidate struct {
-		overlap, dist int
-		id            ID
-	}
-	var pool []candidate
+	var (
+		bestID      ID
+		bestOverlap int
+		bestDist    int
+		hasBest     bool
+	)
 	for _, t := range tiles {
 		if t.Pane == from {
 			continue
@@ -706,19 +706,19 @@ func Neighbor(tiles []Tile, from ID, dir Dir) (ID, bool) {
 		default:
 			continue
 		}
-		pool = append(pool, candidate{overlap: overlap, dist: dist, id: t.Pane})
-	}
-	if len(pool) == 0 {
-		return 0, false
-	}
-	sort.Slice(pool, func(i, j int) bool {
-		if pool[i].overlap != pool[j].overlap {
-			return pool[i].overlap > pool[j].overlap
+		if !hasBest {
+			bestID, bestOverlap, bestDist, hasBest = t.Pane, overlap, dist, true
+			continue
 		}
-		if pool[i].dist != pool[j].dist {
-			return pool[i].dist < pool[j].dist
+		if overlap > bestOverlap {
+			bestID, bestOverlap, bestDist = t.Pane, overlap, dist
+		} else if overlap == bestOverlap {
+			if dist < bestDist {
+				bestID, bestOverlap, bestDist = t.Pane, overlap, dist
+			} else if dist == bestDist && t.Pane < bestID {
+				bestID, bestOverlap, bestDist = t.Pane, overlap, dist
+			}
 		}
-		return pool[i].id < pool[j].id
-	})
-	return pool[0].id, true
+	}
+	return bestID, hasBest
 }

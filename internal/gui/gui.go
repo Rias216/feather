@@ -938,18 +938,26 @@ func shade(c color.RGBA, factor float64) color.RGBA {
 	return color.RGBA{R: scale(c.R), G: scale(c.G), B: scale(c.B), A: 0xff}
 }
 
+var hexCache sync.Map
+
 // hex renders a colour the way CSS wants it. It matches config.Hex exactly
 // but avoids fmt.Sprintf's formatting machinery: snapshots call it for every
 // pane, chip and sidebar row on every frame.
 func hex(c color.Color) string {
-	const digits = "0123456789abcdef"
 	r, g, b, _ := c.RGBA()
+	key := uint32(r>>8)<<16 | uint32(g>>8)<<8 | uint32(b>>8)
+	if v, ok := hexCache.Load(key); ok {
+		return v.(string)
+	}
+	const digits = "0123456789abcdef"
 	var buf [7]byte
 	buf[0] = '#'
 	buf[1], buf[2] = digits[r>>12&0xf], digits[r>>8&0xf]
 	buf[3], buf[4] = digits[g>>12&0xf], digits[g>>8&0xf]
 	buf[5], buf[6] = digits[b>>12&0xf], digits[b>>8&0xf]
-	return string(buf[:])
+	s := string(buf[:])
+	hexCache.Store(key, s)
+	return s
 }
 
 type browserJob struct {

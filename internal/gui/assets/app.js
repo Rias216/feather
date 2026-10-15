@@ -2143,7 +2143,10 @@ function drawDividers(s) {
     node.classList.toggle("is-down", d.dir === "down");
     node.dataset.id = d.id;
     node.dataset.dir = d.dir;
-    for (const [name, value] of Object.entries({ left: d.x * cell.w, top: d.y * cell.h, width: d.w * cell.w, height: d.h * cell.h })) setStyle(node, name, px(value));
+    setStyle(node, "left", px(d.x * cell.w));
+    setStyle(node, "top", px(d.y * cell.h));
+    setStyle(node, "width", px(d.w * cell.w));
+    setStyle(node, "height", px(d.h * cell.h));
   }
   for (const [id, node] of dividerNodes) {
     if (seen.has(id)) continue;
@@ -2466,39 +2469,42 @@ function drawRail(s) {
       row = document.createElement("button");
       railRows.set(i, row);
     }
-    row.className = `rail-row${item.active ? " on" : ""}`;
-    row.dataset.session = String(i);
-    row.setAttribute("title", `${item.name} · ${item.tiles} terminals · ${item.dir}`);
-    row.setAttribute("aria-label", `${item.name}, ${item.tiles} terminals${item.waiting ? `, ${item.waiting} waiting` : ""}`);
-    row.setAttribute("aria-current", item.active ? "page" : "false");
-    setStyle(row, "--i", String(i));
+    const inputs = [i, item.active, item.name, item.tiles, item.dir, item.waiting, item.busy, item.bell, item.branch, (item.states || []).join(",")];
+    if (renderChanged(row, inputs)) {
+      row.className = `rail-row${item.active ? " on" : ""}`;
+      row.dataset.session = String(i);
+      row.setAttribute("title", `${item.name} · ${item.tiles} terminals · ${item.dir}`);
+      row.setAttribute("aria-label", `${item.name}, ${item.tiles} terminals${item.waiting ? `, ${item.waiting} waiting` : ""}`);
+      row.setAttribute("aria-current", item.active ? "page" : "false");
+      setStyle(row, "--i", String(i));
 
-    // One bar per tile, coloured by what that tile is doing. It says the
-    // size and the shape of a session in the same glance, which a count
-    // never could.
-    const bars = (item.states || [])
-      .slice(0, 12)
-      .map((status) => `<i class="bar ${status}"></i>`)
-      .join("");
-    paint(
-      row,
-      `<span class="rail-symbol${item.waiting ? " waiting" : item.busy ? " busy" : ""}">${chromeIcon("folder")}</span>` +
-      `<span class="rail-initial" aria-hidden="true">${esc((item.name || String(i + 1)).slice(0, 2).toUpperCase())}</span>` +
-      `<span class="rail-copy">` +
-      `<span class="rail-name">${esc(item.name)}` +
-      (item.bell ? `<i class="rail-bell" title="rang the bell">▲</i>` : "") +
-      `</span>` +
-      `<span class="rail-context">` +
-      (item.branch
-        ? `${chromeIcon("branch")}<span class="rail-branch">${esc(item.branch)}</span>`
-        : "") +
-      `<span class="rail-bars">${bars}</span>` +
-      `</span>` +
-      `</span>` +
-      `<span class="rail-count">${item.tiles}</span>` +
-      `<span class="rail-x" data-session-close="${i}" role="button" ` +
-      `title="close this session and everything running in it">×</span>`,
-    );
+      // One bar per tile, coloured by what that tile is doing. It says the
+      // size and the shape of a session in the same glance, which a count
+      // never could.
+      const bars = (item.states || [])
+        .slice(0, 12)
+        .map((status) => `<i class="bar ${status}"></i>`)
+        .join("");
+      paint(
+        row,
+        `<span class="rail-symbol${item.waiting ? " waiting" : item.busy ? " busy" : ""}">${chromeIcon("folder")}</span>` +
+        `<span class="rail-initial" aria-hidden="true">${esc((item.name || String(i + 1)).slice(0, 2).toUpperCase())}</span>` +
+        `<span class="rail-copy">` +
+        `<span class="rail-name">${esc(item.name)}` +
+        (item.bell ? `<i class="rail-bell" title="rang the bell">▲</i>` : "") +
+        `</span>` +
+        `<span class="rail-context">` +
+        (item.branch
+          ? `${chromeIcon("branch")}<span class="rail-branch">${esc(item.branch)}</span>`
+          : "") +
+        `<span class="rail-bars">${bars}</span>` +
+        `</span>` +
+        `</span>` +
+        `<span class="rail-count">${item.tiles}</span>` +
+        `<span class="rail-x" data-session-close="${i}" role="button" ` +
+        `title="close this session and everything running in it">×</span>`,
+      );
+    }
     if (row !== cursor) railList.insertBefore(row, cursor);
     cursor = row.nextElementSibling;
   });
@@ -2510,26 +2516,30 @@ function drawRail(s) {
 
   scheduleRailMarker();
 
-  paint(
-    railFoot,
-    `<button class="rail-new" data-session-do="new" title="open another session · ${esc(s.status.leader)} S">` +
-      `${chromeIcon("plus")}<span>New session</span><em>${esc(s.status.leader)} S</em></button>`,
-  );
+  if (renderChanged(railFoot, [s.status?.leader])) {
+    paint(
+      railFoot,
+      `<button class="rail-new" data-session-do="new" title="open another session · ${esc(s.status.leader)} S">` +
+        `${chromeIcon("plus")}<span>New session</span><em>${esc(s.status.leader)} S</em></button>`,
+    );
+  }
 
   // The session you are in, in numbers, standing on the floor of the column.
   // Everything here is countable from the tiles when they are all on screen —
   // which, in the window this rail exists for, they are not.
   const here = (strip.items || []).find((item) => item.active);
-  paint(
-    railFloor,
-    here
-      ? floorRow("tiles", here.tiles) +
-        (here.busy ? floorRow("working", here.busy, "live") : "") +
-        (here.waiting ? floorRow("waiting", here.waiting, "wants") : "") +
-        (here.exited ? floorRow("exited", here.exited, "gone") : "") +
-        floorRow("up", here.uptime)
-      : "",
-  );
+  if (renderChanged(railFloor, [here?.tiles, here?.busy, here?.waiting, here?.exited, here?.uptime])) {
+    paint(
+      railFloor,
+      here
+        ? floorRow("tiles", here.tiles) +
+          (here.busy ? floorRow("working", here.busy, "live") : "") +
+          (here.waiting ? floorRow("waiting", here.waiting, "wants") : "") +
+          (here.exited ? floorRow("exited", here.exited, "gone") : "") +
+          floorRow("up", here.uptime)
+        : "",
+    );
+  }
 }
 
 // One line of the readout: what it counts on the left, the count on the right,
@@ -2668,12 +2678,14 @@ function drawAppContext(s) {
   const space = s.sidebar?.space || {};
   const tree = s.sidebar?.repo;
   const branch = tree?.branch || space.branch;
-  paint(appContext,
-    `<span class="app-project">${chromeIcon("folder")}<span>${esc(space.name || "Workspace")}</span></span>` +
-    (branch ? `<span class="app-divider" aria-hidden="true">/</span>` +
-      `<button class="app-branch" data-app-git aria-label="Switch Git branch" title="Switch or create a branch">` +
-      `${chromeIcon("branch")}<span>${esc(branch)}</span>${chromeIcon("chevron")}</button>` : "") +
-    `<button class="app-path" data-directory="workspace" title="Change working directory">${esc(space.path || "")}</button>`);
+  if (renderChanged(appContext, [space.name, branch, space.path])) {
+    paint(appContext,
+      `<span class="app-project">${chromeIcon("folder")}<span>${esc(space.name || "Workspace")}</span></span>` +
+      (branch ? `<span class="app-divider" aria-hidden="true">/</span>` +
+        `<button class="app-branch" data-app-git aria-label="Switch Git branch" title="Switch or create a branch">` +
+        `${chromeIcon("branch")}<span>${esc(branch)}</span>${chromeIcon("chevron")}</button>` : "") +
+      `<button class="app-path" data-directory="workspace" title="Change working directory">${esc(space.path || "")}</button>`);
+  }
 }
 
 function drawSidebar(s, returnFocus = false) {

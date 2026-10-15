@@ -34,28 +34,34 @@ func TestTerminalCanvasHasNoGridSeams(t *testing.T) {
 
 	for _, scale := range []string{"1", "1.25", "1.5", "1.75", "2"} {
 		t.Run("scale-"+strings.ReplaceAll(scale, ".", "-"), func(t *testing.T) {
-			var stderr bytes.Buffer
-			cmd := exec.Command(chrome,
-				"--headless=new",
-				"--disable-gpu",
-				"--hide-scrollbars",
-				"--no-first-run",
-				"--no-default-browser-check",
-				"--disable-background-networking",
-				"--no-sandbox",
-				"--user-data-dir="+t.TempDir(),
-				"--force-device-scale-factor="+scale,
-				"--run-all-compositor-stages-before-draw",
-				"--virtual-time-budget=3000",
-				"--dump-dom",
-				server.URL+"/terminal-render",
-			)
-			cmd.Stderr = &stderr
-			out, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("browser render failed: %v\n%s", err, stderr.String())
-			}
-			if !bytes.Contains(out, []byte(`data-status="pass"`)) {
+			for attempt := 0; attempt < 3; attempt++ {
+				var stderr bytes.Buffer
+				cmd := exec.Command(chrome,
+					"--headless=new",
+					"--disable-gpu",
+					"--hide-scrollbars",
+					"--no-first-run",
+					"--no-default-browser-check",
+					"--disable-background-networking",
+					"--no-sandbox",
+					"--user-data-dir="+t.TempDir(),
+					"--force-device-scale-factor="+scale,
+					"--run-all-compositor-stages-before-draw",
+					"--virtual-time-budget=3000",
+					"--dump-dom",
+					server.URL+"/terminal-render",
+				)
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("browser render failed: %v\n%s", err, stderr.String())
+				}
+				if bytes.Contains(out, []byte(`data-status="pass"`)) {
+					return
+				}
+				if attempt < 2 && bytes.Contains(out, []byte(`data-status="running"`)) {
+					continue
+				}
 				body := string(out)
 				if at := strings.Index(body, "<body"); at >= 0 {
 					body = body[at:min(len(body), at+2000)]

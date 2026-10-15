@@ -1,7 +1,8 @@
 package repo
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"strings"
 )
 
@@ -19,11 +20,11 @@ func sortByImportance(files []File) {
 	for i := range files {
 		scored[i] = scoredFile{file: files[i], score: importance(files[i])}
 	}
-	sort.SliceStable(scored, func(i, j int) bool {
-		if scored[i].score != scored[j].score {
-			return scored[i].score < scored[j].score
+	slices.SortStableFunc(scored, func(a, b scoredFile) int {
+		if c := cmp.Compare(a.score, b.score); c != 0 {
+			return c
 		}
-		return scored[i].file.Path < scored[j].file.Path
+		return strings.Compare(a.file.Path, b.file.Path)
 	})
 	for i := range files {
 		files[i] = scored[i].file
@@ -31,19 +32,29 @@ func sortByImportance(files []File) {
 }
 
 func containsDirSegment(path, dir string) bool {
-	if path == dir {
-		return true
+	dirLen := len(dir)
+	pathLen := len(path)
+	if pathLen < dirLen {
+		return false
 	}
-	prefix := dir + "/"
-	if strings.HasPrefix(path, prefix) {
-		return true
+	for i := 0; i+dirLen <= pathLen; {
+		idx := strings.Index(path[i:], dir)
+		if idx < 0 {
+			return false
+		}
+		start := i + idx
+		end := start + dirLen
+		if (start == 0 || path[start-1] == '/') && (end == pathLen || path[end] == '/') {
+			return true
+		}
+		i = start + 1
 	}
-	suffix := "/" + dir
-	if strings.HasSuffix(path, suffix) {
-		return true
-	}
-	return strings.Contains(path, "/"+dir+"/")
+	return false
 }
+
+var vendorDirs = [...]string{"vendor", "node_modules", "dist", "build", "generated", "__generated__"}
+var testDirs = [...]string{"test", "tests", "testdata", "__tests__"}
+var docDirs = [...]string{"docs", "doc"}
 
 func importance(file File) int {
 	if file.Code == "U" {
@@ -54,7 +65,7 @@ func importance(file File) int {
 	if j := strings.LastIndexByte(p, '/'); j >= 0 {
 		base = p[j+1:]
 	}
-	for _, dir := range []string{"vendor", "node_modules", "dist", "build", "generated", "__generated__"} {
+	for _, dir := range vendorDirs {
 		if containsDirSegment(p, dir) {
 			return 8
 		}
@@ -62,10 +73,20 @@ func importance(file File) int {
 	if strings.HasSuffix(base, ".lock") || strings.HasSuffix(base, ".sum") || strings.Contains(base, "lock.json") || strings.HasSuffix(base, ".min.js") || strings.HasSuffix(base, ".map") || strings.Contains(base, ".generated.") || strings.HasSuffix(base, ".gen.go") {
 		return 8
 	}
-	if containsDirSegment(p, "test") || containsDirSegment(p, "tests") || containsDirSegment(p, "testdata") || containsDirSegment(p, "__tests__") || strings.Contains(base, "_test.") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
+	for _, dir := range testDirs {
+		if containsDirSegment(p, dir) {
+			return 5
+		}
+	}
+	if strings.Contains(base, "_test.") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
 		return 5
 	}
-	if containsDirSegment(p, "docs") || containsDirSegment(p, "doc") || strings.HasSuffix(base, ".md") || strings.HasSuffix(base, ".rst") || strings.HasPrefix(base, "license") {
+	for _, dir := range docDirs {
+		if containsDirSegment(p, dir) {
+			return 6
+		}
+	}
+	if strings.HasSuffix(base, ".md") || strings.HasSuffix(base, ".rst") || strings.HasPrefix(base, "license") {
 		return 6
 	}
 	ext := ""
