@@ -27,6 +27,7 @@ type chrome struct {
 	pending        map[int64]chan response
 	next           atomic.Int64
 	done           chan struct{}
+	exited         chan struct{}
 	once           sync.Once
 }
 
@@ -79,10 +80,26 @@ func startChrome() (*chrome, error) {
 	}
 	inR.Close()
 	outW.Close()
-	c := &chrome{cmd: cmd, reader: outR, writer: inW, profile: profile, pending: map[int64]chan response{}, done: make(chan struct{})}
+	c := &chrome{cmd: cmd, reader: outR, writer: inW, profile: profile, pending: map[int64]chan response{}, done: make(chan struct{}), exited: make(chan struct{})}
 	go c.read()
-	go func() { cmd.Wait(); c.stop() }()
+	go c.wait()
 	return c, nil
+}
+func (c *chrome) stopped() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
+}
+func (c *chrome) wait() {
+	_ = c.cmd.Wait()
+	c.stop()
+	// Windows keeps profile files locked until the child has actually exited.
+	// Only the goroutine that reaps it removes its temporary profile.
+	_ = os.RemoveAll(c.profile)
+	close(c.exited)
 }
 func (c *chrome) stop() {
 	c.once.Do(func() {
@@ -92,7 +109,6 @@ func (c *chrome) stop() {
 		if c.cmd.Process != nil {
 			c.cmd.Process.Kill()
 		}
-		os.RemoveAll(c.profile)
 	})
 }
 func (c *chrome) read() {
@@ -120,6 +136,9 @@ func (c *chrome) call(ctx context.Context, session, method string, params any) (
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if c.stopped() {
+		return nil, fmt.Errorf("browser closed")
+	}
 	id := c.next.Add(1)
 	ch := make(chan response, 1)
 	b, e := json.Marshal(map[string]any{"id": id, "method": method, "params": params, "sessionId": session})
@@ -133,6 +152,10 @@ func (c *chrome) call(ctx context.Context, session, method string, params any) (
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
 		return nil, err
+	}
+	if c.stopped() {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("browser closed")
 	}
 	c.pending[id] = ch
 	_, e = c.writer.Write(append(b, 0))

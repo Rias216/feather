@@ -120,6 +120,7 @@ type Tab struct {
 // what the panel needs to draw a chip for it.
 type instance struct {
 	id               string
+	browser          *chrome
 	context, session string
 	tab              Tab
 	nextNote         int
@@ -239,14 +240,14 @@ func (m *Manager) Revoke(id string) {
 		delete(m.owners, id)
 		o.cancel()
 	}
-	c := m.chrome
 	m.mu.Unlock()
 	if o != nil {
 		go func() {
 			o.mu.Lock()
 			defer o.mu.Unlock()
 			for _, in := range o.instances {
-				if c == nil || in.context == "" {
+				c := in.browser
+				if c == nil || c.stopped() || in.context == "" {
 					continue
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -276,6 +277,11 @@ func (m *Manager) Close() {
 	}
 	if c != nil {
 		c.stop()
+		// Shutdown remains bounded if the operating system cannot reap Chrome.
+		select {
+		case <-c.exited:
+		case <-time.After(3 * time.Second):
+		}
 	}
 	if m.GuidePath != "" {
 		os.RemoveAll(filepath.Dir(m.GuidePath))
@@ -319,7 +325,7 @@ func (m *Manager) getChrome() (*chrome, error) {
 	if m.initErr != nil {
 		return nil, m.initErr
 	}
-	if m.chrome == nil {
+	if m.chrome == nil || m.chrome.stopped() {
 		c, e := startChrome()
 		if e != nil {
 			return nil, e
@@ -409,6 +415,20 @@ func (m *Manager) resolve(o *owner, r Request) (*instance, error) {
 	return nil, fmt.Errorf("no browser instance open")
 }
 
+// bindBrowser runs under the owner lock. Compare identities after acquisition:
+// the previous process can exit between a liveness check and getChrome.
+func (in *instance) bindBrowser(c *chrome, action string) error {
+	if in.browser != nil && in.browser != c {
+		in.context, in.session = "", ""
+		in.tab.Open, in.tab.Marks = false, 0
+		if action != "open" && action != "navigate" && action != "new" {
+			return fmt.Errorf("browser exited; open the page again before continuing")
+		}
+	}
+	in.browser = c
+	return nil
+}
+
 func (m *Manager) drop(o *owner, in *instance) {
 	delete(o.instances, in.id)
 	for i, id := range o.order {
@@ -456,6 +476,9 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		return map[string]any{"tabs": tabs, "active": o.active, "count": len(tabs)}, nil
 	}
 
+	if r.Action == "frame" && r.Tab == "" && o.active == "" {
+		return map[string]bool{"closed": true}, nil
+	}
 	in, e := m.resolve(o, r)
 	if e != nil {
 		return nil, e
@@ -495,24 +518,38 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		}
 	}()
 
-	if r.Action == "frame" && in.session == "" {
-		return map[string]bool{"closed": true}, nil
+	if in.browser != nil && in.browser.stopped() {
+		in.context, in.session = "", ""
+		in.tab.Open, in.tab.Marks = false, 0
+		if r.Action != "frame" && r.Action != "close" && r.Action != "open" && r.Action != "navigate" && r.Action != "new" {
+			return nil, fmt.Errorf("browser exited; open the page again before continuing")
+		}
 	}
-	c, e := m.getChrome()
-	if e != nil {
-		return nil, e
-	}
-	call := func(method string, p any) (json.RawMessage, error) { return c.call(ctx, in.session, method, p) }
-
 	if r.Action == "close" {
-		if in.context != "" {
-			_, err = c.call(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": in.context})
+		if in.context != "" && in.browser != nil {
+			_, err = in.browser.call(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": in.context})
 		}
 		in.context, in.session = "", ""
 		in.tab.Open = false
 		m.drop(o, in)
 		return map[string]any{"closed": in.id, "remaining": len(o.order), "active": o.active}, err
 	}
+	if r.Action == "frame" && in.session == "" {
+		return map[string]bool{"closed": true}, nil
+	}
+	// Existing-page actions stay on the exact process that owns their CDP IDs.
+	// Only an explicit open may acquire a replacement after that process exits.
+	c := in.browser
+	if c == nil || r.Action == "open" || r.Action == "navigate" || r.Action == "new" {
+		c, e = m.getChrome()
+		if e != nil {
+			return nil, e
+		}
+	}
+	if err := in.bindBrowser(c, r.Action); err != nil {
+		return nil, err
+	}
+	call := func(method string, p any) (json.RawMessage, error) { return c.call(ctx, in.session, method, p) }
 
 	if in.session == "" {
 		defer func() {

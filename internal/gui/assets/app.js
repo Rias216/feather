@@ -73,11 +73,21 @@ sidebarToggle.innerHTML = chromeIcon("panel") + `<span>Sidebar</span>`;
 // position and any :hover survive a frame that changed nothing they can see.
 const painted = new WeakMap();
 const styled = new WeakMap();
+const renderedInputs = new WeakMap();
 
 function paint(node, html) {
   if (painted.get(node) === html) return false;
   node.innerHTML = html;
   painted.set(node, html);
+  return true;
+}
+
+// Keep scalar snapshots: transport objects and nested child lists can be mutated
+// in place, and detached nodes must not be retained by render caches.
+function renderChanged(node, inputs) {
+  const previous = renderedInputs.get(node);
+  if (previous?.length === inputs.length && inputs.every((value, i) => value === previous[i])) return false;
+  renderedInputs.set(node, inputs);
   return true;
 }
 
@@ -1858,6 +1868,8 @@ function restoreScroll(pane, scroll) {
 // ---------------------------------------------------------------------------
 
 function drawTitle(pane, p) {
+  if (!renderChanged(pane.title, [p.id, p.n, p.marked, p.bell, p.exited, p.activity,
+    p.scroll, p.exitCode, p.label, p.title, p.name, p.dir, menuPaneID === p.id])) return;
   const badges = [];
   if (p.marked) badges.push(`<i class="badge mark" title="marked for a shared prompt">◉</i>`);
   if (p.bell) badges.push(`<i class="badge bell" title="rang the bell">▲</i>`);
@@ -2683,8 +2695,18 @@ function drawTiles(side, s) {
     }
     const open = expanded.has(item.id);
     const opening = open && row.dataset.open !== "true";
-    paint(row, tileRowHTML(item, i, opening));
-    row.dataset.open = String(open);
+    const inputs = [i, item.id, item.n, item.kind, item.url, item.line, item.exited, item.exitCode,
+      item.work, item.since, item.name, item.label, item.title, item.focused, item.accent,
+      item.icon, item.marked, item.bell, open, opening];
+    if (open) {
+      const children = item.children || [];
+      inputs.push(item.age, item.dir, children.length);
+      for (const child of children) inputs.push(child.depth, child.name, child.pid);
+    }
+    if (renderChanged(row, inputs)) {
+      paint(row, tileRowHTML(item, i, opening));
+      row.dataset.open = String(open);
+    }
     if (row !== cursor) tileView.list.insertBefore(row, cursor);
     cursor = row.nextElementSibling;
   });

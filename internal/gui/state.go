@@ -615,13 +615,21 @@ func (b *bridge) state() stateOut {
 			Index: index, Name: other.Name, Active: other == s,
 			Area: rectOut{X: area.Min.X, Y: area.Min.Y, W: area.Dx(), H: area.Dy()},
 		}
+		otherNumbers := numbers
+		if other != s {
+			order := other.Order()
+			otherNumbers = make(map[tiling.ID]int, len(order))
+			for i, id := range order {
+				otherNumbers[id] = i + 1
+			}
+		}
 		for _, tile := range other.Root.Geometry(area, other.Cfg.Gap) {
 			if p := other.Pane(tile.Pane); p != nil {
 				inner := other.Inner(tile.Rect)
 				_, code, _ := p.Status()
 				group.Panes = append(group.Panes, paneOut{
 					Kind: p.Spec.Kind.String(), Generation: p.Generation, Dir: p.WorkDir(),
-					ID: int(p.ID), Number: other.Number(p.ID),
+					ID: int(p.ID), Number: otherNumbers[p.ID],
 					X: tile.Rect.Min.X, Y: tile.Rect.Min.Y, W: tile.Rect.Dx(), H: tile.Rect.Dy(),
 					IX: inner.Min.X, IY: inner.Min.Y, IW: inner.Dx(), IH: inner.Dy(),
 					Label: p.Spec.Label, Name: p.Spec.Name, Icon: p.Spec.Icon, Title: p.DisplayName(), Accent: hex(p.Accent),

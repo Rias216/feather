@@ -380,3 +380,67 @@ func TestBridgeStateKeepsZoomHiddenTerminalDimensions(t *testing.T) {
 	}
 	t.Fatal("zoom-hidden terminal was omitted")
 }
+
+func TestOverviewNumbersFollowLayoutAcrossSessions(t *testing.T) {
+	b := benchmarkBridge(t)
+	first := b.session()
+	first.Cfg.Shell = []string{filepath.Join(t.TempDir(), "missing-shell")}
+	first.Root.Children[0], first.Root.Children[2] = first.Root.Children[2], first.Root.Children[0]
+	second := b.sessions.New()
+	second.Root = tiling.Leaf(2001)
+	second.Panes = []*core.Pane{{ID: 2001, Generation: 1, Spec: core.Spec{Label: "shell"}}}
+	second.Focus = 2001
+	for _, active := range []int{0, 1} {
+		b.sessions.Select(active)
+		snapshot := b.state()
+		for i, session := range b.sessions.All() {
+			for _, pane := range snapshot.Overview[i].Panes {
+				if want := session.Number(tiling.ID(pane.ID)); pane.Number != want {
+					t.Fatalf("session %d pane %d number = %d, want %d", i, pane.ID, pane.Number, want)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkBridgeStateScale(b *testing.B) {
+	for _, workload := range []struct {
+		name            string
+		sessions, panes int
+	}{
+		{"one_session_4_panes", 1, 4},
+		{"one_session_64_panes", 1, 64},
+		{"four_sessions_16_panes", 4, 16},
+	} {
+		b.Run(workload.name, func(b *testing.B) {
+			bridge := benchmarkBridge(b)
+			bridge.session().Cfg.Shell = []string{filepath.Join(b.TempDir(), "missing-shell")}
+			for sessionIndex := range workload.sessions {
+				session := bridge.session()
+				if sessionIndex > 0 {
+					session = bridge.sessions.New()
+				}
+				session.Area = tiling.Rect(0, 0, 180, 50)
+				session.Sidebar = true
+				session.Root = &tiling.Node{Axis: tiling.Horizontal}
+				session.Panes = nil
+				for paneIndex := range workload.panes {
+					id := tiling.ID(1001 + sessionIndex*workload.panes + paneIndex)
+					session.Panes = append(session.Panes, &core.Pane{
+						ID: id, Generation: 1, Spec: core.Spec{Label: "shell", Icon: ">"},
+					})
+					session.Root.Children = append(session.Root.Children, tiling.Leaf(id))
+					session.Root.Weights = append(session.Root.Weights, 1)
+				}
+				session.Focus = session.Panes[0].ID
+				session.Relayout()
+			}
+			bridge.state()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				bridge.state()
+			}
+		})
+	}
+}

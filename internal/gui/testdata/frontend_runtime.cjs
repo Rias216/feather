@@ -775,6 +775,89 @@ test("unchanged state leaves the DOM and terminal alone", () => {
   assert.equal(byID(app, "status").firstElementChild, status);
 });
 
+test("cached titles refresh mutated metadata and preserve an open menu", () => {
+  const app = runtime();
+  const item = pane();
+  const snapshot = state([item]);
+  app.apply(snapshot);
+  const header = app.panes.get(item.id).title;
+  item.name = "Wren"; item.label = "codex"; item.title = "codex · Checking";
+  item.dir = "/work/project"; item.n = 7; item.marked = true; item.bell = true;
+  app.apply(snapshot);
+  assert.equal(header.querySelector(".name").textContent, "Wren");
+  assert.equal(header.querySelector(".sub").textContent, "codex");
+  assert.equal(header.querySelector(".sub").getAttribute("title"), "Checking · /work/project");
+  assert.equal(header.querySelector(".num").textContent, "7");
+  assert.ok(header.querySelector(".badge.mark"));
+  assert.ok(header.querySelector(".badge.bell"));
+  openMenu(app);
+  item.bell = false; item.activity = true; item.scroll = 12;
+  app.apply(snapshot);
+  assert.ok(header.querySelector(".badge.activity"));
+  assert.equal(header.querySelector(".badge.scroll").textContent, "↑12");
+  assert.equal(menuTrigger(app).getAttribute("aria-expanded"), "true");
+  item.exited = true; item.exitCode = 23;
+  app.apply(snapshot);
+  assert.equal(header.querySelector(".badge.exit").textContent, "exit 23");
+  assert.equal(header.querySelector(".badge.live"), null);
+  assert.equal(menuTrigger(app).getAttribute("aria-expanded"), "true");
+});
+
+test("cached expanded rows refresh mutable child lists and facts", () => {
+  const app = runtime();
+  const item = pane();
+  item.children = [{ depth: 1, name: "worker", pid: 42 }];
+  const snapshot = state([item]);
+  app.apply(snapshot);
+  const sidebar = byID(app, "sidebar");
+  const row = byID(app, "side-view").querySelector(".tile-slot");
+  app.dispatch(sidebar, "mousedown", { target: row.querySelector(".row-name"), preventDefault() {} });
+  app.apply(snapshot);
+  item.children[0].name = "compiler"; item.children[0].pid = 84; item.children[0].depth = 2;
+  item.age = "9m"; item.dir = "/work/updated"; item.line = "Running checks";
+  item.name = "Finch"; item.work = "waiting"; item.since = "3s";
+  app.apply(snapshot);
+  assert.equal(row.querySelector(".row-name").textContent, "Finch");
+  assert.equal(row.querySelector(".row-line").textContent, "Running checks");
+  assert.match(row.querySelector(".row-work").textContent, /waiting3s/);
+  const child = row.querySelector(".kid-list").firstElementChild;
+  assert.match(child.textContent, /compiler84/);
+  assert.equal(child.getAttribute("style"), "--depth:2");
+  assert.match(row.querySelector(".detail-facts").textContent, /9m/);
+  assert.match(row.querySelector(".detail-facts").textContent, /\/work\/updated/);
+  item.children.length = 0;
+  app.apply(snapshot);
+  assert.match(row.querySelector(".kid-list").textContent, /nothing spawned/);
+  app.dispatch(sidebar, "mousedown", { target: row.querySelector(".row-name"), preventDefault() {} });
+  assert.equal(row.querySelector(".tile-detail"), null);
+});
+
+test("metadata caches follow focus, mode, theme and recreated pane nodes", () => {
+  const app = runtime();
+  const first = pane(1), second = pane(2);
+  const snapshot = state([first, second]);
+  app.apply(snapshot);
+  const header = app.panes.get(1).title;
+  const row = byID(app, "side-view").querySelector(".tile-list").firstElementChild;
+  first.focused = false; second.focused = true; first.icon = "!";
+  snapshot.theme.accent = "#f0a"; snapshot.status.mode = "leader";
+  app.apply(snapshot);
+  assert.equal(row.querySelector(".tile-row").classList.contains("on"), false);
+  assert.equal(row.querySelector(".row-icon").textContent, "!");
+  assert.equal(app.document.activeElement, app.panes.get(2).term.textarea);
+  assert.equal(css(app.document.documentElement, "--accent"), "#f0a");
+  assert.equal(byID(app, "status").querySelector(".leader-badge").textContent, "ctrl+b");
+  app.apply(state([]));
+  first.name = "Reopened"; first.generation++; first.focused = true;
+  const reopened = state([first]);
+  app.apply(reopened);
+  assert.notEqual(app.panes.get(1).title, header);
+  assert.equal(app.panes.get(1).title.querySelector(".name").textContent, "Reopened");
+  const newRow = byID(app, "side-view").querySelector(".tile-list").firstElementChild;
+  assert.notEqual(newRow, row);
+  assert.equal(newRow.querySelector(".row-name").textContent, "Reopened");
+});
+
 test("sidebar preserves unrelated rows and sections", () => {
   const app = runtime();
   const snapshot = state([pane(1), pane(2)]);
