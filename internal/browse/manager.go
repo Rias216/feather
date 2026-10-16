@@ -193,11 +193,26 @@ func NewManager() *Manager {
 	m.URL = "http://" + ln.Addr().String()
 	m.server = &http.Server{Handler: http.HandlerFunc(m.serve), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second}
 	go m.server.Serve(ln)
-	if dir, e := os.MkdirTemp("", "feather-guide-"); e == nil {
-		m.GuidePath = filepath.Join(dir, "BROWSER.md")
-		_ = os.WriteFile(m.GuidePath, []byte(Guide), 0o600)
-	}
 	return m
+}
+
+// Child panes need the guide only when they register. Defer its filesystem
+// work until then so constructing a session does not delay the first window.
+// Called with m.mu held.
+func (m *Manager) ensureGuide() {
+	if m.GuidePath != "" {
+		return
+	}
+	dir, err := os.MkdirTemp("", "feather-guide-")
+	if err != nil {
+		return
+	}
+	path := filepath.Join(dir, "BROWSER.md")
+	if err := os.WriteFile(path, []byte(Guide), 0o600); err != nil {
+		_ = os.Remove(dir)
+		return
+	}
+	m.GuidePath = path
 }
 
 func (m *Manager) Register(id, label string) map[string]string {
@@ -210,11 +225,18 @@ func (m *Manager) Register(id, label string) map[string]string {
 	o := &owner{token: hex.EncodeToString(b), id: id, label: label, instances: map[string]*instance{}, ctx: ctx, cancel: cancel}
 	o.publish()
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		cancel()
+		return nil
+	}
+	m.ensureGuide()
+	guidePath := m.GuidePath
 	m.owners[id] = o
 	m.tokens[o.token] = o
 	m.mu.Unlock()
 	exe, _ := os.Executable()
-	return map[string]string{"FEATHER_BROWSER_URL": m.URL, "FEATHER_BROWSER_TOKEN": o.token, "FEATHER_BROWSER_HELPER": exe, "FEATHER_BROWSER_GUIDE": m.GuidePath, "PATH": filepath.Dir(exe) + string(os.PathListSeparator) + os.Getenv("PATH")}
+	return map[string]string{"FEATHER_BROWSER_URL": m.URL, "FEATHER_BROWSER_TOKEN": o.token, "FEATHER_BROWSER_HELPER": exe, "FEATHER_BROWSER_GUIDE": guidePath, "PATH": filepath.Dir(exe) + string(os.PathListSeparator) + os.Getenv("PATH")}
 }
 
 // publish snapshots every instance for the panel to read without taking a lock.

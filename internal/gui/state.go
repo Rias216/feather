@@ -40,16 +40,17 @@ type stateOut struct {
 	// has to know the difference between a pane that has gone and a pane that
 	// is merely somewhere else — one of those is worth throwing scrollback away
 	// for and the other very much is not.
-	Alive     []int         `json:"alive"`
-	Terminals []terminalOut `json:"terminals"`
-	Dividers  []dividerOut  `json:"dividers"`
-	Rail      railOut       `json:"rail"`
-	Sidebar   sidebarOut    `json:"sidebar"`
-	Status    statusOut     `json:"status"`
-	Prompt    *promptOut    `json:"prompt,omitempty"`
-	Palette   *paletteOut   `json:"palette,omitempty"`
-	Help      []helpOut     `json:"help,omitempty"`
-	Welcome   *welcomeOut   `json:"welcome,omitempty"`
+	Alive        []int              `json:"alive"`
+	Terminals    []terminalOut      `json:"terminals"`
+	Dividers     []dividerOut       `json:"dividers"`
+	Rail         railOut            `json:"rail"`
+	Sidebar      sidebarOut         `json:"sidebar"`
+	Status       statusOut          `json:"status"`
+	Prompt       *promptOut         `json:"prompt,omitempty"`
+	Palette      *paletteOut        `json:"palette,omitempty"`
+	Help         []helpOut          `json:"help,omitempty"`
+	Welcome      *welcomeOut        `json:"welcome,omitempty"`
+	Confirmation *core.Confirmation `json:"confirmation,omitempty"`
 }
 
 type voiceInfoOut struct {
@@ -278,6 +279,7 @@ type railOut struct {
 // read without switching to it: how many tiles, how many of them are working,
 // and whether any of them wants attention.
 type railItemOut struct {
+	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Dir    string `json:"dir"`
 	Branch string `json:"branch"`
@@ -563,7 +565,7 @@ func (b *bridge) state() stateOut {
 		})
 	}
 
-	if s.Mode == core.ModePrompt && s.Editor != nil {
+	if (s.Mode == core.ModePrompt || s.Mode == core.ModeRename) && s.Editor != nil {
 		var targets []string
 		for _, id := range s.Targets() {
 			if p := s.Pane(id); p != nil {
@@ -576,11 +578,17 @@ func (b *bridge) state() stateOut {
 				targets = []string{"Stop current process? y / n"}
 			}
 		}
+		if s.Mode == core.ModeRename {
+			targets = []string{"Session name"}
+		}
 		out.Prompt = &promptOut{
 			Head:    s.Editor.Text[:s.Editor.Cursor],
 			Tail:    s.Editor.Text[s.Editor.Cursor:],
 			Targets: targets,
 		}
+	}
+	if s.Mode == core.ModeConfirm {
+		out.Confirmation = s.Confirmation
 	}
 
 	if s.Mode == core.ModePalette && s.Picker != nil {
@@ -700,6 +708,7 @@ func (b *bridge) rail() railOut {
 	for i, other := range b.sessions.All() {
 		space := other.Workspace()
 		item := railItemOut{
+			ID:     other.Browser.ID,
 			Name:   other.Name,
 			Dir:    space.Path,
 			Branch: space.Branch,
@@ -987,6 +996,12 @@ func repoState(status repo.Status) repoOut {
 	if status.Git && status.Revision != 0 {
 		out.Revision = strconv.FormatUint(status.Revision, 10)
 	}
+	// A full panel carries large rows; growing this slice repeatedly copies
+	// the same rows several times on every snapshot. Keep the empty list nil
+	// so its JSON representation remains unchanged.
+	if n := min(len(status.Files), changeLimit); n > 0 {
+		out.Files = make([]repoFileOut, 0, n)
+	}
 	for i, f := range status.Files {
 		if i >= changeLimit {
 			break
@@ -1065,6 +1080,10 @@ func modeName(m core.Mode) string {
 		return "help"
 	case core.ModeWelcome:
 		return "welcome"
+	case core.ModeConfirm:
+		return "confirm"
+	case core.ModeRename:
+		return "rename"
 	default:
 		return "normal"
 	}

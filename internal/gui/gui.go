@@ -41,6 +41,10 @@ const metadataFrame = 100 * time.Millisecond
 
 // Run opens the window and drives the session in it until it quits.
 func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) error {
+	windowsOptions, err := desktopOptions()
+	if err != nil {
+		return err
+	}
 	session := sessions.Active()
 	b := &bridge{
 		sessions:     sessions,
@@ -69,7 +73,8 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 		Description: "A tiling harness for coding agents",
 		// Window icon for the taskbar, title bar and Alt+Tab. Wails prefers
 		// the icon resource in the exe and falls back to these bytes.
-		Icon: windowIcon,
+		Icon:    windowIcon,
+		Windows: windowsOptions,
 		Assets: application.AssetOptions{
 			Handler: assetHandler(assets),
 		},
@@ -228,12 +233,16 @@ type inbound struct {
 	Request          browse.Request  `json:"request"`
 	AppRequest       apphost.Request `json:"appRequest"`
 	Confirm          bool            `json:"confirm"`
+	ConfirmationID   string          `json:"confirmationId"`
 	RequestID        string          `json:"requestId"`
 	Action           string          `json:"action"`
 	Root             string          `json:"root"`
 	Session          string          `json:"session"`
+	SessionID        string          `json:"sessionId"`
 	Path             string          `json:"path"`
 	Staged           bool            `json:"staged"`
+	Combined         bool            `json:"combined"`
+	Remote           string          `json:"remote"`
 	Create           bool            `json:"create"`
 	ExpectedBranch   string          `json:"expectedBranch"`
 	ExpectedUpstream string          `json:"expectedUpstream"`
@@ -285,6 +294,9 @@ func (b *bridge) apply(msg inbound) {
 	case "git":
 		b.queueGit(msg)
 	case "browserAction":
+		if msg.Request.Action == "open" || msg.Request.Action == "navigate" || msg.Request.Action == "new" {
+			msg.Request.URL = browse.Normalize(msg.Request.URL)
+		}
 		if msg.Session != b.session().Browser.ID || msg.RequestID == "" {
 			b.emit("feather:browser", browserReply(msg, nil, "browser session changed; try again"))
 			return
@@ -404,7 +416,26 @@ func (b *bridge) apply(msg inbound) {
 		}
 	case "quit":
 		b.session().Quit = true
+	case "confirm":
+		if pending := b.session().Confirmation; pending == nil || pending.ID != msg.ConfirmationID {
+			return
+		}
+		if err := b.session().ConfirmPending(msg.Confirm); err != nil {
+			b.session().Say(core.Error, "%v", err)
+		}
 	case "session":
+		if msg.SessionID != "" {
+			msg.Index = -1
+			for index, session := range b.sessions.All() {
+				if session.Browser.ID == msg.SessionID {
+					msg.Index = index
+					break
+				}
+			}
+			if msg.Index < 0 {
+				return
+			}
+		}
 		switch msg.Do {
 		case "new":
 			newSession := b.sessions.New()
@@ -490,7 +521,7 @@ func (b *bridge) openAt(msg inbound) {
 	case msg.Agent == core.BrowserAgent:
 		_, err = s.OpenBrowserAt("", target, dir)
 	case msg.Do == "preset":
-		err = s.OpenPreset(msg.Agent)
+		err = s.RequestPreset(msg.Agent)
 	default:
 		var spec core.Spec
 		if spec, err = s.SpecFor(msg.Agent); err == nil {

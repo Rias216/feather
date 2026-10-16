@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,18 @@ import (
 	"github.com/Rias216/feather/internal/tiling"
 	"github.com/Rias216/feather/internal/voice"
 )
+
+func TestVoiceWorkflowRuntime(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	out, err := exec.Command(node, filepath.Join("testdata", "voice_workflow_runtime.cjs")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("voice workflow: %v\n%s", err, out)
+	}
+	t.Logf("%s", out)
+}
 
 func TestVoiceAgentHelper(t *testing.T) {
 	if os.Getenv("FEATHER_VOICE_AGENT_TEST") != "1" {
@@ -141,5 +155,69 @@ func TestVoiceLayoutAndSidebar(t *testing.T) {
 	err := b.executeVoice(voice.Plan{Actions: []voice.Action{{Kind: "layout", Value: "grid"}, {Kind: "sidebar", Value: "hide"}}})
 	if err != nil || b.session().Sidebar || b.session().LayoutHint == nil {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestVoiceLiteralDictationDeliversOnceAndEnterDoesNotPaste(t *testing.T) {
+	t.Setenv("FEATHER_VOICE_AGENT_TEST", "1")
+	cfg := config.Defaults()
+	cfg.Shell = []string{os.Args[0], "-test.run=^TestVoiceAgentHelper$"}
+	sessions := core.NewSessions(cfg, core.NewNotifier())
+	t.Cleanup(sessions.Shutdown)
+	sessions.Resize(tiling.Rect(0, 0, 160, 40))
+	s := sessions.Active()
+	if _, err := s.OpenAgent("shell", nil); err != nil {
+		t.Fatal(err)
+	}
+	p := s.Focused()
+	var replies []map[string]any
+	b := &bridge{sessions: sessions, emitEvent: func(_ string, v any) { replies = append(replies, v.(map[string]any)) }}
+	first := inbound{RequestID: "insert-1", Do: "dictate", ID: int(p.ID), Owner: p.Owner(), Text: "fix the tests"}
+	b.applyVoice(first)
+	b.applyVoice(first) // Replayed transport request must only repeat its acknowledgement.
+	b.applyVoice(inbound{RequestID: "insert-2", Do: "dictate", ID: int(p.ID), Owner: p.Owner(), Text: " and update docs"})
+	b.applyVoice(inbound{RequestID: "enter", Do: "enter", ID: int(p.ID), Owner: p.Owner()})
+	for _, reply := range replies {
+		if reply["error"] != "" {
+			t.Fatalf("delivery failed: %v", reply)
+		}
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		output := p.Text(0, 0, 25, 140)
+		if strings.Contains(output, "ACK:fix the tests and update docs") {
+			if strings.Contains(output, "ACK:fix the testsfix") {
+				t.Fatal("repeated inserted text")
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("agent did not receive composed dictation once: %s", p.Text(0, 0, 25, 140))
+}
+
+func TestVoiceLiteralRejectsBrowserExitedAndStaleTargets(t *testing.T) {
+	for _, change := range []string{"browser", "generation", "session", "control"} {
+		t.Run(change, func(t *testing.T) {
+			b := benchmarkBridge(t)
+			p := b.session().Pane(1001)
+			msg := inbound{RequestID: "literal", Do: "dictate", ID: 1001, Owner: p.Owner(), Text: "hello"}
+			switch change {
+			case "browser":
+				p.Spec.Kind = core.KindBrowser
+			case "generation":
+				p.Generation++
+			case "session":
+				b.sessions.New()
+			case "control":
+				msg.Text = "\x1b[2J"
+			}
+			var reply map[string]any
+			b.emitEvent = func(_ string, v any) { reply = v.(map[string]any) }
+			b.applyVoice(msg)
+			if reply == nil || reply["error"] == "" {
+				t.Fatalf("unsafe dictation accepted: %v", reply)
+			}
+		})
 	}
 }

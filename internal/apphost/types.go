@@ -49,6 +49,8 @@ type Instance struct {
 	Error     string      `json:"error,omitempty"`
 
 	TemporaryProfile bool `json:"temporaryProfile,omitempty"`
+	Closing          bool `json:"closing,omitempty"`
+	CanForceClose    bool `json:"canForceClose,omitempty"`
 }
 
 // AppPointer belongs to this instance and never moves the system pointer.
@@ -69,6 +71,7 @@ type Request struct {
 	Via         string    `json:"via,omitempty"`      // click: native (default), or explicit input at live UIA bounds
 	Mode        string    `json:"mode,omitempty"`     // isolated (default) or compatibility
 	Action      string    `json:"action"`
+	Confirm     bool      `json:"confirm,omitempty"` // explicit acknowledgement for force-close
 	App         string    `json:"app,omitempty"`
 	Window      uintptr   `json:"window,omitempty"` // expected HWND for queued viewport actions
 	Path        string    `json:"path,omitempty"`

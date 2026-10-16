@@ -36,6 +36,10 @@ var claimedWindows = struct {
 	apps map[nativeHandle]*instanceInternal
 }{apps: make(map[nativeHandle]*instanceInternal)}
 
+func (inst *instanceInternal) canForceClose() bool {
+	return inst.desktop != nil || (inst.cmd != nil && inst.cmd.Process != nil && inst.PID == inst.cmd.Process.Pid)
+}
+
 func claimWindow(inst *instanceInternal) error {
 	claimedWindows.Lock()
 	defer claimedWindows.Unlock()

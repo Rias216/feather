@@ -54,6 +54,25 @@ func TestControllerProtocol(t *testing.T) {
 		t.Fatalf("%+v %v", p, err)
 	}
 }
+
+func TestBuiltinCommandsBypassConfiguredController(t *testing.T) {
+	cfg := config.Voice{Controller: []string{"feather-provider-that-does-not-exist"}}
+	for _, text := range []string{"select window two", "prompt: Keep this literal!", "press enter"} {
+		if _, err := Interpret(context.Background(), cfg, text, workspace()); err != nil {
+			t.Fatalf("built-in %q called controller: %v", text, err)
+		}
+	}
+	if _, err := Interpret(context.Background(), cfg, "a request needing a language model", workspace()); err == nil {
+		t.Fatal("unrecognized text did not reach the configured controller")
+	}
+}
+
+func TestSpeechRequiresReadyBeforeExit(t *testing.T) {
+	err := Listen(context.Background(), config.Voice{SpeechCommand: helper(t), SpeechModel: "silent"}, func(SpeechEvent) {})
+	if err == nil || !strings.Contains(err.Error(), "before becoming ready") {
+		t.Fatalf("silent provider exit: %v", err)
+	}
+}
 func TestSpeechStream(t *testing.T) {
 	var events []SpeechEvent
 	err := Listen(context.Background(), config.Voice{SpeechCommand: helper(t), SpeechModel: "listen"}, func(e SpeechEvent) { events = append(events, e) })

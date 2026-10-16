@@ -99,6 +99,15 @@ func TestSmokeNotepadPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("close: %v", err)
 	}
+	if !isWindowAlive(nativeHandle(inst.HWND), inst.PID) {
+		t.Fatal("graceful close killed an app with a pending save dialog")
+	}
+	if closing, ok := res.(map[string]any); !ok || closing["closing"] != inst.ID {
+		t.Fatalf("pending close = %+v", res)
+	}
+	if _, err := m.Do(ctx, "smoke", Request{Action: "force-close", App: inst.ID, Confirm: true}); err != nil {
+		t.Fatalf("acknowledged force-close: %v", err)
+	}
 
 	list, _ := m.Do(ctx, "smoke", Request{Action: "list"})
 	instances, _ := list.([]Instance)

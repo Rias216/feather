@@ -6,12 +6,23 @@ if (!(Test-Path -LiteralPath "$framework/csc.exe")) {
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../internal/apphost/native_host.cs')).Path
-$version = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.Substring(0,16).ToLowerInvariant()
+$icon = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../cmd/feather/icon.ico')).Path
+# The executable embeds the app icon. Invalidate cached workers when its source,
+# icon or build recipe changes, even while an older worker is still running.
+$inputs = @($source, $icon, $PSCommandPath) | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }
+$hasher = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $digest = $hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($inputs -join "`n")))
+    $version = ([BitConverter]::ToString($digest)).Replace('-', '').Substring(0,16).ToLowerInvariant()
+} finally {
+    $hasher.Dispose()
+}
 $directory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $name = "feather-native-$version.exe"
 $output = Join-Path $directory $name
 if (!(Test-Path -LiteralPath $output)) {
 & "$framework/csc.exe" /nologo /target:exe /optimize+ "/out:$output" `
+    "/win32icon:$icon" `
     "/r:$framework/WPF/UIAutomationClient.dll" `
     "/r:$framework/WPF/UIAutomationTypes.dll" `
     "/r:$framework/WPF/WindowsBase.dll" `

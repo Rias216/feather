@@ -105,6 +105,7 @@ function setHidden(node, hidden) {
 const statusBar = document.getElementById("status");
 const composer = document.getElementById("composer");
 const overlay = document.getElementById("overlay");
+let forceCloseTarget = null;
 const probeHost = document.getElementById("probe");
 
 /** id -> { term, card, termEl, title, lastScroll, kind, frame, address, nav } */
@@ -542,7 +543,7 @@ function apply(s) {
   drawRail(s);
   drawAppContext(s);
   drawSidebar(s, !!sidebarNavigation);
-  if (menuPaneID !== null && (s.palette || s.prompt || s.welcome || s.help?.length || !(s.panes || []).some((p) => p.id === menuPaneID))) closeTileMenu();
+  if (menuPaneID !== null && (s.palette || s.prompt || s.confirmation || s.welcome || s.help?.length || !(s.panes || []).some((p) => p.id === menuPaneID))) closeTileMenu();
 
   const active = s.rail?.active ?? 0;
   if (cards.dataset.session !== String(active)) {
@@ -720,6 +721,7 @@ const mixInk = (a, b, amount) => a.map((v, i) => Math.round(v + (b[i] - v) * amo
 const ink = (rgb, alpha = 1) => `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
 
 function shadeGround(theme) {
+  if (!renderChanged(overviewSurface, [theme?.background, theme?.dim, theme?.surfaceHi])) return;
   const bg = readInk(theme?.background), dim = readInk(theme?.dim);
   ground.void = ink(mixInk(bg, [0, 0, 0], .68));
   // The ground has to sit clearly above the void or the dome has no silhouette
@@ -941,7 +943,7 @@ function plateOutline(box, radius, steps = 10) {
 }
 
 function overviewBlocked(s) {
-  return !s || !!(s.palette || s.prompt || s.welcome || s.help?.length || directoryDialog.open || document.querySelector(".git-dialog-backdrop"));
+  return !s || !!(s.palette || s.prompt || s.confirmation || forceCloseTarget || s.welcome || s.help?.length || directoryDialog.open || document.querySelector(".git-dialog-backdrop"));
 }
 
 function toggleOverview() {
@@ -2461,19 +2463,24 @@ function drawRail(s) {
   if (railList.querySelector(".rail-rename")) return;
 
   const seen = new Set();
+  let markerChanged = false;
   let cursor = railMarker.nextElementSibling;
   (strip.items || []).forEach((item, i) => {
     seen.add(i);
     let row = railRows.get(i);
     if (!row) {
-      row = document.createElement("button");
+      row = document.createElement("div");
+      row.setAttribute("role", "button");
+      row.tabIndex = 0;
       railRows.set(i, row);
     }
-    const inputs = [i, item.active, item.name, item.tiles, item.dir, item.waiting, item.busy, item.bell, item.branch, (item.states || []).join(",")];
+    const inputs = [i, item.id, item.active, item.name, item.tiles, item.dir, item.waiting, item.busy, item.bell, item.branch, (item.states || []).join(",")];
     if (renderChanged(row, inputs)) {
+      markerChanged = true;
       row.className = `rail-row${item.active ? " on" : ""}`;
       row.dataset.session = String(i);
-      row.setAttribute("title", `${item.name} · ${item.tiles} terminals · ${item.dir}`);
+      row.dataset.sessionId = item.id || "";
+      row.setAttribute("title", `${item.name} · ${item.tiles} terminals · ${item.dir} · Double-click or press F2 to rename`);
       row.setAttribute("aria-label", `${item.name}, ${item.tiles} terminals${item.waiting ? `, ${item.waiting} waiting` : ""}`);
       row.setAttribute("aria-current", item.active ? "page" : "false");
       setStyle(row, "--i", String(i));
@@ -2501,20 +2508,25 @@ function drawRail(s) {
         `</span>` +
         `</span>` +
         `<span class="rail-count">${item.tiles}</span>` +
-        `<span class="rail-x" data-session-close="${i}" role="button" ` +
+        `<span class="rail-rename-trigger" data-session-rename="${i}" role="button" tabindex="0" aria-label="Rename ${esc(item.name)}" title="Rename session · F2">${chromeIcon("pencil")}</span>` +
+        `<span class="rail-x" data-session-close="${i}" role="button" tabindex="0" aria-label="Close ${esc(item.name)}" ` +
         `title="close this session and everything running in it">×</span>`,
       );
     }
-    if (row !== cursor) railList.insertBefore(row, cursor);
+    if (row !== cursor) {
+      railList.insertBefore(row, cursor);
+      markerChanged = true;
+    }
     cursor = row.nextElementSibling;
   });
   for (const [index, row] of railRows) {
     if (seen.has(index)) continue;
     row.remove();
     railRows.delete(index);
+    markerChanged = true;
   }
 
-  scheduleRailMarker();
+  if (markerChanged) scheduleRailMarker();
 
   if (renderChanged(railFoot, [s.status?.leader])) {
     paint(
@@ -2578,6 +2590,12 @@ new ResizeObserver(scheduleRailMarker).observe(railList);
 rail.addEventListener("mousedown", (e) => {
   if (e.target.closest(".rail-rename,#rail-collapse,#rail-resize")) return;
   e.preventDefault();
+});
+
+rail.addEventListener("click", (e) => {
+  if (e.target.closest(".rail-rename,#rail-collapse,#rail-resize")) return;
+  const rename = e.target.closest("[data-session-rename]");
+  if (rename) { beginSessionRename(rename.closest("[data-session]")); return; }
 
   const create = e.target.closest("[data-session-do]");
   if (create) {
@@ -2586,11 +2604,11 @@ rail.addEventListener("mousedown", (e) => {
   }
   const close = e.target.closest("[data-session-close]");
   if (close) {
-    send({ t: "session", do: "close", index: Number(close.dataset.sessionClose) });
+    send({ t: "session", do: "close", index: Number(close.dataset.sessionClose), sessionId: close.closest("[data-session]")?.dataset.sessionId || "" });
     return;
   }
   const row = e.target.closest("[data-session]");
-  if (row) send({ t: "session", index: Number(row.dataset.session) });
+  if (row) send({ t: "session", index: Number(row.dataset.session), sessionId: row.dataset.sessionId || "" });
 });
 
 // Double-clicking a name edits it in place. A session called "session 3" is a
@@ -2599,11 +2617,17 @@ rail.addEventListener("dblclick", (e) => {
   const row = e.target.closest("[data-session]");
   if (!row) return;
   e.preventDefault();
+  beginSessionRename(row);
+});
+
+function beginSessionRename(row) {
+  if (!row) return;
   const label = row.querySelector(".rail-name");
   if (!label || label.querySelector(".rail-rename")) return;
 
   const index = Number(row.dataset.session);
-  const before = label.textContent.trim();
+  const sessionId = row.dataset.sessionId || "";
+  const before = (sessionId ? state?.rail?.items?.find(item => item.id === sessionId) : state?.rail?.items?.[index])?.name || "";
   const field = document.createElement("input");
   field.className = "rail-rename";
   field.value = before;
@@ -2621,17 +2645,20 @@ rail.addEventListener("dblclick", (e) => {
     field.remove();
     label.textContent = commit && name ? name : before;
     painted.delete(row);
-    if (commit && name && name !== before) send({ t: "session", do: "rename", index, text: name });
+    renderedInputs.delete(row);
+    if (commit && name && name !== before) send({ t: "session", do: "rename", index, sessionId, text: name });
     // Whatever happened, the next frame draws the rail from state again.
     if (state) drawRail(state);
   };
   field.addEventListener("keydown", (event) => {
     event.stopPropagation();
-    if (event.key === "Enter") finish(true);
-    if (event.key === "Escape") finish(false);
+    if (event.key === "Enter" || event.key === "Escape") {
+      event.preventDefault();
+      finish(event.key === "Enter");
+    }
   });
   field.addEventListener("blur", () => finish(true));
-});
+}
 
 // One raised key that slides between the four faces of the panel. It sits
 // beside the tab strip rather than inside it: the strip is repainted whenever a
@@ -3102,6 +3129,20 @@ sideTabs.addEventListener("keydown", (event) => {
 function drawStatus(s) {
   const status = s.status;
   drawComposer(s);
+  const focused = s.panes?.find((p) => p.focused);
+  const space = s.sidebar?.space;
+  const attention = s.sidebar?.attention;
+  // The transport sends new objects even when only terminal output changed.
+  // Compare the displayed fields before building and escaping every chip.
+  // Store values rather than object identities so in-place edits still render.
+  const inputs = [!!s.prompt, s.prompt?.targets?.length, status.mode, status.leader,
+    status.scroll, status.toast?.level, status.toast?.text, status.zoom, status.marked,
+    status.layout, focused?.id, focused?.iw, focused?.ih, attention?.pane,
+    space?.waiting, space?.busy, (status.hints || []).length, (status.chips || []).length];
+  for (const hint of status.hints || []) inputs.push(hint[0], hint[1]);
+  for (const chip of status.chips || []) inputs.push(chip.id, chip.n, chip.focused,
+    chip.exited, chip.bell, chip.activity, chip.marked, chip.accent, chip.name, chip.label, chip.icon);
+  if (!renderChanged(statusBar, inputs)) return;
   statusBar.classList.toggle("prompt", !!s.prompt);
 
   if (s.prompt) {
@@ -3141,8 +3182,6 @@ function drawStatus(s) {
         (chip.icon ? `<span>${esc(chip.icon)}</span>` : "") +
         `<span>${esc(chip.name || chip.label)}</span></button>`;
     }
-    const space = s.sidebar?.space;
-    const attention = s.sidebar?.attention;
     left += `<span class="status-divider"></span>`;
     if (attention) left += `<button class="status-action attention" data-focus="${attention.pane}" title="Focus the terminal waiting for you"><i></i>${space?.waiting || 1} waiting</button>`;
     else left += `<span class="status-health"><i></i>${space?.busy ? `${space.busy} working` : "All quiet"}</span>`;
@@ -3153,7 +3192,6 @@ function drawStatus(s) {
     right += `<span class="pill toast-${status.toast.level}">${esc(status.toast.text)}</span>`;
   }
   {
-    const focused = s.panes?.find(p => p.focused);
     if (focused) right += `<span class="status-size" title="Focused terminal: ${focused.iw} columns × ${focused.ih} rows">${focused.iw} × ${focused.ih}</span>`;
     if (status.zoom && focused) right += `<button class="status-action" data-status-restore="${focused.id}" title="Show all terminals">${chromeIcon("zoom")}Restore tiles</button>`;
     if (status.marked > 0) right += `<button class="status-action" data-cmd="prompt" title="Write a shared prompt for marked terminals">${chromeIcon("prompt")}Prompt ${status.marked}</button>`;
@@ -3175,11 +3213,12 @@ function drawComposer(s) {
     return;
   }
   const targets = s.prompt.targets || [];
+  const renaming = s.status.mode === "rename";
   const chips = targets.map((name) => `<i>${esc(name)}</i>`).join("");
   paint(
     composer,
     `<div class="composer-head">` +
-      `<b>Prompt ${targets.length} pane${targets.length === 1 ? "" : "s"}</b>` +
+      `<b>${renaming ? "Rename session" : `Prompt ${targets.length} pane${targets.length === 1 ? "" : "s"}`}</b>` +
       `<span class="composer-targets">${chips}</span>` +
       `</div>` +
       `<div class="composer-line">` +
@@ -3190,9 +3229,8 @@ function drawComposer(s) {
         : "") +
       `</span></div>` +
       `<div class="composer-foot">` +
-      `<span><kbd>↵</kbd> send</span>` +
-      `<span><kbd>alt</kbd><kbd>↵</kbd> without a return</span>` +
-      `<span><kbd>↑</kbd> earlier prompts</span>` +
+      `<span><kbd>↵</kbd> ${renaming ? "save name" : "send"}</span>` +
+      (renaming ? "" : `<span><kbd>alt</kbd><kbd>↵</kbd> without a return</span><span><kbd>↑</kbd> earlier prompts</span>`) +
       `<span class="grow"></span>` +
       `<span><kbd>esc</kbd> cancel</span>` +
       `</div>`,
@@ -3229,6 +3267,14 @@ statusBar.addEventListener("click", (e) => {
 // ---------------------------------------------------------------------------
 
 function drawOverlay(s) {
+  if (forceCloseTarget && (forceCloseTarget.session !== s.sidebar?.appSession || !(s.sidebar?.appInstances || []).some(app => app.id === forceCloseTarget.id))) forceCloseTarget = null;
+  const confirmation = forceCloseTarget ? { title: `Force close ${forceCloseTarget.name}?`, text: "This terminates the application and its child processes immediately. Unsaved changes will be lost.", confirmLabel: "Force close" } : s.confirmation;
+  if (confirmation) {
+    setHidden(overlay, false);
+    const action = forceCloseTarget ? "data-force-confirm" : "data-confirm";
+    if (paint(overlay, `<section class="panel confirmation" role="alertdialog" aria-modal="true" aria-labelledby="confirmation-title"><div class="panel-head"><b id="confirmation-title">${esc(confirmation.title)}</b></div><p>${esc(confirmation.text)}</p><div class="panel-foot"><button type="button" ${action}="cancel" data-confirmation-id="${esc(confirmation.id || "")}">Cancel</button><button type="button" class="confirmation-accept" ${action}="accept" data-confirmation-id="${esc(confirmation.id || "")}">${esc(confirmation.confirmLabel)}</button></div></section>`)) overlay.querySelector(`[${action}="cancel"]`)?.focus();
+    return;
+  }
   if (s.palette) {
     setHidden(overlay, false);
     if (paint(overlay, paletteHTML(s.palette))) {
@@ -3373,16 +3419,34 @@ function typingInChrome() {
   if (!at || at.classList?.contains("xterm-helper-textarea")) return false;
   if (at.closest?.("#browser-host") && !(state?.sidebar?.open && state.sidebar.tab === "browser")) return false;
   if (at.closest?.("#app-host") && !(state?.sidebar?.open && state.sidebar.tab === "app")) return false;
-  return !!at.closest?.("input,textarea,select,#browser-host,#app-host,#directory-dialog,#tile-menu,.tile-menu-trigger,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,#side-tabrail button,button[data-tab],[data-window],[data-row],#rail-collapse,#rail-resize,#side-resize,#status button");
+  return !!at.closest?.("input,textarea,select,#browser-host,#app-host,#directory-dialog,#tile-menu,.tool,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,#side-tabrail button,button[data-tab],[data-window],[data-row],#rail button,[data-session],[data-session-do],[data-session-close],[data-session-rename],#rail-resize,#side-resize,#status button,[data-confirm],[data-force-confirm]");
 }
 
 document.addEventListener(
   "keydown",
   (e) => {
+    if ((state?.confirmation || forceCloseTarget) && e.key === "Escape") {
+      e.preventDefault(); e.stopPropagation();
+      if (forceCloseTarget) { forceCloseTarget = null; drawOverlay(state); appViewport.focus(); }
+      else send({ t: "confirm", confirm: false, confirmationId: state.confirmation.id });
+      return;
+    }
+    if ((state?.confirmation || forceCloseTarget) && e.key === "Tab") {
+      e.preventDefault(); e.stopPropagation();
+      const choices = [...overlay.querySelectorAll("button")];
+      const index = choices.indexOf(document.activeElement);
+      choices[(index + (e.shiftKey ? -1 : 1) + choices.length) % choices.length]?.focus();
+      return;
+    }
     if (voicePanel.key(e)) return;
     if (overviewKey(e)) return;
     if (e.target?.closest?.("[data-git-ui]")) return;
-    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,.app-back,#side-tabrail button,button[data-tab],#side-head [data-cmd],#rail-collapse,#status button");
+    const sessionRow = e.target?.closest?.("[data-session]");
+    if (e.target?.closest?.(".rail-rename")) return;
+    if (sessionRow && e.key === "F2" && !e.target.closest(".rail-rename")) {
+      e.preventDefault(); e.stopPropagation(); beginSessionRename(sessionRow); return;
+    }
+    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,.app-back,#side-tabrail button,button[data-tab],#side-head [data-cmd],#rail-collapse,[data-session-do],[data-session-close],[data-session-rename],[data-session],.tool[data-do],#status button,[data-confirm],[data-force-confirm]");
     if (navigation && (e.key === "Enter" || e.key === " ") && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       e.stopPropagation();
@@ -3421,6 +3485,7 @@ document.addEventListener(
       return;
     }
     if (MODIFIER_KEYS.has(e.key)) return;
+    if (forceCloseTarget) { e.preventDefault(); e.stopPropagation(); return; }
     if (typingInChrome()) return;
 
     // Terminal conventions: the plain chords belong to the program running in
@@ -3582,6 +3647,7 @@ cards.addEventListener(
 // An overlay is a modal thing, so it behaves like one: a row runs, the scrim
 // closes, and a click on the panel itself does neither.
 overlay.addEventListener("mousedown", (e) => {
+  if (e.target.closest("[data-confirm],[data-force-confirm]")) return;
   e.preventDefault();
   const row = e.target.closest("[data-index]");
   if (row && state?.palette) {
@@ -3590,10 +3656,25 @@ overlay.addEventListener("mousedown", (e) => {
   }
   if (!e.target.closest(".panel")) dismissOverlay();
 });
+overlay.addEventListener("click", (e) => {
+  const force = e.target.closest("[data-force-confirm]");
+  if (force) {
+    const target = forceCloseTarget;
+    forceCloseTarget = null;
+    if (target && force.dataset.forceConfirm === "accept" && target.session === appSession && appById(target.id)?.canForceClose) appSend({ action: "force-close", confirm: true }, target.id);
+    if (state) drawOverlay(state);
+    appViewport.focus();
+    return;
+  }
+  const choice = e.target.closest("[data-confirm]");
+  if (choice) send({ t: "confirm", confirm: choice.dataset.confirm === "accept", confirmationId: choice.dataset.confirmationId });
+});
 
 // Escape is what every overlay already listens for, so closing by clicking away
 // is the same gesture arriving from somewhere else.
 function dismissOverlay() {
+  if (forceCloseTarget) { forceCloseTarget = null; if (state) drawOverlay(state); return; }
+  if (state?.confirmation) { send({ t: "confirm", confirm: false, confirmationId: state.confirmation.id }); return; }
   send({ t: "key", key: "Escape", ctrl: false, alt: false, shift: false, meta: false });
 }
 
@@ -3723,7 +3804,7 @@ const browserSend = (request, tab = activeTab) => {
 
 function syncBrowserSidebar(s) {
   const side = s.sidebar || {};
-  if (browserSession !== side.browserSession) {
+  if (browserSession !== (side.browserSession || "")) {
     browserSession = side.browserSession || "";
     activeTab = browserOwner = "";
     browserFrames.clear();
@@ -3770,9 +3851,11 @@ function syncBrowserSidebar(s) {
 
   // One chip per instance. The agent's name alone is enough until it opens a
   // second page; then the chips have to say which is which.
+  const tabInputs = [activeTab];
+  for (const t of tabs) tabInputs.push(t.id, t.owner, t.label, t.url, t.title, t.index, t.marks);
   const perOwner = {};
   for (const t of tabs) perOwner[t.owner] = (perOwner[t.owner] || 0) + 1;
-  paint(
+  if (renderChanged(browserTabsEl, tabInputs)) paint(
     browserTabsEl,
     tabs
       .map(
@@ -3924,6 +4007,7 @@ appHost.innerHTML =
   `<form id="app-open" class="app-open"><input id="app-open-target" placeholder="Executable, window title or PID" aria-label="Executable, window title or PID" required><select id="app-launch-mode" aria-label="App launch mode"><option value="isolated">Private desktop</option><option value="compatibility">Compatibility</option></select><button id="app-launch" type="submit">Launch</button><button id="app-attach" type="button" title="Attach an existing window in compatibility mode">Attach</button></form>` +
   `<div id="app-recents" class="app-recents" aria-label="Recently launched apps"></div>` +
   `<p id="app-isolation" class="app-isolation" role="status">Private desktop keeps windows, focus and input away from your desktop. Apps retain file and network access.</p>` +
+  `<div id="app-close-notice" class="app-close-notice" role="status" hidden><span>Close requested. Complete any Save or Cancel dialog in the preview.</span><button id="app-keep-open" type="button" title="Dismiss this notice after cancelling the close inside the application">Dismiss notice</button><button id="app-force-close" type="button">Force close…</button></div>` +
   `<div class="app-view" id="app-viewport" tabindex="0" aria-label="Native application view">` +
   `<canvas id="app-canvas" hidden></canvas>` +
   `<img id="app-image" draggable="false" alt="App frame" hidden>` +
@@ -3945,6 +4029,15 @@ const appCtx = appCanvas ? appCanvas.getContext("2d") : null;
 const appImage = appHost.querySelector("#app-image");
 const appBlank = appHost.querySelector("#app-blank");
 const appTabsEl = appHost.querySelector("#agent-app-tabs");
+const appCloseNotice = appHost.querySelector("#app-close-notice");
+const appForceClose = appHost.querySelector("#app-force-close");
+appHost.querySelector("#app-keep-open").addEventListener("click", () => { if (activeApp) appSend({ action: "cancel-close" }); });
+appForceClose.addEventListener("click", () => {
+  const app = appById(activeApp);
+  if (!app?.canForceClose) return;
+  forceCloseTarget = { id: app.id, name: app.title || app.name || "application", session: appSession };
+  if (state) drawOverlay(state);
+});
 const appPins = appHost.querySelector("#app-pins");
 const appCursor = appHost.querySelector("#app-cursor");
 const appCursorBadge = appHost.querySelector("#app-cursor-badge");
@@ -4188,7 +4281,7 @@ function resetAppFrame() {
 
 function syncAppSidebar(s) {
   const side = s.sidebar || {};
-  if (appSession !== side.appSession) {
+  if (appSession !== (side.appSession || "")) {
     appSession = side.appSession || "";
     activeApp = previousApp = appOwner = "";
     appShown = "";
@@ -4291,6 +4384,9 @@ function syncAppSidebar(s) {
     activeApp = apps.find((a) => a.active)?.id || apps[0]?.id || "";
   }
   appInspectBtn.disabled = !activeApp || appInspectRequests.has(activeApp);
+  const closingApp = appById(activeApp);
+  setHidden(appCloseNotice, !closingApp?.closing);
+  appForceClose.hidden = !closingApp?.canForceClose;
   appFitBtn.disabled = !activeApp;
   appFitBtn.setAttribute("aria-pressed", String(appFitSizes.has(activeApp)));
   const markedApp = !!appElements.get(activeApp)?.length;
@@ -4315,7 +4411,7 @@ function syncAppSidebar(s) {
           `${chromeIcon("app")}<span class="app-tab-title">${esc(a.title || a.name || "App")}</span>` +
           (a.marks ? `<em class="app-marks" title="${a.marks} controls marked">${a.marks}</em>` : "") +
           `</button>` +
-          `<button class="app-tab-x" data-close-app="${esc(a.id)}" aria-label="Close app" title="Close app">${chromeIcon("close")}</button></span>`
+          `<button class="app-tab-x" data-close-app="${esc(a.id)}" aria-label="Close app" title="${a.closing ? "Close requested · finish any save dialog" : "Close app"}"${a.closing ? " disabled" : ""}>${chromeIcon("close")}</button></span>`
       )
       .join("")
   );
@@ -4828,24 +4924,8 @@ appTabsEl.addEventListener("click", (e) => {
   const closeBtn = e.target.closest("[data-close-app]");
   if (closeBtn) {
     const id = closeBtn.dataset.closeApp;
-    if (id) {
-      appFrames.delete(id);
-      appFrameInfo.delete(id);
-      resetAppInput();
-      appElements.delete(id);
-      if (appFrameTab === id) resetAppFrame();
-      if (activeApp === id) {
-        resetAppDecode();
-        activeApp = "";
-        previousApp = "";
-        appShown = "";
-        appMarksShown = null;
-        if (appImage.getAttribute("src")) appImage.removeAttribute("src");
-        if (appCanvas && appCtx) appCtx.clearRect(0, 0, appCanvas.width, appCanvas.height);
-        setHidden(appCanvas || appImage, true);
-        setHidden(appBlank, false);
-        paint(appPins, "");
-      }
+    if (id && !closeBtn.disabled) {
+      if (activeApp !== id) [...appTabsEl.querySelectorAll("[data-app-id]")].find(button => button.dataset.appId === id)?.click();
       appSend({ action: "close" }, id);
     }
     return;
@@ -5044,6 +5124,10 @@ cards.addEventListener("click", (event) => {
   if (event.detail !== 0) return;
   const trigger = event.target.closest(".tile-menu-trigger");
   if (trigger) openTileMenu(Number(trigger.dataset.menu), trigger);
+  else {
+    const tool = event.target.closest(".tool[data-tile][data-do]");
+    if (tool) send({ t: "tile", id: Number(tool.dataset.tile), do: tool.dataset.do });
+  }
 });
 
 // Clicking an address bar means "I am about to type a different address", the
@@ -5062,9 +5146,7 @@ browserAddress.addEventListener("keydown", (e) => {
   navigateBrowser();
 });
 function navigateBrowser() {
-  let url = browserAddress.value.trim();
-  if (url && !/^[a-z]+:/i.test(url)) url = "https://" + url;
-  browserSend({ action: "open", url });
+  browserSend({ action: "open", url: browserAddress.value.trim() });
 }
 
 browserHost.addEventListener("click", (e) => {
@@ -5300,6 +5382,10 @@ function browserFeedback(text) {
 function renderBrowserNotes() {
   const tab = tabById(activeTab);
   const notes = tab?.notes || [];
+  const inputs = [activeTab, tab?.open, tab?.url, tab?.width, tab?.height, tab?.scrollX, tab?.scrollY, notes.length];
+  for (const n of notes) inputs.push(n.id, n.text, n.url, n.missing, n.width, n.height,
+    n.x, n.y, n.boxWidth, n.boxHeight, n.kind, n.tag, n.elementText);
+  if (!renderChanged(browserNotesList, inputs)) return;
   const count = browserHost.querySelector("#browser-note-count");
   count.textContent = String(notes.length);
   setHidden(count, notes.length === 0);

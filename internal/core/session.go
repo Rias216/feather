@@ -49,12 +49,16 @@ const (
 	// ModeWelcome is the first-run introduction: what feather is for, which
 	// agents it can see, and the three keys worth knowing.
 	ModeWelcome
+	// ModeConfirm asks before replacing a running workspace.
+	ModeConfirm
+	// ModeRename edits the active session's name without sending text to a pane.
+	ModeRename
 )
 
 // IsOverlay reports whether the mode draws a panel over the tiles, which is
 // also when the mouse belongs to feather rather than to any pane.
 func (m Mode) IsOverlay() bool {
-	return m == ModePalette || m == ModeHelp || m == ModeWelcome
+	return m == ModePalette || m == ModeHelp || m == ModeWelcome || m == ModeConfirm || m == ModeRename
 }
 
 type Level int
@@ -144,6 +148,7 @@ type Session struct {
 	DirectoryTarget  tiling.ID
 	DirectoryConfirm bool
 	DirectoryValue   string
+	Confirmation     *Confirmation
 	Cfg              *config.Config
 	Panes            []*Pane
 	Root             *tiling.Node
@@ -724,6 +729,29 @@ func (s *Session) OpenAgent(name string, axis *tiling.Axis) (tiling.ID, error) {
 	return s.Open(spec, s.AgentAccent(name), axis)
 }
 
+// SplitFocused repeats the actual runnable command, including an explicit
+// restart directory, rather than resolving its display label as a config name.
+func (s *Session) SplitFocused(axis *tiling.Axis) (tiling.ID, error) {
+	p := s.Focused()
+	if p == nil {
+		return s.OpenAgent("shell", axis)
+	}
+	spec := p.Spec
+	if spec.Kind == KindBrowser {
+		return s.OpenBrowser(spec.URL, axis)
+	}
+	spec.Name = ""
+	spec.Dir = p.WorkDir()
+	spec.Argv = append([]string(nil), spec.Argv...)
+	if spec.Env != nil {
+		spec.Env = make(map[string]string, len(p.Spec.Env))
+		for key, value := range p.Spec.Env {
+			spec.Env[key] = value
+		}
+	}
+	return s.Open(spec, p.Accent, axis)
+}
+
 // OpenPreset replaces the whole layout with a named one.
 func (s *Session) OpenPreset(name string) error {
 	preset, ok := s.Cfg.Preset(name)
@@ -884,6 +912,14 @@ func (s *Session) Close(id tiling.ID) {
 	s.Zoom = false
 	s.LayoutHint = nil
 	if s.Root == nil {
+		if s.sessions != nil {
+			for index, session := range s.sessions.All() {
+				if session == s {
+					s.sessions.Close(index)
+					return
+				}
+			}
+		}
 		s.Quit = true
 	}
 	s.Relayout()
@@ -1041,6 +1077,9 @@ func (s *Session) OnResize(area image.Rectangle) {
 }
 
 func (s *Session) OnPaste(text string) {
+	if s.Mode == ModeConfirm {
+		return
+	}
 	if s.DirectoryMode != "" {
 		if !s.DirectoryConfirm {
 			for _, r := range text {
@@ -1053,7 +1092,7 @@ func (s *Session) OnPaste(text string) {
 		return
 	}
 	switch s.Mode {
-	case ModePrompt:
+	case ModePrompt, ModeRename:
 		if s.Editor != nil {
 			for _, r := range text {
 				if !unicode.IsControl(r) {
@@ -1100,6 +1139,10 @@ func (s *Session) OnKey(ev uv.KeyPressEvent) {
 		s.keyPalette(ev)
 	case ModePrompt:
 		s.keyPrompt(ev)
+	case ModeConfirm:
+		s.keyConfirmation(ev)
+	case ModeRename:
+		s.keyRename(ev)
 	}
 }
 
@@ -1147,6 +1190,8 @@ func leaderAction(key string) (Action, bool) {
 	switch key {
 	case "S":
 		return Action{Kind: ActSessionNew}, true
+	case "f2":
+		return Action{Kind: ActSessionRename}, true
 	case ".", "]":
 		return Action{Kind: ActSessionStep, N: 1}, true
 	case ",":

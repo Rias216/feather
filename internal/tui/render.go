@@ -77,7 +77,7 @@ func Draw(scr uv.Screen, s *core.Session) (cursor image.Point, showCursor bool) 
 	drawSidebar(scr, s, s.SidebarRect())
 
 	bar := image.Rect(area.Min.X, area.Max.Y-1, area.Max.X, area.Max.Y)
-	if s.Mode == core.ModePrompt {
+	if s.Mode == core.ModePrompt || s.Mode == core.ModeRename {
 		cursor, showCursor = drawPrompt(scr, s, bar)
 	} else {
 		drawStatus(scr, s, bar)
@@ -103,6 +103,15 @@ func Draw(scr uv.Screen, s *core.Session) (cursor image.Point, showCursor bool) 
 		showCursor = false
 	case core.ModeWelcome:
 		drawWelcome(scr, s, area, theme)
+		showCursor = false
+	case core.ModeConfirm:
+		if pending := s.Confirmation; pending != nil {
+			inner := panel(scr, area, pending.Title, 76, 8, theme)
+			if !inner.Empty() {
+				drawSpans(scr, inner.Min.X, inner.Min.Y+1, []span{sp(truncate(scr, pending.Text, inner.Dx()), fg(theme.Text))}, inner.Dx())
+				drawSpans(scr, inner.Min.X, inner.Max.Y-1, []span{sp("y: "+pending.ConfirmLabel+"   n / esc: Cancel", fg(theme.Accent))}, inner.Dx())
+			}
+		}
 		showCursor = false
 	}
 	return cursor, showCursor
@@ -379,6 +388,9 @@ func drawPrompt(scr uv.Screen, s *core.Session, bar image.Rectangle) (image.Poin
 		if s.DirectoryConfirm {
 			names = []string{"Stop process? y / n"}
 		}
+	}
+	if s.Mode == core.ModeRename {
+		names = []string{"Rename session · enter: save · esc: cancel"}
 	}
 	to := " → " + strings.Join(names, ", ") + " "
 	toWidth := min(width(scr, to), bar.Dx()/2)

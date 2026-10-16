@@ -72,11 +72,12 @@ func gitReply(msg inbound, message string) map[string]any {
 func (b *bridge) queueGit(msg inbound) {
 	if strings.TrimSpace(msg.RequestID) == "" || len(msg.RequestID) > 128 ||
 		len(msg.Root) > 32768 || len(msg.Path) > 32768 || len(msg.Text) > 65536 || len(msg.Session) > 128 ||
-		len(msg.Action) > 64 || len(msg.ExpectedBranch) > 1024 || len(msg.ExpectedUpstream) > 2048 || len(msg.ExpectedHead) > 128 {
+		len(msg.Action) > 64 || len(msg.Remote) > 2048 || len(msg.ExpectedBranch) > 1024 || len(msg.ExpectedUpstream) > 2048 || len(msg.ExpectedHead) > 128 {
 		b.emit("feather:git", gitReply(msg, "invalid git request"))
 		return
 	}
-	if msg.Action != "refresh" && msg.Action != "diff" && msg.Action != "branches" && msg.ExpectedBranch == "" {
+	readOnly := msg.Action == "refresh" || msg.Action == "diff" || msg.Action == "branches" || msg.Action == "history" || msg.Action == "commit-show" || msg.Action == "stashes" || msg.Action == "stash-show" || msg.Action == "remotes"
+	if !readOnly && msg.ExpectedBranch == "" {
 		b.emit("feather:git", gitReply(msg, "refresh the repository before making changes"))
 		return
 	}
@@ -140,6 +141,7 @@ func (b *bridge) gitLoop(ctx context.Context, queue <-chan gitJob) {
 				msg := job.Message
 				result, err = execute(ctx, msg.Root, repo.Request{
 					Action: msg.Action, Path: msg.Path, Staged: msg.Staged, Text: msg.Text, Create: msg.Create,
+					Combined: msg.Combined, Remote: msg.Remote,
 					ExpectedBranch: msg.ExpectedBranch, ExpectedUpstream: msg.ExpectedUpstream, ExpectedHead: msg.ExpectedHead,
 				})
 			}
@@ -166,6 +168,15 @@ func (b *bridge) completeGit(job gitJob, result repo.Result, err error) {
 	response["output"] = result.Output
 	if result.Branches != nil {
 		response["branches"] = result.Branches
+	}
+	if result.Commits != nil {
+		response["commits"] = result.Commits
+	}
+	if result.Stashes != nil {
+		response["stashes"] = result.Stashes
+	}
+	if result.Remotes != nil {
+		response["remotes"] = result.Remotes
 	}
 	if result.Status != nil {
 		b.sessions.SetRepoStatus(*result.Status)

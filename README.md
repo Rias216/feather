@@ -75,10 +75,18 @@ Naming several agents on one command line gives them equal space — columns for
 two or three, a grid for four or more. Splitting by hand halves whichever pane
 you split from, the way a multiplexer does.
 
-On Windows, `--gui` detaches into its own top-level process — one feather in
-Task Manager — and the terminal returns at once. Set `FEATHER_DETACHED=1` to
-keep the window attached to its console instead. The terminal UI always stays
-in the console it was started from.
+On Windows, `--gui` detaches into its own `feather.exe` process and the terminal
+returns at once. End that process in Task Manager or Process Hacker to close
+its entire process tree, including WebView2, sidebar browsers and launched
+agents and apps. Feather and its native helper carry the Feather icon.
+WebView2 requires separate child processes; Windows controls their visual
+grouping in Task Manager. Each Feather instance owns its browser processes,
+so ending one instance leaves other instances running.
+
+Set `FEATHER_DETACHED=1` to keep the window attached to its console instead.
+The terminal UI always stays in the console it was started from. If a restrictive
+process sandbox prevents Windows job ownership, Feather keeps running with normal
+session cleanup and records the limitation in `%LOCALAPPDATA%\feather\process.log`.
 
 ## Keys
 

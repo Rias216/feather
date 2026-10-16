@@ -22,7 +22,9 @@ type Request struct {
 	Action           string
 	Path             string
 	Staged           bool
+	Combined         bool
 	Text             string
+	Remote           string
 	Create           bool
 	ExpectedBranch   string
 	ExpectedUpstream string
@@ -40,6 +42,9 @@ type Result struct {
 	Diff      string
 	Truncated bool
 	Branches  []Branch
+	Commits   []Commit
+	Stashes   []Stash
+	Remotes   []string
 	Output    string
 	Status    *Status
 }
@@ -59,7 +64,7 @@ func SameRoot(a, b string) bool {
 // Execute request.
 func Execute(parent context.Context, root string, request Request) (result Result, err error) {
 	limit := 20 * time.Second
-	if request.Action == "fetch" || request.Action == "pull" || request.Action == "push" {
+	if request.Action == "fetch" || request.Action == "pull" || request.Action == "push" || request.Action == "publish" {
 		limit = 45 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(parent, limit)
@@ -70,7 +75,7 @@ func Execute(parent context.Context, root string, request Request) (result Resul
 	}
 	root = canonical
 	switch request.Action {
-	case "stage", "unstage", "commit", "checkout", "fetch", "pull", "push":
+	case "stage", "unstage", "commit", "checkout", "fetch", "pull", "push", "publish", "stash-save", "stash-apply":
 		defer func() {
 			status := ReadContext(parent, root)
 			result.Status = &status
@@ -96,10 +101,27 @@ func Execute(parent context.Context, root string, request Request) (result Resul
 		if path == "" {
 			return result, fmt.Errorf("select a file to preview")
 		}
-		return readDiff(ctx, root, path, request.Staged)
+		return readDiffVersion(ctx, root, path, request.Staged, request.Combined)
 	case "branches":
 		result.Branches, err = readBranches(ctx, root)
 		return result, err
+	case "history":
+		result.Commits, result.Truncated, err = readHistory(ctx, root)
+		return result, err
+	case "commit-show":
+		return readCommit(ctx, root, request.Text)
+	case "stashes":
+		result.Stashes, err = readStashes(ctx, root)
+		return result, err
+	case "stash-show":
+		return readStash(ctx, root, request.Text)
+	case "remotes":
+		result.Remotes, err = readRemotes(ctx, root)
+		return result, err
+	case "stash-save", "stash-apply":
+		command, err = stashMutation(ctx, root, request)
+	case "publish":
+		command, err = publish(ctx, root, request)
 	case "stage":
 		paths, pathErr := changePaths(ctx, root, path)
 		if pathErr != nil {
@@ -124,7 +146,7 @@ func Execute(parent context.Context, root string, request Request) (result Resul
 		if strings.TrimSpace(request.Text) == "" || len(request.Text) > 65536 || strings.ContainsRune(request.Text, 0) {
 			return result, fmt.Errorf("enter a commit message up to 64 KiB")
 		}
-		status := ReadContext(ctx, root)
+		status := readContext(ctx, root, false)
 		if status.Err != "" {
 			return result, errors.New(status.Err)
 		}
@@ -148,7 +170,7 @@ func Execute(parent context.Context, root string, request Request) (result Resul
 		if request.Action == "pull" {
 			command, err = pull(ctx, root, request, remote, ref)
 		} else {
-			status := ReadContext(ctx, root)
+			status := readContext(ctx, root, false)
 			if err := checkExpected(status, request); err != nil {
 				return result, err
 			}
@@ -186,7 +208,10 @@ func checkExpected(status Status, request Request) error {
 
 func runMutation(ctx context.Context, root string, request Request, input io.Reader, args ...string) (commandResult, error) {
 	if request.ExpectedBranch != "" {
-		if err := checkExpected(ReadContext(ctx, root), request); err != nil {
+		// Guards need fresh branch/index/worktree state, but never display the
+		// optional line counts. Save diff processes and untracked file reads for
+		// the single decorated status returned after the action.
+		if err := checkExpected(readContext(ctx, root, false), request); err != nil {
 			return commandResult{}, err
 		}
 	}
@@ -194,7 +219,7 @@ func runMutation(ctx context.Context, root string, request Request, input io.Rea
 }
 
 func pull(ctx context.Context, root string, request Request, remote, ref string) (commandResult, error) {
-	before := ReadContext(ctx, root)
+	before := readContext(ctx, root, false)
 	if err := checkExpected(before, request); err != nil {
 		return commandResult{}, err
 	}
@@ -219,7 +244,7 @@ func pull(ctx context.Context, root string, request Request, remote, ref string)
 	if err != nil {
 		return commandResult{}, err
 	}
-	after := ReadContext(ctx, root)
+	after := readContext(ctx, root, false)
 	if err := checkExpected(after, request); err != nil {
 		return commandResult{}, err
 	}
@@ -321,6 +346,10 @@ func changePaths(ctx context.Context, root, path string) ([]string, error) {
 }
 
 func readDiff(ctx context.Context, root, path string, staged bool) (Result, error) {
+	return readDiffVersion(ctx, root, path, staged, false)
+}
+
+func readDiffVersion(ctx context.Context, root, path string, staged, combined bool) (Result, error) {
 	status := readContext(ctx, root, false)
 	if status.Err != "" {
 		return Result{}, errors.New(status.Err)
@@ -356,7 +385,15 @@ func readDiff(ctx context.Context, root, path string, staged bool) (Result, erro
 		}
 	}
 	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--unified=3"}
-	if staged {
+	if combined {
+		if status.Head == "" {
+			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path))); os.IsNotExist(err) {
+				return Result{}, nil
+			}
+			return untrackedDiff(root, path)
+		}
+		args = append(args, "HEAD")
+	} else if staged {
 		args = append(args, "--cached")
 	}
 	args = append(args, "--")

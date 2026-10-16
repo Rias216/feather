@@ -11,6 +11,7 @@ const source = fs.readFileSync(require.main === module ? process.argv[2] : path.
 
 function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false, realGit = false, clipboardReader = async () => "", storage = new Map(), onSend = null, recordWrites = true } = {}) {
   const counts = { html: 0, styles: 0, layout: 0, focus: 0, blur: 0, resize: 0, src: 0 };
+  const renderWork = { escapes: 0, text: 0 };
   const events = new Map();
   const windowEvents = new Map();
   const windowActions = [];
@@ -56,6 +57,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       this.htmlWrites = 0;
       this._html = "";
       this._text = "";
+      this._content = [];
       this._class = new Set();
       this.rect = { left: 0, top: 0, width: 640, height: 480 };
       this.style = new Proxy({ setProperty: (name, value) => {
@@ -85,10 +87,12 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       this._html = value;
       for (const child of this.children) child.parentNode = null;
       this.children = [];
+      this._text = "";
+      this._content = [];
       const stack = [this];
       for (const token of value.match(/<[^>]+>|[^<]+/g) || []) {
         if (token.startsWith("</")) { if (stack.length > 1) stack.pop(); continue; }
-        if (!token.startsWith("<")) { stack.at(-1)._text += token; continue; }
+        if (!token.startsWith("<")) { stack.at(-1)._text += token; stack.at(-1)._content.push(token); continue; }
         const match = token.match(/^<([\w-]+)/);
         if (!match) continue;
         const child = new Element(match[1]);
@@ -108,8 +112,8 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       }
     }
     get innerHTML() { return this._html; }
-    set textContent(value) { this._text = value; this.children = []; }
-    get textContent() { return this._text + this.children.map((child) => child.textContent).join(""); }
+    set textContent(value) { renderWork.text++; this._text = value; for (const child of this.children) child.parentNode = null; this.children = []; this._content = [value]; }
+    get textContent() { return this._content.map(part => typeof part === "string" ? part : part.textContent).join(""); }
     set src(value) { counts.src++; this.attributes.src = value; }
     get src() { return this.attributes.src || ""; }
     // Canvas stub: the overview paints its dome on one, and the tests care that
@@ -152,6 +156,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       const at = before ? this.children.indexOf(before) : this.children.length;
       assert.ok(at >= 0);
       this.children.splice(at, 0, child);
+      this._content.splice(before ? this._content.indexOf(before) : this._content.length, 0, child);
       child.parentNode = this;
       return child;
     }
@@ -159,6 +164,8 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
       if (this.parentNode) {
         const siblings = this.parentNode.children;
         siblings.splice(siblings.indexOf(this), 1);
+        const content = this.parentNode._content;
+        content.splice(content.indexOf(this), 1);
         this.parentNode = null;
       }
     }
@@ -344,6 +351,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
   };
   const context = vm.createContext({
     document,
+    renderWork,
     localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     window: {
       Terminal, innerWidth: 1400, innerHeight: 900,
@@ -401,11 +409,13 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
     vm.runInContext(gitSource, context);
     context.gitWork = gitWork;
     vm.runInContext(`const originalReviewDiffHTML = reviewDiffHTML;
-      reviewDiffHTML = (diff) => { gitWork.diffs++; gitWork.lines += diff.split("\\n").length; return originalReviewDiffHTML(diff); };`, context);
+      reviewDiffHTML = (diff, ...args) => { gitWork.diffs++; gitWork.lines += diff.split("\\n").length; return originalReviewDiffHTML(diff, ...args); };`, context);
   }
   const voiceSource = fs.readFileSync(path.join(__dirname, "..", "assets", "voice.js"), "utf8").replace("export function createVoicePanel", "function createVoicePanel");
   vm.runInContext(voiceSource, context);
   vm.runInContext(source + `
+const originalEscapeHTML = esc;
+esc = (value) => { renderWork.escapes++; return originalEscapeHTML(value); };
 measuredFont = fontIdentity({ family: "monospace", size: 14 });
 globalThis.frontend = { apply, write, panes, early, outputViewer, drawSidebar, resizeBrowser, browserFrames, gitPanel, voicePanel,
   hello, measureCell, loadTerminalFont, syncConfiguredFont, overview, openOverview, closeOverview, fitOverview, zoomOverview, overviewKey, selectOverview, pasteClipboard, get state() { return state; } };`, context);
@@ -421,7 +431,7 @@ globalThis.frontend = { apply, write, panes, early, outputViewer, drawSidebar, r
     throw new Error("timer loop");
   };
   return {
-    ...context.frontend, document, counts, sent, gitCalls, gitWork, terminals, images, advance, windowActions, fontLoads, pendingFonts, reports, mediaQueries, animations,
+    ...context.frontend, document, counts, renderWork, sent, gitCalls, gitWork, terminals, images, advance, windowActions, fontLoads, pendingFonts, reports, mediaQueries, animations,
     setReducedMotion(matches) {
       motionQuery.matches = matches;
       for (const listener of motionListeners) listener({ matches });
@@ -439,7 +449,10 @@ globalThis.frontend = { apply, write, panes, early, outputViewer, drawSidebar, r
     dispatchWindow: (name, event = {}) => (windowEvents.get(name) || []).forEach((fn) => fn(event)),
     dispatch: (node, name, event = {}) => (node.listeners.get(name) || []).forEach((fn) => fn(event)),
     resize: (node) => observers.filter((observer) => observer.nodes.includes(node)).forEach((observer) => observer.callback()),
-    resetCounts: () => Object.keys(counts).forEach((key) => { counts[key] = 0; }),
+    resetCounts: () => {
+      Object.keys(counts).forEach((key) => { counts[key] = 0; });
+      Object.keys(renderWork).forEach((key) => { renderWork[key] = 0; });
+    },
   };
 }
 
@@ -516,7 +529,7 @@ const openMenu = (app, id = 1) => {
   return byID(app, "tile-menu");
 };
 const press = (app, key) => app.dispatch(app.document, "keydown", { key, preventDefault() {}, stopPropagation() {} });
-const test = (name, run) => { if (require.main !== module || process.argv.includes("--git-benchmark")) return; run(); console.log(`PASS ${name}`); };
+const test = (name, run) => { if (require.main !== module || process.argv.includes("--git-benchmark") || process.argv.includes("--benchmark")) return; run(); console.log(`PASS ${name}`); };
 
 function overviewState() {
   const first = pane(1), hidden = pane(2), other = pane(3);
@@ -557,6 +570,7 @@ test("voice hands-free stop discards late transcripts and commands", () => {
   byID(app, "voice-auto").checked = true;
   app.dispatch(byID(app, "voice-listen"), "click");
   const listen = app.sent.find((m) => m.do === "listen");
+  app.emit("feather:voice", { requestId: listen.requestId, type: "ready" });
   app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "layout grid" });
   assert.equal(app.sent.filter((m) => m.do === "run").length, 1);
   app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "Stop listening." });
@@ -586,6 +600,7 @@ test("voice switches modes by speech without reopening the microphone", () => {
   byID(app, "voice-auto").checked = true;
   app.dispatch(byID(app, "voice-listen"), "click");
   const listen = app.sent.find((m) => m.do === "listen");
+  app.emit("feather:voice", { requestId: listen.requestId, type: "ready" });
   app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "Dictation mode." });
   app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "Explain this code" });
   const dictate = app.sent.find((m) => m.do === "dictate");
@@ -739,10 +754,15 @@ test("overview respects modal state and removes closed terminals", () => {
 });
 
 if (process.argv.includes("--benchmark")) {
-  for (const workload of ["idle4", "idle64", "activity64", "focus16", "resize16", "app-idle", "browser-idle"]) {
+  for (const workload of ["idle4", "idle64", "activity64", "focus16", "resize16", "app-idle", "browser-idle", "browser-notes"]) {
     const app = runtime();
     const count = workload.includes("64") ? 64 : workload.includes("16") ? 16 : 4;
-    const snapshot = workload === "app-idle" ? appState() : workload === "browser-idle" ? browserState() : state(Array.from({ length: count }, (_, i) => pane(i + 1)));
+    const snapshot = workload === "app-idle" ? appState() : workload.startsWith("browser-") ? browserState() : state(Array.from({ length: count }, (_, i) => pane(i + 1)));
+    if (workload === "browser-notes") {
+      const tab = snapshot.sidebar.browserTabs[0];
+      tab.notes = Array.from({ length: 64 }, (_, i) => ({ id: "n" + i, text: "Annotation " + i,
+        url: tab.url, width: tab.width, height: tab.height, x: 100, y: 100 }));
+    }
     app.apply(snapshot);
     app.advance(800);
     const durations = [];
@@ -758,9 +778,9 @@ if (process.argv.includes("--benchmark")) {
       });
       app.resetCounts();
       const start = performance.now();
-      for (const frame of frames) app.apply(frame);
+      for (const frame of frames) { app.apply(frame); app.advance(16); }
       durations.push((performance.now() - start) * 1000 / frames.length);
-      counts = { ...app.counts };
+      counts = { ...app.counts, ...app.renderWork };
     }
     durations.sort((a,b) => a-b);
     console.log(JSON.stringify({ workload, states: 500, medianUs: durations[2], counts }));
@@ -778,6 +798,101 @@ test("unchanged state leaves the DOM and terminal alone", () => {
   for (let i = 0; i < 20; i++) app.emit("feather:state", structuredClone(snapshot));
   assert.deepEqual(app.counts, { html: 0, styles: 0, layout: 0, focus: 0, blur: 0, resize: 0, src: 0 });
   assert.equal(byID(app, "status").firstElementChild, status);
+});
+
+test("idle chrome skips chip formatting, voice text writes and session marker layout", () => {
+  const app = runtime();
+  const snapshot = state(Array.from({ length: 64 }, (_, i) => pane(i + 1)));
+  snapshot.voice = { speech: "Speech", controller: "Controller", model: "Model", config: "/voice.toml" };
+  app.apply(snapshot);
+  app.advance(800);
+  app.resetCounts();
+  for (let i = 0; i < 20; i++) {
+    app.apply(structuredClone(snapshot));
+    app.advance(16);
+  }
+  assert.equal(app.renderWork.text, 0, "idle snapshots must not replace voice text nodes");
+  assert.equal(app.counts.layout, 0, "the session marker only measures when rows or their size change");
+  assert.ok(app.renderWork.escapes < 1000, "idle formatting must not scale with 64 status chips");
+  snapshot.voice.model = "Updated";
+  snapshot.voice.config = "/new.toml";
+  snapshot.panes[0].label = "Changed agent";
+  app.apply(snapshot);
+  assert.match(byID(app, "voice-provider").textContent, /Updated/);
+  assert.match(byID(app, "voice-config").textContent, /new.toml/);
+  assert.match(byID(app, "voice-target").textContent, /Changed agent/);
+  assert.match(byID(app, "status").textContent, /Changed agent/);
+});
+
+test("cached status tracks mutable chips, modes, dimensions and attention", () => {
+  const app = runtime(), snapshot = state([pane(1), pane(2)]);
+  app.apply(snapshot);
+  const status = byID(app, "status");
+  snapshot.status.chips[0].name = "Renamed";
+  snapshot.status.chips[0].marked = true;
+  snapshot.status.chips[0].bell = true;
+  snapshot.panes[0].iw = 74;
+  snapshot.sidebar.attention = { pane: 2 };
+  snapshot.sidebar.space.waiting = 2;
+  app.apply(snapshot);
+  assert.match(status.textContent, /Renamed/);
+  assert.match(status.textContent, /74 × 17/);
+  assert.match(status.textContent, /2 waiting/);
+  assert.ok(status.querySelector(".chip.bell"));
+  snapshot.status.mode = "leader";
+  snapshot.status.hints = [["a", "Before"]];
+  app.apply(snapshot);
+  snapshot.status.hints[0][1] = "After";
+  app.apply(snapshot);
+  assert.match(status.textContent, /After/);
+  snapshot.status.mode = "scroll";
+  snapshot.status.scroll = 42;
+  app.apply(snapshot);
+  assert.match(status.textContent, /↑42/);
+  snapshot.prompt = { head: "", tail: "", targets: ["One"] };
+  app.apply(snapshot);
+  snapshot.prompt.targets.push("Two");
+  app.apply(snapshot);
+  assert.match(status.textContent, /2 panes/);
+  snapshot.prompt.head = "Typed";
+  app.apply(snapshot);
+  assert.match(byID(app, "composer").textContent, /Typed/);
+  snapshot.prompt = null;
+  snapshot.status.mode = "normal";
+  app.apply(snapshot);
+  assert.match(status.textContent, /Renamed/);
+  assert.equal(status.classList.contains("prompt"), false);
+});
+
+test("cached browser tabs and annotations follow in-place edits and viewport changes", () => {
+  const app = runtime(), snapshot = browserState();
+  const tab = snapshot.sidebar.browserTabs[0];
+  const note = { id: "n1", text: "First", kind: "element", tag: "button", elementText: "Save", x: 100, y: 80,
+    width: tab.width, height: tab.height, url: tab.url };
+  tab.notes.push(note);
+  app.apply(snapshot);
+  const list = byID(app, "browser-notes-list");
+  const pins = byID(app, "browser-pins");
+  const first = list.firstElementChild;
+  app.apply(structuredClone(snapshot));
+  assert.equal(list.firstElementChild, first);
+  tab.title = "Updated page";
+  tab.marks = 7;
+  note.text = "Changed";
+  note.elementText = "Submit";
+  note.x = 200;
+  app.apply(snapshot);
+  assert.match(byID(app, "agent-tabs").textContent, /Updated page/);
+  assert.match(list.textContent, /Changed/);
+  assert.match(list.textContent, /button · Submit/);
+  assert.match(pins.innerHTML, /left:31.25%/);
+  tab.scrollX = 200;
+  app.apply(snapshot);
+  assert.match(pins.innerHTML, /left:1.5%/);
+  note.missing = true;
+  app.apply(snapshot);
+  assert.match(list.textContent, /Element no longer visible/);
+  assert.equal(pins.children.length, 0);
 });
 
 test("cached titles refresh mutated metadata and preserve an open menu", () => {
@@ -1668,6 +1783,7 @@ test("session marker survives live rail updates", () => {
     { name: "Two", dir: "/two", tiles: 1, states: ["idle"], active: false, uptime: "1m" },
   ];
   app.apply(snapshot);
+  app.advance(800);
   const list = byID(app, "rail-list");
   const marker = list.querySelector(".rail-marker");
   const rows = list.querySelectorAll(".rail-row");
@@ -1681,6 +1797,22 @@ test("session marker survives live rail updates", () => {
   assert.equal(list.querySelectorAll(".rail-row")[0], rows[0]);
   assert.equal(list.querySelectorAll(".rail-row")[1], rows[1]);
   assert.equal(rows[1].classList.contains("on"), true);
+  app.resetCounts();
+  app.advance(16);
+  assert.equal(app.counts.layout, 2, "a changed active session still measures its marker");
+});
+
+test("cancelled session renames invalidate the row render cache", () => {
+  const app = runtime();
+  app.apply(state());
+  const rail = byID(app, "rail");
+  const row = byID(app, "rail-list").querySelector(".rail-row");
+  app.dispatch(rail, "dblclick", { target: row.querySelector(".rail-name"), preventDefault() {} });
+  const field = row.querySelector(".rail-rename");
+  field.value = "Uncommitted name";
+  app.dispatch(field, "keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
+  assert.equal(row.querySelector(".rail-name").textContent, "Session");
+  assert.equal(row.querySelector(".rail-rename"), null);
 });
 
 test("window controls invoke the native window actions", () => {
@@ -1844,6 +1976,7 @@ test("Review keeps unrelated diff nodes while replies, controls and mutable stat
   const app = runtime({ realGit: true });
   const snapshot = gitState();
   snapshot.sidebar.tab = "review";
+  snapshot.sidebar.repo.files[0].staged = false;
   snapshot.sidebar.repo.files[0].workingStats = { known: true, added: 1, removed: 0 };
   app.apply(snapshot);
   gitResult(app, gitRequests(app).at(-1), { diff: "@@ -1 +1 @@\n+first <escaped>" });
@@ -2013,7 +2146,7 @@ test("Review reorders retained articles and removes absent files", () => {
   added.querySelector(".git-review-toggle").click();
   assert.equal(gitRequests(app).at(-1).path, "src/new.js");
   gitResult(app, gitRequests(app).at(-1), { diff: "@@ -0,0 +1 @@\n+new content" });
-  assert.match(added.querySelector(".git-review-body").innerHTML, /new content/);
+  assert.match(added.querySelector(".git-review-body").textContent, /new content/);
 });
 
 test("Review defers hidden diff markup and rejects replies from an invalidated branch", () => {
@@ -2223,7 +2356,8 @@ test("Git disables unsupported remote actions and accepts refresh after status e
   app.apply(gitState());
   assert.equal(gitAction(app, "pull").disabled, true);
   app.apply(gitState({ upstream: "", files: [], total: 0, staged: 0, changed: 0 }));
-  assert.equal(gitAction(app, "push").disabled, true);
+  assert.equal(gitAction(app, "push").disabled, false);
+  assert.equal(gitAction(app, "push").textContent, "Publish");
   assert.equal(gitAction(app, "pull").disabled, true);
   assert.equal(gitAction(app, "fetch").disabled, false);
   app.apply(gitState({ err: "Temporary status failure" }));

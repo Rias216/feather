@@ -31,12 +31,13 @@ func voiceInfo(cfg *config.Config) voiceInfoOut {
 }
 
 type voiceBridge struct {
-	mu           sync.Mutex // shutdown can run on the window thread
-	speechCancel context.CancelFunc
-	planCancel   context.CancelFunc
-	speechEpoch  uint64 // below: session goroutine only
-	planEpoch    uint64
-	busy         bool
+	mu             sync.Mutex // shutdown can run on the window thread
+	speechCancel   context.CancelFunc
+	planCancel     context.CancelFunc
+	speechEpoch    uint64 // below: session goroutine only
+	planEpoch      uint64
+	busy           bool
+	literalResults map[string]string // completed request IDs: delivery is never replayed
 }
 
 func (b *bridge) stopVoice() {
@@ -69,7 +70,14 @@ func (b *bridge) voiceContext() voice.Workspace {
 	return w
 }
 func (b *bridge) applyVoice(msg inbound) {
-	if msg.RequestID == "" {
+	if msg.RequestID == "" || len(msg.RequestID) > 128 {
+		return
+	}
+	// Literal delivery has no provider round trip. Validate and apply on the
+	// session thread, preserving phrase order and acknowledging the exact text.
+	// In particular Enter never re-pastes an already inserted dictation draft.
+	if msg.Do == "dictate" || msg.Do == "prompt" || msg.Do == "enter" {
+		b.deliverVoice(msg)
 		return
 	}
 	switch msg.Do {
@@ -122,7 +130,7 @@ func (b *bridge) applyVoice(msg inbound) {
 			case <-ctx.Done():
 			}
 		}()
-	case "run", "dictate", "prompt":
+	case "run":
 		if b.voice.busy {
 			b.voiceEvent(msg.RequestID, "result", "", "another voice command is still running")
 			return
@@ -130,14 +138,6 @@ func (b *bridge) applyVoice(msg inbound) {
 		if strings.TrimSpace(msg.Text) == "" {
 			b.voiceEvent(msg.RequestID, "result", "", "transcript is empty")
 			return
-		}
-		// Dictation is pinned when listening starts, including pane generation.
-		if msg.Do != "run" {
-			p := b.session().Pane(tiling.ID(msg.ID))
-			if p == nil || p.Owner() != msg.Owner {
-				b.voiceEvent(msg.RequestID, "result", "", "dictation target changed; select it again")
-				return
-			}
 		}
 		w := b.voiceContext()
 		cfg := b.session().Cfg.Voice
@@ -155,11 +155,7 @@ func (b *bridge) applyVoice(msg inbound) {
 			defer cancel()
 			var plan voice.Plan
 			var err error
-			if msg.Do == "run" {
-				plan, err = voice.Interpret(ctx, cfg, msg.Text, w)
-			} else {
-				plan = voice.Plan{Actions: []voice.Action{{Kind: msg.Do, Pane: msg.ID, Text: msg.Text}}}
-			}
+			plan, err = voice.Interpret(ctx, cfg, msg.Text, w)
 			if err == nil {
 				err = voice.Validate(plan, w)
 			}
@@ -194,6 +190,41 @@ func (b *bridge) applyVoice(msg inbound) {
 			}
 		}()
 	}
+}
+
+func (b *bridge) deliverVoice(msg inbound) {
+	if previous, ok := b.voice.literalResults[msg.RequestID]; ok {
+		b.voiceEvent(msg.RequestID, "result", msg.Text, previous)
+		return
+	}
+	var err error
+	p := b.session().Pane(tiling.ID(msg.ID))
+	switch {
+	case b.voice.busy:
+		err = fmt.Errorf("a command is still running; wait before sending dictation")
+	case p == nil || p.Owner() != msg.Owner:
+		err = fmt.Errorf("dictation target changed; use the focused pane to select it again")
+	case !p.Running() || p.Spec.Kind == core.KindBrowser:
+		err = fmt.Errorf("dictation needs a running terminal pane")
+	case msg.Do == "enter":
+		p.SendText("\r")
+	default:
+		plan := voice.Plan{Actions: []voice.Action{{Kind: msg.Do, Pane: msg.ID, Text: msg.Text}}}
+		if err = voice.Validate(plan, b.voiceContext()); err == nil {
+			err = b.executeVoice(plan)
+		}
+	}
+	if b.voice.literalResults == nil {
+		b.voice.literalResults = make(map[string]string)
+	}
+	if len(b.voice.literalResults) >= 128 {
+		for id := range b.voice.literalResults {
+			delete(b.voice.literalResults, id)
+			break
+		}
+	}
+	b.voice.literalResults[msg.RequestID] = fmtError(err)
+	b.voiceEvent(msg.RequestID, "result", msg.Text, fmtError(err))
 }
 func sameVoiceContext(a, b voice.Workspace) bool {
 	x, _ := json.Marshal(a)
@@ -285,7 +316,7 @@ func (b *bridge) executeVoiceAction(a voice.Action) error {
 		if p == nil {
 			return fmt.Errorf("no focused pane")
 		}
-		_, err := s.OpenAgent(p.Spec.Label, axis)
+		_, err := s.SplitFocused(axis)
 		return err
 	case "layout":
 		layout, _ := tiling.ParseLayout(a.Value)

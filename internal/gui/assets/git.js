@@ -28,8 +28,7 @@ function hasWorkingChange(file) {
 
 const importanceHint = "Project role: conflicts, entry points and core, application code, configuration, styles, tests, documentation, other assets, generated and vendor files. Paths break ties.";
 
-function lineStatsHTML(file, staged) {
-  const stats = staged ? file.stagedStats : file.workingStats;
+function lineStatsHTML(file, staged, stats = staged ? file.stagedStats : file.workingStats) {
   const label = stats?.binary ? "Binary file" : "Line counts unavailable";
   if (!stats?.known) return `<span class="git-line-counts is-unknown" title="${label}">${stats?.binary ? "Binary" : "—"}</span>`;
   return `<span class="git-line-counts" aria-label="${stats.added} lines added, ${stats.removed} lines removed"><b>+${stats.added}</b><i>−${stats.removed}</i></span>`;
@@ -43,8 +42,24 @@ function fileCode(file, staged) {
   return (staged ? file.indexCode : file.worktreeCode) || file.code || "M";
 }
 
-function diffLineHTML(kind, number, text) {
-  return `<div class="git-diff-line${kind ? " " + kind : ""}"><span class="git-line-number" aria-hidden="true">${number ?? ""}</span><span class="git-line-text">${escapeHTML(text) || " "}</span></div>`;
+function codeHTML(value, path = "") {
+  // Tokenize literal source before escaping it; file contents never become HTML.
+  const hashComments = /\.(py|sh|bash|rb|ya?ml|toml|conf)$/i.test(path);
+  const tokens = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/.*$|\/\*.*?(?:\*\/|$)|#[^\n]*|\b(?:async|await|break|case|catch|class|const|continue|def|defer|else|enum|export|extends|false|finally|fn|for|from|func|function|go|if|impl|import|in|interface|let|match|new|nil|null|package|pass|private|pub|public|raise|range|return|select|static|struct|super|switch|this|throw|true|try|type|typeof|undefined|use|var|void|while|with|yield)\b|\b(?:0x[\da-fA-F]+|\d+(?:\.\d+)?)\b)/g;
+  let html = "", at = 0;
+  for (const match of String(value).matchAll(tokens)) {
+    html += escapeHTML(value.slice(at, match.index));
+    const token = match[0];
+    const comment = token.startsWith("//") || token.startsWith("/*") || hashComments && token.startsWith("#");
+    const tone = comment ? "comment" : /^["'`]/.test(token) ? "string" : /^\d/.test(token) ? "number" : token.startsWith("#") ? "" : "keyword";
+    html += tone ? `<span class="code-${tone}">${escapeHTML(token)}</span>` : escapeHTML(token);
+    at = match.index + token.length;
+  }
+  return html + escapeHTML(value.slice(at));
+}
+
+function diffLineHTML(kind, number, text, path) {
+  return `<div class="git-diff-line${kind ? " " + kind : ""}"><span class="git-line-number" aria-hidden="true">${number ?? ""}</span><code class="git-line-text">${codeHTML(text, path) || " "}</code></div>`;
 }
 
 // A unified diff carries three things a reader does not want to look at: the
@@ -53,8 +68,9 @@ function diffLineHTML(kind, number, text) {
 // one of which is ever the one being pointed at. What it leaves out — the runs
 // of unchanged code between hunks — is worth showing, so the gaps between hunks
 // are counted and drawn as a band rather than left as a "@@" nobody reads.
-function reviewDiffHTML(diff) {
+function reviewDiffHTML(diff, path = "") {
   const rows = [];
+  const metadata = [];
   let oldLine = null;
   let newLine = null;
   for (const line of String(diff || "").split("\n")) {
@@ -67,16 +83,39 @@ function reviewDiffHTML(diff) {
       newLine = start;
       continue;
     }
+    if (/^(?:Binary files |GIT binary patch|old mode |new mode |new file mode |deleted file mode |rename from |rename to |similarity index )/.test(line)) {
+      metadata.push(line); continue;
+    }
+    if (line.startsWith("diff --git ")) {
+      oldLine = newLine = null;
+      if (!path) rows.push(`<p class="git-review-note git-diff-file-heading">${escapeHTML(line.replace(/^diff --git /, ""))}</p>`);
+      continue;
+    }
+    if (line.startsWith("\\ No newline")) { metadata.push("No newline at end of file"); continue; }
     if (newLine == null || line === "") continue;
-    if (line.startsWith("-")) rows.push(diffLineHTML("is-remove", oldLine++, line.slice(1)));
-    else if (line.startsWith("+")) rows.push(diffLineHTML("is-add", newLine++, line.slice(1)));
+    if (line.startsWith("-")) rows.push(diffLineHTML("is-remove", oldLine++, line.slice(1), path));
+    else if (line.startsWith("+")) rows.push(diffLineHTML("is-add", newLine++, line.slice(1), path));
     else if (line.startsWith(" ")) {
-      rows.push(diffLineHTML("", newLine, line.slice(1)));
+      rows.push(diffLineHTML("", newLine, line.slice(1), path));
       oldLine++;
       newLine++;
     }
   }
-  return rows.join("");
+  const notes = metadata.map(line => `<p class="git-review-note git-diff-metadata">${escapeHTML(line)}</p>`).join("");
+  return notes + rows.join("") || `<p class="git-review-note">This change contains no text lines. Inspect its file metadata with Git.</p>`;
+}
+
+function diffStats(diff) {
+  const stats = { known: true, added: 0, removed: 0, binary: false };
+  let hunk = false;
+  for (const line of String(diff || "").split("\n")) {
+    if (line.startsWith("diff --git ")) hunk = false;
+    if (line.startsWith("Binary files ") || line === "GIT binary patch") { stats.known = false; stats.binary = true; }
+    if (line.startsWith("@@ ")) hunk = true;
+    else if (hunk && line.startsWith("+")) stats.added++;
+    else if (hunk && line.startsWith("-")) stats.removed++;
+  }
+  return stats;
 }
 
 // The three answers to "which changes am I reading?". Git has more, but every
@@ -130,7 +169,10 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
 
   function text(element, value) {
     const next = String(value ?? "");
-    if (element.textContent !== next) element.textContent = next;
+    if (element.textContent !== next) {
+      element.textContent = next;
+      painted.delete(element);
+    }
   }
 
   function ready() {
@@ -194,7 +236,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
       <div class="git-heading"><span class="section-label">Working changes</span><span class="git-total"></span><span class="git-summary"></span><select class="git-sort" aria-label="Sort changed files" title="${importanceHint}"><option value="priority">Project priority</option><option value="path">File path</option><option value="status">Change type</option></select><button type="button" class="git-refresh side-icon" data-git-action="refresh" title="Refresh Git status" aria-label="Refresh Git status">${gitIcon("refresh")}</button></div>
       <p class="git-empty"></p>
       <div class="git-repo">
-        <div class="git-repo-toolbar"><div class="git-repo-head"><span class="git-repo-name"></span><button type="button" class="git-branch" data-git-action="branches" aria-haspopup="dialog">${gitIcon("branch")}<span></span>${gitIcon("down")}</button></div><div class="git-actions" role="group" aria-label="Repository actions"><button type="button" data-git-action="fetch">Fetch</button><button type="button" data-git-action="pull">Pull</button><button type="button" data-git-action="push">Push</button></div></div>
+        <div class="git-repo-toolbar"><div class="git-repo-head"><span class="git-repo-name"></span><button type="button" class="git-branch" data-git-action="branches" aria-haspopup="dialog">${gitIcon("branch")}<span></span>${gitIcon("down")}</button></div><div class="git-actions" role="group" aria-label="Repository actions"><button type="button" data-git-action="fetch">Fetch</button><button type="button" data-git-action="pull">Pull</button><button type="button" data-git-action="push">Push</button><button type="button" data-git-action="history">History</button><button type="button" data-git-action="stashes">Stashes</button></div></div>
         <div class="git-repo-meta"></div>
         <label class="git-search-field">${gitIcon("search")}<input class="git-filter" type="search" placeholder="Search changed files…" aria-label="Filter changed files" autocomplete="off" spellcheck="false"></label>
         <div class="git-files-scroll" aria-label="Changed files">
@@ -393,7 +435,12 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     if (action === "refresh" && available() && !busy) return "";
     if (!ready()) return repo?.err || "Repository is not ready";
     if (busy) return "Wait for the current Git operation";
-    if ((action === "push" || action === "pull") && !repo.upstream) return "Configure an upstream branch in Git first";
+    if (action === "pull" && !repo.upstream) return "Publish this branch or configure its upstream before pulling";
+    if ((action === "push" || action === "publish") && !repo.head) return "Create a commit before publishing";
+    if (action === "stash-save" && !dirty()) return "No changes to stash";
+    if (action === "stash-save" && !repo.head) return "Create an initial commit before saving a stash";
+    if (action === "stash-apply" && dirty()) return "Commit or stash current changes before applying a stash";
+    if ((action === "stash-save" || action === "stash-apply") && repo.conflicts) return "Resolve conflicts first";
     if (action === "pull" && dirty()) return "Commit or stash local changes before pulling";
     if (action === "stage-all" && !workingCount()) return "No working tree changes";
     if (action === "unstage-all" && !stagedCount()) return "No staged changes";
@@ -408,8 +455,8 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
         const reason = action === "diff" ? (!ready() ? "Repository is not ready" : "") : actionReason(action);
         button.disabled = !!reason;
         if (["fetch", "pull", "push"].includes(action)) {
-          text(button, busy?.action === action ? `${action === "fetch" ? "Fetching" : action === "pull" ? "Pulling" : "Pushing"}…` : action[0].toUpperCase() + action.slice(1));
-          button.title = reason || (action === "pull" ? "Pull with fast-forward only" : action === "push" ? "Push to the upstream branch" : "Fetch remote updates");
+          text(button, busy?.action === action || action === "push" && busy?.action === "publish" ? `${action === "fetch" ? "Fetching" : action === "pull" ? "Pulling" : "Pushing"}…` : action === "push" && !repo?.upstream ? "Publish" : action[0].toUpperCase() + action.slice(1));
+          button.title = reason || (action === "pull" ? "Pull with fast-forward only" : action === "push" ? repo?.upstream ? "Push to the upstream branch" : "Publish this branch and set its upstream" : "Fetch remote updates");
         }
       }
       const reason = actionReason("commit") || (!stagedCount() ? "Stage changes before committing" : repo?.conflicts ? "Resolve conflicts before committing" : !view.input.value.trim() ? "Enter a commit message" : "");
@@ -421,7 +468,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     if (dialog) {
       if (dialog.type === "branches") renderBranches(dialog);
       for (const button of dialog.element.querySelectorAll("[data-git-mutation]")) {
-        button.disabled = !ready() || !!busy || button.classList.contains("is-current") || (button.classList.contains("git-create-branch") && !dialog.input?.value.trim());
+        button.disabled = !ready() || !!busy || button.classList.contains("is-current") || (button.classList.contains("git-create-branch") && !dialog.input?.value.trim()) || (button.classList.contains("git-stash-save") && !!actionReason("stash-save")) || (button.dataset.stashAction === "apply" && !!actionReason("stash-apply"));
       }
       if (dialog.confirmButton) dialog.confirmButton.disabled = !ready() || !!busy || !confirmationCurrent(dialog);
     }
@@ -454,6 +501,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
       // Every diff on screen is now describing a tree that is no longer there.
       loaded.clear();
       diffLoads.clear();
+      if (dialog && ["history", "stashes", "publish"].includes(dialog.type)) closeDialog(false);
     }
     if (dialog?.confirmButton && !confirmationCurrent(dialog)) {
       setFeedback("The branch changed or has new commits. Close this dialog and review the operation again.", true);
@@ -488,7 +536,16 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
   }
 
   function diffKey(path, staged) {
-    return `${staged ? "staged" : "working"}:${path}`;
+    return `${reviewScope === "uncommitted" ? "combined" : staged ? "staged" : "working"}:${path}`;
+  }
+
+  function reviewStats(file) {
+    if (reviewScope === "uncommitted" && file.staged && hasWorkingChange(file)) {
+      const state = loaded.get(diffKey(file.path, reviewStaged(file)));
+      if (state?.stats) return state.stats;
+      return { known: false };
+    }
+    return reviewStaged(file) ? file.stagedStats : file.workingStats;
   }
 
   function olderRevision(next, previous) {
@@ -615,14 +672,14 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     const loading = { revision };
     diffLoads.set(id, loading);
     activeDiffs.add(loading);
-    const sent = request("diff", { path, staged }, (data) => {
+    const sent = request("diff", { path, staged, combined: reviewScope === "uncommitted" }, (data) => {
       activeDiffs.delete(loading);
       if (diffLoads.get(id) !== loading) { renderReview(); return; }
       diffLoads.delete(id);
       if (revision !== diffRevision()) { renderReview(); return; }
       const previous = loaded.get(id);
       const next = data.ok
-        ? { diff: data.diff || "", truncated: !!data.truncated, revision }
+        ? { diff: data.diff || "", stats: diffStats(data.diff), truncated: !!data.truncated, revision }
         : { error: data.error || "Git could not read this diff.", revision };
       // An actual read can validate unchanged content without disturbing the
       // user's selection, parsed markup or scroll position.
@@ -662,7 +719,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     const open = opened.has(file.path);
     const code = fileCode(file, staged);
     const state = open ? loaded.get(diffKey(file.path, staged)) : null;
-    const stats = staged ? file.stagedStats : file.workingStats;
+    const stats = reviewStats(file);
     const inputs = [staged, code, stats?.known, stats?.binary, stats?.added, stats?.removed, ready() && !busy, open];
     if (!row.inputs || inputs.some((value, index) => value !== row.inputs[index])) {
       row.inputs = inputs;
@@ -674,7 +731,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
         `<button type="button" class="git-review-toggle" data-review-path="${escapeHTML(file.path)}" aria-expanded="${open}" title="${escapeHTML(file.path)}">` +
           `<span class="git-status ${statusTone(code)}">${escapeHTML(code === "?" ? "U" : code)}</span>` +
           `<span class="git-review-path">${dir ? `<small>${escapeHTML(dir)}/</small>` : ""}<b>${escapeHTML(name)}</b></span>` +
-          lineStatsHTML(file, staged) +
+          lineStatsHTML(file, staged, stats) +
         `</button>` +
         `<button type="button" class="git-file-action" data-review-stage="${escapeHTML(file.path)}" data-staged="${staged}" title="${act} ${escapeHTML(file.path)}" aria-label="${act} ${escapeHTML(file.path)}"${inputs[6] ? "" : " disabled"}>${gitIcon(staged ? "minus" : "plus")}</button>`);
       row.element.classList.toggle("is-open", open);
@@ -692,7 +749,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
       // Unrelated snapshots and controls stop at the result identity above.
       // Closing clears the body's markup as well as its DOM, so cached raw
       // results do not retain a second, expanded copy of every closed diff.
-      else body = reviewDiffHTML(state.diff) +
+      else body = reviewDiffHTML(state.diff, file.path) +
         (state.truncated ? `<p class="git-review-note">Diff truncated. Read the rest with Git in a terminal.</p>` : "");
     }
     paint(row.body, body);
@@ -725,7 +782,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
       `<span>${label}</span>${value === reviewScope ? gitIcon("check") : ""}</button>`).join(""));
     let added = 0, removed = 0, unknown = false;
     for (const file of entries) {
-      const stats = reviewStaged(file) ? file.stagedStats : file.workingStats;
+      const stats = reviewStats(file);
       if (stats?.known) { added += stats.added; removed += stats.removed; }
       else unknown = true;
     }
@@ -806,7 +863,7 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
   }
 
   function request(action, fields = {}, completion = null) {
-    const mutates = !["diff", "branches"].includes(action);
+    const mutates = !["diff", "branches", "history", "commit-show", "stashes", "stash-show", "remotes"].includes(action);
     if (!(action === "refresh" ? available() : ready()) || (mutates && busy)) return null;
     const requestId = `git-${Date.now()}-${++sequence}`;
     const message = { t: "git", requestId, action, root: repo.root, session: repo.session, ...(mutates && action !== "refresh" ? expectedState() : {}), ...fields };
@@ -861,8 +918,8 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     // open; repeating it across the panel is noise, and worse once the reader
     // has closed the row and moved on.
     if (!data.ok) { if (entry.action !== "diff") setFeedback(data.error || "Git could not complete the operation.", true); }
-    else if (entry.action !== "diff" && entry.action !== "branches") {
-      const messages = { stage: "Changes staged.", unstage: "Changes unstaged.", commit: "Commit created.", checkout: "Branch changed.", fetch: "Remote updates fetched.", pull: "Branch updated.", push: "Commits pushed.", refresh: "Git status refreshed." };
+    else if (!["diff", "branches", "history", "commit-show", "stashes", "stash-show", "remotes"].includes(entry.action)) {
+      const messages = { stage: "Changes staged.", unstage: "Changes unstaged.", commit: "Commit created.", checkout: "Branch changed.", fetch: "Remote updates fetched.", pull: "Branch updated.", push: "Commits pushed.", publish: "Branch published and upstream configured.", "stash-save": "Changes saved to a stash.", "stash-apply": "Stash applied. The saved copy is still available.", refresh: "Git status refreshed." };
       setFeedback(messages[entry.action] || "Git operation complete.");
     }
     if (data.ok && entry.action === "commit") {
@@ -892,6 +949,9 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
     event.stopPropagation();
     const action = button.dataset.gitAction;
     if (action === "branches") return openBranches();
+    if (action === "history") return openHistory();
+    if (action === "stashes") return openStashes();
+    if (action === "push" && !repo.upstream) return openPublish();
     if (action === "pull" || action === "push") return confirmRemote(action);
     if (action === "diff") {
       const row = button.closest(".git-file");
@@ -1038,6 +1098,102 @@ export function createGitPanel({ send, animate = (_node, _frames, _duration, don
   function confirmBranch(name, create) {
     const warning = dirty() ? " Local changes are present. Git will refuse a switch that would overwrite them." : "";
     showConfirmation(create ? "Create branch" : "Switch branch", `${create ? "Create and switch to" : "Switch to"} “${name}” from “${repo.branch || "detached HEAD"}”?${warning}`, create ? "Create and switch" : "Switch branch", "checkout", { text: name, create });
+  }
+
+  function openHistory() {
+    if (!ready() || busy) return;
+    setFeedback("");
+    const current = openDialog("history", "Commit history",
+      `<p class="git-history-note" role="status">Loading recent commits…</p><div class="git-history-layout"><div class="git-history-list" aria-label="Recent commits"></div><section class="git-history-preview" aria-label="Commit changes"><p class="git-history-detail"></p><div class="git-review-body git-history-diff">Select a commit to review its changes.</div></section></div>`);
+    const list = current.element.querySelector(".git-history-list");
+    const note = current.element.querySelector(".git-history-note");
+    const detail = current.element.querySelector(".git-history-detail");
+    const diff = current.element.querySelector(".git-history-diff");
+    current.commits = [];
+    list.addEventListener("click", event => {
+      const button = event.target.closest("[data-commit]");
+      if (!button) return;
+      const commit = current.commits.find(item => item.hash === button.dataset.commit);
+      if (!commit) return;
+      current.selected = commit.hash;
+      for (const row of list.querySelectorAll("[data-commit]")) row.setAttribute("aria-pressed", String(row.dataset.commit === commit.hash));
+      text(detail, `${commit.subject} · ${commit.author} · ${commit.date}${commit.refs ? ` · ${commit.refs}` : ""}`);
+      text(diff, "Loading commit changes…");
+      request("commit-show", { text: commit.hash }, data => {
+        if (dialog !== current || current.selected !== commit.hash) return;
+        paint(diff, data.ok ? reviewDiffHTML(data.diff) + (data.truncated ? '<p class="git-review-note">Preview truncated.</p>' : "") : `<p class="git-review-note is-error">${escapeHTML(data.error)}</p>`);
+      });
+    });
+    request("history", {}, data => {
+      if (dialog !== current) return;
+      current.commits = data.commits || [];
+      text(note, !data.ok ? "Could not load commit history." : !current.commits.length ? "No commits yet. Stage your changes and create the first commit." : `${current.commits.length} recent commit${current.commits.length === 1 ? "" : "s"}${data.truncated ? " · showing the most recent 100" : ""}`);
+      paint(list, current.commits.map(commit => `<button type="button" class="git-history-item" data-commit="${escapeHTML(commit.hash)}" aria-pressed="false"><b>${escapeHTML(commit.subject)}</b><small>${escapeHTML(commit.short)} · ${escapeHTML(commit.author)} · ${escapeHTML(commit.date.slice(0, 10))}</small></button>`).join(""));
+      list.querySelector("[data-commit]")?.click();
+    });
+  }
+
+  function openStashes() {
+    if (!ready() || busy) return;
+    setFeedback("");
+    const current = openDialog("stashes", "Saved stashes",
+      `<form class="git-stash-form"><label for="git-stash-message">Save current changes, including untracked files</label><div class="git-stash-create"><input id="git-stash-message" class="git-branch-input" maxlength="4096" placeholder="Optional stash message" aria-label="Stash message"><button type="submit" class="git-stash-save" data-git-mutation>Save stash</button></div><p class="git-stash-save-note"></p></form><p class="git-stash-note" role="status">Loading stashes…</p><div class="git-stash-list"></div><div class="git-review-body git-stash-preview" hidden></div>`);
+    const list = current.element.querySelector(".git-stash-list");
+    const note = current.element.querySelector(".git-stash-note");
+    const preview = current.element.querySelector(".git-stash-preview");
+    const save = current.element.querySelector(".git-stash-save");
+    const saveReason = actionReason("stash-save");
+    save.disabled = !!saveReason;
+    text(current.element.querySelector(".git-stash-save-note"), saveReason || "Saved changes are removed from the worktree. Ignored files stay in place.");
+    current.element.querySelector(".git-stash-form").addEventListener("submit", event => {
+      event.preventDefault();
+      if (actionReason("stash-save")) return;
+      const message = current.element.querySelector("#git-stash-message").value.trim();
+      showConfirmation("Save changes to a stash?", "Save all staged, unstaged and untracked changes, then leave a clean worktree. Ignored files are not included.", "Save stash", "stash-save", { text: message });
+    });
+    list.addEventListener("click", event => {
+      const button = event.target.closest("[data-stash-hash]");
+      if (!button || button.disabled) return;
+      if (button.dataset.stashAction === "apply") {
+        return showConfirmation("Apply saved stash?", "Restore this stash, including which changes were staged. The saved copy is kept. Conflicts, if any, remain available to resolve in your worktree.", "Apply stash", "stash-apply", { text: button.dataset.stashHash });
+      }
+      current.selected = button.dataset.stashHash;
+      preview.hidden = false; text(preview, "Loading saved changes…");
+      request("stash-show", { text: current.selected }, data => {
+        if (dialog !== current || current.selected !== button.dataset.stashHash) return;
+        paint(preview, data.ok ? reviewDiffHTML(data.diff) + (data.truncated ? '<p class="git-review-note">Preview truncated.</p>' : "") : `<p class="git-review-note is-error">${escapeHTML(data.error)}</p>`);
+      });
+    });
+    request("stashes", {}, data => {
+      if (dialog !== current) return;
+      const stashes = data.stashes || [];
+      text(note, !data.ok ? "Could not load saved stashes." : stashes.length ? "Apply restores changes and keeps the saved copy." : "No saved stashes.");
+      const reason = actionReason("stash-apply");
+      paint(list, stashes.map(stash => `<div class="git-stash-item"><button type="button" class="git-stash-open" data-stash-hash="${escapeHTML(stash.hash)}" data-stash-action="show"><b>${escapeHTML(stash.message)}</b><small>${escapeHTML(stash.ref)} · ${escapeHTML(stash.date.slice(0, 10))}</small></button><button type="button" data-git-mutation data-stash-hash="${escapeHTML(stash.hash)}" data-stash-action="apply" title="${escapeHTML(reason || "Apply and keep this stash")}"${reason ? " disabled" : ""}>Apply</button></div>`).join(""));
+    });
+  }
+
+  function openPublish() {
+    if (!ready() || busy || actionReason("publish")) return;
+    setFeedback("");
+    const current = openDialog("publish", "Publish branch",
+      `<p>Publish “${escapeHTML(repo.branch)}” and use that remote branch as its upstream.</p><label for="git-publish-remote">Remote</label><select id="git-publish-remote" aria-label="Publish remote" disabled></select><p class="git-publish-note" role="status">Loading remotes…</p>`,
+      `<button type="button" class="git-publish-cancel">Cancel</button><button type="button" class="git-publish-submit" disabled>Review publish</button>`);
+    const select = current.element.querySelector("#git-publish-remote");
+    const submit = current.element.querySelector(".git-publish-submit");
+    current.element.querySelector(".git-publish-cancel").addEventListener("click", () => closeDialog());
+    submit.addEventListener("click", () => {
+      if (submit.disabled) return;
+      showConfirmation("Publish branch?", `Push “${repo.branch}” to “${select.value}/${repo.branch}” and set it as the upstream. An existing remote branch will only accept a fast-forward update.`, "Publish branch", "publish", { remote: select.value });
+    });
+    request("remotes", {}, data => {
+      if (dialog !== current) return;
+      const remotes = data.remotes || [];
+      paint(select, remotes.map(remote => `<option value="${escapeHTML(remote)}">${escapeHTML(remote)}</option>`).join(""));
+      select.disabled = submit.disabled = !data.ok || !remotes.length;
+      if (remotes.length) select.value = remotes.includes("origin") ? "origin" : remotes[0];
+      text(current.element.querySelector(".git-publish-note"), !data.ok ? "Could not load remotes." : remotes.length ? "The next step shows the destination before publishing." : "No Git remotes configured. Add a remote in your terminal first.");
+    });
   }
 
   function confirmRemote(action) {

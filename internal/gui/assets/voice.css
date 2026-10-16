@@ -10,6 +10,13 @@
 #voice-panel button:focus-visible, #voice-panel textarea:focus-visible, #voice-toggle:focus-visible { outline: 2px solid var(--accent, #b4d4c4); outline-offset: 3px; }
 #voice-panel button[aria-pressed="true"], #voice-run { border-color: var(--accent, #b4d4c4); color: var(--accent, #b4d4c4); }
 .voice-modes, .voice-record, .voice-actions { display: flex; align-items: center; gap: 8px; }
+.voice-actions { flex-wrap: wrap; }
+.voice-target-row { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
+.voice-target-row p { flex: 1; margin: 0 !important; }
+#voice-retarget { font-size: 11px !important; padding: 6px 8px !important; max-width: 120px; }
+#voice-draft-state { font-size: 11px; line-height: 1.5; }
+.voice-examples { display: flex; flex-wrap: wrap; gap: 6px; }
+.voice-examples button { font-size: 11px !important; padding: 5px 7px !important; }
 .voice-modes button { flex: 1; }
 .voice-record { margin: 16px 0; }
 #voice-status { color: var(--dim, #85898f); font-size: 12px; }

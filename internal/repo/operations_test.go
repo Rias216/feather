@@ -69,6 +69,36 @@ func executeFixture(t *testing.T, root string, request Request) Result {
 	return result
 }
 
+func TestRefreshAndGuardedMutationReturnDecoratedStatus(t *testing.T) {
+	root := fixture(t, true)
+	writeFixture(t, root, "tracked.txt", "staged\nextra\n")
+	fixtureGit(t, root, "add", "tracked.txt")
+	writeFixture(t, root, "tracked.txt", "working\nextra\nlast\n")
+	writeFixture(t, root, "new.txt", "new\n")
+	refreshed := executeFixture(t, root, Request{Action: "refresh"}).Status
+	if refreshed == nil || refreshed.Err != "" || len(refreshed.Files) != 2 || refreshed.Staged != 1 || refreshed.Changed != 1 || refreshed.Untracked != 1 {
+		t.Fatalf("refresh = %+v", refreshed)
+	}
+	for _, file := range refreshed.Files {
+		if file.Touched.IsZero() || !file.WorkingStats.Known || file.Staged && !file.StagedStats.Known {
+			t.Fatalf("refresh omitted displayed metadata: %+v", file)
+		}
+	}
+	result := executeFixture(t, root, Request{Action: "stage", Path: "tracked.txt",
+		ExpectedBranch: refreshed.Branch, ExpectedHead: refreshed.Head, ExpectedUpstream: refreshed.Upstream})
+	if result.Status == nil || result.Status.Revision <= refreshed.Revision || len(result.Status.Files) != 2 || result.Status.Staged != 1 || result.Status.Changed != 0 || result.Status.Untracked != 1 {
+		t.Fatalf("action status = %+v", result.Status)
+	}
+	for _, file := range result.Status.Files {
+		if file.Path == "tracked.txt" && file.StagedStats != (LineStats{Added: 3, Removed: 1, Known: true}) {
+			t.Fatalf("action omitted fresh staged counts: %+v", file)
+		}
+		if file.Path == "new.txt" && file.WorkingStats != (LineStats{Added: 1, Known: true}) {
+			t.Fatalf("action omitted untracked counts: %+v", file)
+		}
+	}
+}
+
 func TestOperationsKeepPartialStagingSeparate(t *testing.T) {
 	root := fixture(t, true)
 	writeFixture(t, root, "tracked.txt", "staged\n")

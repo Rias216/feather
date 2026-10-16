@@ -51,6 +51,11 @@ func Interpret(ctx context.Context, cfg config.Voice, text string, w Workspace) 
 	if len(cfg.Controller) == 0 {
 		return Builtin(text, w)
 	}
+	// Common commands and literal prompt boundaries remain local even when a
+	// controller is configured; microphone control must not depend on an LLM.
+	if plan, err := Builtin(text, w); err == nil {
+		return plan, nil
+	}
 	request, _ := json.Marshal(struct {
 		Text      string    `json:"text"`
 		Workspace Workspace `json:"workspace"`
@@ -154,6 +159,9 @@ func Listen(ctx context.Context, cfg config.Voice, emit func(SpeechEvent)) error
 	}
 	if err != nil {
 		return fmt.Errorf("speech provider failed: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	if !ready {
+		return fmt.Errorf("speech provider exited before becoming ready; it must emit {\"type\":\"ready\"} after opening the microphone")
 	}
 	return nil
 }

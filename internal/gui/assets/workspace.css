@@ -38,6 +38,20 @@ body { background: var(--bg); }
 #rail.compact .rail-new { justify-content: center; padding: 0; }
 .rail-row { border-color: transparent; border-radius: 6px; box-shadow: none; }
 .rail-row.on { background: var(--surface-hi); border-color: transparent; box-shadow: none; }
+.rail-rename-trigger { position: absolute; right: 32px; top: 50%; display: grid; width: 22px; height: 24px; transform: translateY(-50%); place-items: center; border-radius: 4px; opacity: 0; color: var(--muted); cursor: pointer; }
+.rail-rename-trigger svg { width: 13px; height: 13px; }
+.rail-row:hover .rail-rename-trigger, .rail-row:focus-within .rail-rename-trigger { opacity: 1; background: var(--surface-hi); }
+.rail-rename-trigger:hover { color: var(--text); }
+#rail.compact .rail-rename-trigger { display: none; }
+.rail-row:focus-within .rail-x { opacity: 1; }
+.confirmation { max-width: min(480px, 92vw); }
+.confirmation > p { padding: 12px 20px; color: var(--ink-quiet); font: 13px/1.6 var(--ui); }
+.confirmation .panel-foot { justify-content: flex-end; gap: 8px; }
+.confirmation button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-hi); color: var(--text); cursor: pointer; }
+.confirmation .confirmation-accept { background: var(--error); color: var(--bg); border-color: transparent; }
+.app-close-notice { display: flex; align-items: center; gap: 8px; padding: 8px; background: color-mix(in srgb, var(--warn) 12%, var(--bg)); color: var(--text); font: 11px/1.5 var(--ui); }
+.app-close-notice span { flex: 1; }
+.app-close-notice button { flex: 0 0 auto; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--text); background: var(--surface); cursor: pointer; }
 .rail-marker { display: none; }
 .rail-name { font-size: 12px; }
 .rail-new { justify-content: flex-start; min-height: 34px; border-color: transparent; background: transparent; box-shadow: none; }
@@ -290,14 +304,14 @@ body { background: var(--bg); }
 .git-review-head .git-file-action { opacity: 0; }
 .git-review-head:hover .git-file-action, .git-review-head:focus-within .git-file-action { opacity: 1; }
 
-.git-review-body { padding: 2px 0 8px; color: var(--ink-quiet); background: var(--bg); font: 11.5px/1.75 var(--font); tab-size: 4; white-space: pre; user-select: text; -webkit-user-select: text; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.git-review-body { padding: 6px 0 12px; color: var(--text); background: var(--bg); font: 12px/1.65 var(--font); tab-size: 4; white-space: pre; user-select: text; -webkit-user-select: text; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .git-review-body .git-diff-line { display: grid; grid-template-columns: 40px minmax(0, 1fr); width: max-content; min-width: 100%; min-height: 1.75em; padding: 0; border-left: 2px solid transparent; }
 .git-review-body .git-line-number { padding-right: 9px; color: var(--muted); opacity: .55; font-size: 10px; text-align: right; user-select: none; -webkit-user-select: none; }
-.git-review-body .git-line-text { padding: 0 12px 0 8px; white-space: pre; }
+.git-review-body .git-line-text { padding: 0 12px 0 8px; color: var(--text); font: inherit; white-space: pre; }
 /* Colour marks a changed line and a bar down its edge says which way, so the
  * "+" and "-" that unified diffs put in front of every line are left out. */
-.git-review-body .git-diff-line.is-add { border-left-color: color-mix(in srgb, var(--ok) 72%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
-.git-review-body .git-diff-line.is-remove { border-left-color: color-mix(in srgb, var(--error) 72%, transparent); background: color-mix(in srgb, var(--error) 10%, transparent); }
+.git-review-body .git-diff-line.is-add { color: var(--text); border-left-color: color-mix(in srgb, var(--ok) 80%, transparent); background: color-mix(in srgb, var(--ok) 19%, var(--bg)); }
+.git-review-body .git-diff-line.is-remove { color: var(--text); border-left-color: color-mix(in srgb, var(--error) 80%, transparent); background: color-mix(in srgb, var(--error) 19%, var(--bg)); }
 .git-review-body .git-diff-line.is-add .git-line-number { color: var(--ok); opacity: .8; }
 .git-review-body .git-diff-line.is-remove .git-line-number { color: var(--error); opacity: .8; }
 .git-diff-gap { padding: 3px 12px; margin: 0; color: var(--muted); background: var(--surface); font: 10px var(--ui); white-space: nowrap; }
@@ -307,6 +321,35 @@ body { background: var(--bg); }
 .git-review-note.is-error { color: var(--error); }
 .git-review-file.is-open { border-bottom: 1px solid var(--line-soft); margin-bottom: 3px; }
 .git-review-empty { padding: 18px 12px; margin: 0; color: var(--muted); font: 12px/1.6 var(--ui); }
+.git-line-text .code-keyword { color: #c5adf4; }
+.git-line-text .code-string { color: #c0dca5; }
+.git-line-text .code-number { color: #edc894; }
+.git-line-text .code-comment { color: #9aa3a2; font-style: italic; }
+.git-diff-file-heading { margin-top: 10px; color: var(--text); background: var(--surface); font-family: var(--font); }
+.git-diff-metadata { white-space: normal; }
+.git-actions { flex-wrap: wrap; }
+.git-dialog-history { width: min(1080px, 94vw); }
+.git-history-layout { display: grid; grid-template-columns: minmax(180px, .7fr) minmax(0, 1.6fr); min-height: 280px; max-height: 65vh; overflow: hidden; }
+.git-history-list { overflow: auto; border-right: 1px solid var(--line-soft); }
+.git-history-item, .git-stash-open { display: flex; width: 100%; min-width: 0; flex-direction: column; gap: 5px; padding: 10px; color: var(--text); background: transparent; border: 0; border-radius: 4px; text-align: left; cursor: pointer; }
+.git-history-item:hover, .git-history-item[aria-pressed="true"], .git-stash-open:hover { background: var(--surface-hi); }
+.git-history-item b, .git-stash-open b { overflow-wrap: anywhere; font: 500 12px/1.5 var(--ui); }
+.git-history-item small, .git-stash-open small { color: var(--muted); font: 10px/1.5 var(--font); }
+.git-history-preview { min-width: 0; overflow: auto; }
+.git-history-detail, .git-history-note, .git-stash-note, .git-stash-save-note { color: var(--muted); font: 12px/1.6 var(--ui); white-space: normal; }
+.git-history-detail { margin: 0; padding: 8px 12px; }
+.git-history-diff { min-height: 180px; }
+.git-stash-form { display: grid; gap: 8px; font: 12px var(--ui); }
+.git-stash-create { display: flex; gap: 8px; }
+.git-stash-create input { flex: 1; }
+.git-stash-create button, .git-stash-item > button:last-child { flex: 0 0 auto; padding: 6px 10px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface-hi); cursor: pointer; }
+.git-stash-item { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line-soft); }
+.git-stash-preview { max-height: 40vh; margin-top: 12px; }
+.git-dialog-publish select { min-width: 160px; margin: 8px; padding: 6px; color: var(--text); background: var(--surface-hi); }
+@media (max-width: 700px) {
+  .git-history-layout { grid-template-columns: minmax(0, 1fr); overflow: auto; }
+  .git-history-list { max-height: 180px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
+}
 
 /* Chrome around the tiles animates between settled layouts. The tiles themselves
  * snap: a terminal only has whole cells to be, so easing its card from one

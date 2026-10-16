@@ -21,6 +21,7 @@ const (
 	ActBrowserHelp
 	// Sessions: another tiled workspace in the same window.
 	ActSessionNew
+	ActSessionRename
 	ActSessionStep
 	ActSessionPick
 	ActSessionClose
@@ -84,6 +85,8 @@ func (s *Session) Act(a Action) {
 		if s.sessions != nil {
 			s.sessions.New()
 		}
+	case ActSessionRename:
+		s.BeginRename()
 	case ActSessionStep:
 		if s.sessions != nil {
 			s.sessions.Step(a.N)
@@ -114,20 +117,12 @@ func (s *Session) Act(a Action) {
 		}
 
 	case ActPreset:
-		if err := s.OpenPreset(a.Preset); err != nil {
+		if err := s.RequestPreset(a.Preset); err != nil {
 			s.Say(Error, "%v", err)
 		}
 
 	case ActSplit:
-		// Splitting repeats whatever is focused, which is almost always what
-		// you want: another shell beside a shell, another agent beside an
-		// agent, another page beside a page — starting where that one is.
-		name := "shell"
-		if p := s.Focused(); p != nil {
-			name = p.Spec.Label
-
-		}
-		if _, err := s.OpenAgent(name, a.Axis); err != nil {
+		if _, err := s.SplitFocused(a.Axis); err != nil {
 			s.Say(Error, "%v", err)
 		}
 
@@ -348,6 +343,7 @@ func Commands() []Command {
 		{"R", "restart pane", Action{Kind: ActRestart}},
 		{"d", "workspace directory", Action{Kind: ActDirectory}},
 		{"D", "restart in directory", Action{Kind: ActRestartHere}},
+		{"f2", "rename this session", Action{Kind: ActSessionRename}},
 		{"", "browser help", Action{Kind: ActBrowserHelp}},
 		{"x", "close pane", Action{Kind: ActClose}},
 		{"", "getting started", Action{Kind: ActWelcome}},
@@ -445,7 +441,7 @@ func (s *Session) PaletteItems() []Item {
 			Icon:   "▣",
 			Group:  "layouts",
 			Label:  p.Name,
-			Hint:   p.Layout.String() + " · " + strings.Join(p.Panes, " "),
+			Hint:   "replace current panes · " + p.Layout.String() + " · " + strings.Join(p.Panes, " "),
 			Ready:  true,
 			Action: Action{Kind: ActPreset, Preset: p.Name},
 		})

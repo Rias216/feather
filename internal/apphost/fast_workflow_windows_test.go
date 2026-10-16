@@ -75,9 +75,14 @@ func TestPrivateCloseLetsApplicationFlush(t *testing.T) {
 	if _, err := m.Do(t.Context(), "close-flush-test", Request{Action: "close", App: launch.(Instance).ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(proof); err != nil {
-		t.Fatalf("job killed before the app handled close: %v", err)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(proof); err == nil {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
+	t.Fatal("app never handled graceful close and flushed its state")
 }
 
 func TestPrivateReadinessFlowAndNestedScreenshot(t *testing.T) {

@@ -25,6 +25,8 @@ const AppHelp = `feather app [--connection FILE] [--app ID] <command>
     select ID              make an instance active
     close [ID]             close an app instance
     detach [ID]            restore an attached window without closing it
+    cancel-close [ID]      clear the closing notice after cancelling in the app
+    force-close --confirm [ID] terminate an owned app, discarding unsaved work
 
   Native UI Automation (no vision / coordinate guessing)
     flow [--text] [FILE]  run checked steps; --text prints compact evidence/controls
@@ -311,9 +313,22 @@ func CLI(args []string) error {
 		if len(args) >= 2 {
 			req.App = args[1]
 		}
-	case "close", "detach":
+	case "close", "detach", "cancel-close":
 		if len(args) >= 2 {
 			req.App = args[1]
+		}
+	case "force-close":
+		for _, argument := range args[1:] {
+			if argument == "--confirm" {
+				req.Confirm = true
+			} else if req.App == "" {
+				req.App = argument
+			} else {
+				return fmt.Errorf("force-close accepts --confirm and one app ID")
+			}
+		}
+		if !req.Confirm {
+			return fmt.Errorf("force-close requires --confirm; unsaved changes can be lost")
 		}
 	case "inspect", "annotate":
 		if len(args) == 3 && args[1] == "--max" {

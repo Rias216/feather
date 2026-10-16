@@ -76,6 +76,14 @@ func TestPrivateGitHubDesktopCoexistsWithDesktopInstance(t *testing.T) {
 			if _, err := m.Do(ctx, "lab", Request{Action: "close", App: lab.ID}); err != nil {
 				t.Fatal(err)
 			}
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				m.Instances() // Reap the app only after its own windows/processes exit.
+				if _, err := os.Stat(profile); os.IsNotExist(err) {
+					break
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
 			if _, err := os.Stat(profile); !os.IsNotExist(err) {
 				t.Fatalf("temporary profile not removed: %v", err)
 			}

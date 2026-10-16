@@ -20,28 +20,32 @@ type LineStats struct {
 }
 
 func readLineStats(ctx context.Context, root string, files []File) {
-	for _, staged := range []bool{false, true} {
-		counts := make(map[string]LineStats, len(files))
-		for _, paths := range numstatPathBatches(files, staged) {
-			args := []string{"diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"}
-			if staged {
-				args = append(args, "--cached")
-			}
-			args = append(args, "--")
-			args = append(args, paths...)
-			result, err := runGit(ctx, root, nil, true, 2*1024*1024, args...)
-			if err != nil || result.truncated {
-				continue
-			}
-			// A requested path missing from numstat has no changed lines. Only
-			// successful batches can establish that zero; failures stay unknown.
-			for _, path := range paths {
-				counts[path] = LineStats{Known: true}
-			}
-			for path, stats := range parseNumstat(result.data) {
-				counts[path] = stats
-			}
+	// The working and staged diffs are independent. Keep at most two Git
+	// processes in flight, while the caller counts untracked files. Collect
+	// results separately so workers never read or mutate the displayed rows.
+	var versions [2]map[string]LineStats
+	var workers sync.WaitGroup
+	for version := range versions {
+		staged := version == 1
+		batches := numstatPathBatches(files, staged)
+		if len(batches) == 0 {
+			continue
 		}
+		workers.Go(func() {
+			versions[version] = readNumstat(ctx, root, batches, staged)
+		})
+	}
+	for i := range files {
+		if ctx.Err() != nil {
+			break
+		}
+		if files[i].WorktreeCode == "?" {
+			files[i].WorkingStats = untrackedLineStats(root, files[i].Path)
+		}
+	}
+	workers.Wait()
+	for version, counts := range versions {
+		staged := version == 1
 		for i := range files {
 			f := &files[i]
 			if !needsNumstat(*f, staged) {
@@ -66,14 +70,38 @@ func readLineStats(ctx context.Context, root string, files []File) {
 			}
 		}
 	}
-	for i := range files {
+}
+
+func readNumstat(ctx context.Context, root string, batches [][]string, staged bool) map[string]LineStats {
+	pathCount := 0
+	for _, paths := range batches {
+		pathCount += len(paths)
+	}
+	counts := make(map[string]LineStats, pathCount)
+	for _, paths := range batches {
 		if ctx.Err() != nil {
 			break
 		}
-		if files[i].WorktreeCode == "?" {
-			files[i].WorkingStats = untrackedLineStats(root, files[i].Path)
+		args := []string{"diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"}
+		if staged {
+			args = append(args, "--cached")
+		}
+		args = append(args, "--")
+		args = append(args, paths...)
+		result, err := runGit(ctx, root, nil, true, 2*1024*1024, args...)
+		if err != nil || result.truncated {
+			continue
+		}
+		// A requested path missing from numstat has no changed lines. Only
+		// successful batches can establish that zero; failures stay unknown.
+		for _, path := range paths {
+			counts[path] = LineStats{Known: true}
+		}
+		for path, stats := range parseNumstat(result.data) {
+			counts[path] = stats
 		}
 	}
+	return counts
 }
 
 func needsNumstat(f File, staged bool) bool {
@@ -183,7 +211,6 @@ func parseNonNegInt(b []byte) (int, bool) {
 	}
 	return n, true
 }
-
 
 func untrackedLineStats(root, path string) LineStats {
 	if _, err := validatePath(root, path); err != nil {

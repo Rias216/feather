@@ -100,6 +100,8 @@ Lifecycle:
   feather app list
   feather app select ID
   feather app close [ID]
+  feather app cancel-close [ID]
+  feather app force-close --confirm [ID]
   feather app detach [ID]
 
 Launch defaults to a private Windows desktop per app: no taskbar/Alt+Tab
@@ -180,7 +182,11 @@ Structured scroll accepts wheelDelta (120 units/notch; positive up/right).
 Structured resize accepts client width/height between 64 and 4096 pixels.
 Gestures release on focus loss or app switches without moving the system cursor.
 Session cleanup closes apps it launched and restores attached windows. Explicit
-close requests WM_CLOSE on an attached app without force-killing its process.
+close requests WM_CLOSE and keeps the app in App Lab while Save/Discard/Cancel
+dialogs are open. Resolve the dialog in the preview or native controls. Closing
+never force-kills an app after a timeout. cancel-close clears the closing notice
+after cancelling inside the app. force-close requires --confirm and is available
+only for processes Feather launched and owns; unsaved changes can be lost.
 
 Native coverage depends on the app's accessibility provider. For custom canvas,
 GPU-only or inaccessible controls, use the app's CLI/API/scripting interface.
@@ -230,6 +236,7 @@ type Manager struct {
 	server      *http.Server
 	URL         string
 	GuidePath   string
+	closed      bool
 	parentHWND  nativeHandle
 	nextInst    atomic.Int64
 	nextPointer atomic.Uint64
@@ -253,12 +260,26 @@ func NewManager() *Manager {
 		}
 		go m.server.Serve(ln)
 	}
-
-	if dir, e := os.MkdirTemp("", "feather-app-guide-"); e == nil {
-		m.GuidePath = filepath.Join(dir, "APP.md")
-		_ = os.WriteFile(m.GuidePath, []byte(Guide), 0o600)
-	}
 	return m
+}
+
+// The guide is consumed by child panes, which are started after the GUI is
+// ready. Keep its filesystem work out of NewSession and the first window paint.
+// Called with m.mu held so concurrent registrations share one guide.
+func (m *Manager) ensureGuide() {
+	if m.GuidePath != "" {
+		return
+	}
+	dir, err := os.MkdirTemp("", "feather-app-guide-")
+	if err != nil {
+		return
+	}
+	path := filepath.Join(dir, "APP.md")
+	if err := os.WriteFile(path, []byte(Guide), 0o600); err != nil {
+		_ = os.Remove(dir)
+		return
+	}
+	m.GuidePath = path
 }
 
 func (m *Manager) SetParentHWND(h uintptr) {
@@ -284,6 +305,13 @@ func (m *Manager) Register(id, label string) map[string]string {
 	}
 
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		cancel()
+		return nil
+	}
+	m.ensureGuide()
+	guidePath := m.GuidePath
 	m.owners[id] = o
 	m.tokens[token] = o
 	m.mu.Unlock()
@@ -293,7 +321,7 @@ func (m *Manager) Register(id, label string) map[string]string {
 		"FEATHER_APP_URL":    m.URL,
 		"FEATHER_APP_TOKEN":  token,
 		"FEATHER_APP_HELPER": exe,
-		"FEATHER_APP_GUIDE":  m.GuidePath,
+		"FEATHER_APP_GUIDE":  guidePath,
 		"PATH":               filepath.Dir(exe) + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
 	writeConnectionFile(m.URL+"|"+id, m.URL, token)
@@ -422,6 +450,7 @@ func (m *Manager) Revoke(id string) {
 
 func (m *Manager) Close() {
 	m.mu.Lock()
+	m.closed = true
 	owners := make([]*owner, 0, len(m.owners))
 	for id, o := range m.owners {
 		removeConnectionFile(m.URL + "|" + id)
@@ -490,6 +519,7 @@ func (o *owner) publishSnapshot() {
 	for i, id := range o.order {
 		if inst := o.instances[id]; inst != nil {
 			cp := inst.Instance
+			cp.CanForceClose = inst.canForceClose()
 			cp.Index, cp.Active = i+1, id == o.active
 			// Control trees travel on inspect replies, not every metadata update.
 			cp.Elements = nil
@@ -676,7 +706,7 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 		return GetChildSessionStatus(), nil
 	case "session-enable":
 		return nil, errors.New("App Lab private desktops need no child-session setup; machine-wide provisioning is unavailable through an app connection")
-	case "list", "select", "launch", "attach", "close", "detach", "unannotate", "dock", "sync":
+	case "list", "select", "launch", "attach", "close", "cancel-close", "force-close", "detach", "unannotate", "dock", "sync":
 		return m.doRegistry(ctx, o, ownerID, req)
 	case "inspect", "annotate", "click", "type", "get", "wait", "exec", "focus":
 		if req.Action == "wait" {
@@ -739,6 +769,7 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		for i, id := range o.order {
 			if in := o.instances[id]; in != nil {
 				cp := in.Instance
+				cp.CanForceClose = in.canForceClose()
 				cp.Index = i + 1
 				cp.Active = id == o.active
 				list = append(list, cp)
@@ -797,8 +828,43 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		o.active = id
 		changed = "attach"
 		return inst.Instance, nil
-	case "close", "detach":
+	case "close":
 		inst := o.instances[activeID]
+		if inst == nil {
+			changed = "close"
+			return map[string]any{"closed": activeID, "active": o.active}, nil
+		}
+		// Post once and retain all ownership, capture and UIA resources. An app
+		// may display a save dialog for arbitrarily long, or cancel closing.
+		if !inst.Closing {
+			inst.Closing = true
+			inst.pointer.cancel()
+			inst.targetMu.RLock()
+			if isWindowAlive(inst.targetHWND, inst.PID) {
+				postWindowClose(inst.targetHWND)
+			}
+			inst.targetMu.RUnlock()
+		}
+		changed = "closing"
+		return map[string]any{"closing": activeID, "active": o.active}, nil
+	case "cancel-close":
+		inst := o.instances[activeID]
+		if inst == nil {
+			return nil, fmt.Errorf("app %q not found", activeID)
+		}
+		inst.Closing = false
+		changed = "close-cancelled"
+		return map[string]any{"closing": false, "active": o.active}, nil
+	case "force-close", "detach":
+		inst := o.instances[activeID]
+		if req.Action == "force-close" {
+			if !req.Confirm {
+				return nil, errors.New("confirmation required: force close can discard unsaved changes")
+			}
+			if inst != nil && !inst.canForceClose() {
+				return nil, errors.New("force close is only available for app processes Feather launched and owns; close or detach this window instead")
+			}
+		}
 		if inst != nil && req.Action == "detach" && inst.desktop != nil {
 			return nil, errors.New("private desktop apps cannot be detached; close them or launch with --mode compatibility")
 		}
