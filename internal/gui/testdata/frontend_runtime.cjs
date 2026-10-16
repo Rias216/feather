@@ -546,6 +546,12 @@ function overviewState() {
   return snapshot;
 }
 
+function overviewSidebarState(tab) {
+  const snapshot = overviewState();
+  snapshot.sidebar = (tab === "browser" ? browserState() : appState()).sidebar;
+  return snapshot;
+}
+
 test("voice reviews speech by default and executes only on Run", () => {
   const app = runtime(); app.apply(state());
   app.dispatch(byID(app, "voice-toggle"), "click");
@@ -653,6 +659,72 @@ test("overview keeps live terminals and restores focus without resizing", () => 
   assert.ok(originals.every((term, index) => term === app.panes.get(index + 1).term && !term.disposed));
   assert.equal(app.counts.resize, 0);
   assert.deepEqual(app.sent, []);
+});
+
+test("stationary overview keeps its scenery and hit targets during live metadata", () => {
+  const app = runtime({ reducedMotion: true }), snapshot = overviewState();
+  app.apply(snapshot);
+  app.openOverview();
+  app.advance(300);
+  const surface = byID(app, "overview-surface"), light = byID(app, "overview-light");
+  const painted = [surface.canvasCalls.length, light.canvasCalls.length];
+  const quad = JSON.stringify(app.overview.tiles[0].quad);
+  for (let i = 0; i < 10; i++) {
+    snapshot.overview[0].panes[0].title = `Agent 1 · Working ${i}`;
+    app.apply(structuredClone(snapshot));
+    app.advance(16);
+  }
+  assert.deepEqual([surface.canvasCalls.length, light.canvasCalls.length], painted);
+  assert.match(app.panes.get(1).title.querySelector(".sub").textContent, /Working 9/);
+  app.write(1, bytes("live output"), 1);
+  assert.equal(app.panes.get(1).term.writes.at(-1).bytes.toString(), "live output");
+  const viewport = byID(app, "overview"), tile = app.overview.tiles[0];
+  assert.equal(JSON.stringify(tile.quad), quad);
+  const pointer = {
+    target: viewport, pointerId: 1, button: 0, preventDefault() {}, stopPropagation() {},
+    clientX: tile.quad.reduce((sum, [x]) => sum + x, 0) / 4,
+    clientY: 54 + tile.quad.reduce((sum, [, y]) => sum + y, 0) / 4,
+  };
+  app.dispatch(viewport, "pointerdown", pointer);
+  app.dispatch(viewport, "pointerup", pointer);
+  assert.deepEqual(app.sent.at(-1), { t: "overviewSelect", id: 1 });
+  app.openOverview();
+  app.advance(32);
+  assert.ok(surface.canvasCalls.length > painted[0], "reopening must restore the projected scenery");
+  assert.match(css(app.panes.get(1).card, "transform"), /rotate3d/);
+});
+
+test("overview scenery follows scene and camera changes and recovers its canvases", () => {
+  const app = runtime({ reducedMotion: true }), snapshot = overviewState();
+  app.apply(snapshot);
+  app.openOverview();
+  app.advance(300);
+  const surface = byID(app, "overview-surface");
+  const changes = [
+    () => { snapshot.overview[0].panes[0].w += 4; app.apply(snapshot); },
+    () => { snapshot.theme.background = "#303840"; app.apply(snapshot); },
+    () => { snapshot.overview[0].name = "Renamed session"; app.apply(snapshot); },
+    () => { snapshot.overview[0].active = false; snapshot.overview[1].active = true; app.apply(snapshot); },
+    () => {
+      const previous = app.panes.get(1);
+      snapshot.overview[0].panes[0].generation++;
+      snapshot.terminals[0].generation++;
+      app.apply(snapshot);
+      assert.notEqual(app.panes.get(1), previous);
+      assert.equal(previous.term.disposed, true);
+      assert.match(css(app.panes.get(1).card, "transform"), /rotate3d/);
+    },
+    () => { app.zoomOverview(1.1); },
+    () => { press(app, "ArrowRight"); app.advance(300); },
+    () => { byID(app, "overview").rect.width -= 100; app.dispatchWindow("resize"); },
+    () => { app.dispatch(surface, "contextrestored"); },
+  ];
+  for (const change of changes) {
+    const before = surface.canvasCalls.length;
+    change();
+    assert.ok(surface.canvasCalls.length > before, "a scene change must repaint its scenery");
+    assert.doesNotMatch(byID(app, "overview-map").innerHTML, /NaN|Infinity/);
+  }
 });
 
 test("overview isolates input and supports keyboard selection", () => {
@@ -862,6 +934,33 @@ test("cached status tracks mutable chips, modes, dimensions and attention", () =
   app.apply(snapshot);
   assert.match(status.textContent, /Renamed/);
   assert.equal(status.classList.contains("prompt"), false);
+});
+
+test("resizing preserves status controls while updating terminal dimensions", () => {
+  const app = runtime(), snapshot = state([pane(1), pane(2)]);
+  app.apply(snapshot);
+  const status = byID(app, "status");
+  const chip = status.querySelector(".chip");
+  const size = status.querySelector(".status-size");
+  const writes = status.htmlWrites;
+  for (let i = 0; i < 30; i++) {
+    snapshot.panes[0].iw = 40 + i;
+    snapshot.panes[0].ih = 10 + i;
+    app.apply(structuredClone(snapshot));
+    assert.equal(status.querySelector(".chip"), chip);
+    assert.equal(status.querySelector(".status-size"), size);
+    assert.equal(size.textContent, `${40 + i} × ${10 + i}`);
+    assert.equal(size.title, `Focused terminal: ${40 + i} columns × ${10 + i} rows`);
+  }
+  assert.equal(status.htmlWrites, writes, "resizing must not replace status buttons");
+  snapshot.prompt = { head: "", tail: "", targets: ["One"] };
+  app.apply(snapshot);
+  snapshot.panes[0].iw = 80;
+  app.apply(snapshot);
+  assert.equal(status.querySelector(".status-size"), null);
+  snapshot.prompt = null;
+  app.apply(snapshot);
+  assert.equal(status.querySelector(".status-size").textContent, "80 × 39");
 });
 
 test("cached browser tabs and annotations follow in-place edits and viewport changes", () => {
@@ -1306,6 +1405,112 @@ test("native frame revisions avoid decoding and pause hidden polling", () => {
   app.apply(appState());
   app.advance(1500);
   assert.ok(appActions(app, "frame").length > count);
+});
+
+test("Overview pauses browser captures and viewport work until its sidebar returns", () => {
+  const app = runtime(), snapshot = overviewSidebarState("browser");
+  app.apply(snapshot);
+  app.advance(0);
+  const first = frames(app)[0];
+  const viewport = byID(app, "browser-viewport");
+  const resizes = app.sent.filter(m => m.request?.action === "resize").length;
+  app.openOverview();
+  assert.equal(app.sent.at(-1).t, "browserCancel");
+  viewport.rect.width = 800;
+  app.resizeBrowser();
+  app.emit("feather:browser", { session: "b1", requestId: first.requestId, owner: "1:1", tab: "t1", action: "frame", value: { data: "obsolete" } });
+  for (let i = 0; i < 20; i++) { app.apply(structuredClone(snapshot)); app.advance(100); }
+  assert.equal(frames(app).length, 1);
+  assert.equal(app.sent.filter(m => m.request?.action === "resize").length, resizes);
+  assert.equal(app.browserFrames.has("t1"), false);
+  app.write(1, bytes("still live"), 1);
+  assert.equal(app.panes.get(1).term.writes.at(-1).bytes.toString(), "still live");
+  app.closeOverview();
+  app.advance(0);
+  assert.equal(frames(app).length, 2);
+  assert.equal(frames(app).at(-1).owner, "1:1");
+  assert.equal(app.sent.filter(m => m.request?.action === "resize").at(-1).request.width, 800);
+});
+
+test("Overview defers native preview decoding and resumes the latest cached pixels", () => {
+  for (const phase of ["decode", "capture"]) {
+    const app = runtime(), snapshot = overviewSidebarState("app");
+    app.apply(snapshot);
+    app.advance(0);
+    appReply(app, appActions(app, "frame").at(-1), { data: "first", revision: "r1", width: 640, height: 480, nativeWidth: 1920, nativeHeight: 1440 });
+    const initial = app.images[0];
+    if (phase === "capture") { initial.onload(); app.advance(100); }
+    const framesBefore = appActions(app, "frame").length;
+    const canvas = byID(app, "app-canvas");
+    const drawsBefore = canvas.canvasCalls.filter(([name]) => name === "drawImage").length;
+    app.openOverview();
+    if (phase === "decode") initial.onload();
+    else appReply(app, appActions(app, "frame").at(-1), { data: "latest", revision: "r2", width: 640, height: 480, nativeWidth: 1920, nativeHeight: 1440 });
+    for (let i = 0; i < 20; i++) { app.apply(structuredClone(snapshot)); app.advance(100); }
+    assert.equal(app.images.length, 1, "hidden previews must not start another decode");
+    assert.equal(canvas.canvasCalls.filter(([name]) => name === "drawImage").length, drawsBefore);
+    assert.equal(appActions(app, "frame").length, framesBefore);
+    app.closeOverview();
+    assert.equal(app.images.length, 2);
+    assert.match(app.images[1].source, phase === "decode" ? /first$/ : /latest$/);
+    app.images[1].onload();
+    app.advance(0);
+    assert.equal(appActions(app, "frame").length, framesBefore + 1);
+    assert.equal(appActions(app, "frame").at(-1).appRequest.revision, phase === "decode" ? "r1" : "r2");
+  }
+});
+
+test("Overview drains already queued native text once and releases a held pointer", () => {
+  const app = runtime(), snapshot = overviewSidebarState("app");
+  snapshot.sidebar.appInstances[0].hwnd = 101;
+  app.apply(snapshot);
+  app.advance(0);
+  appReply(app, appActions(app, "frame").at(-1), { data: "first", revision: "r1", width: 640, height: 480, nativeWidth: 1920, nativeHeight: 1440 });
+  app.images[0].onload();
+  const viewport = byID(app, "app-viewport");
+  appKey(app, viewport, "a");
+  appKey(app, viewport, "b");
+  const first = appActions(app, "type")[0];
+  app.openOverview();
+  appKey(app, viewport, "c");
+  appReply(app, first);
+  const second = appActions(app, "type").at(-1);
+  assert.equal(second.appRequest.text, "b", "accepted text must finish on its original target");
+  assert.equal(second.session, first.session);
+  assert.equal(second.appRequest.app, first.appRequest.app);
+  appReply(app, first);
+  appReply(app, second);
+  app.closeOverview();
+  app.advance(0);
+  assert.deepEqual(appActions(app, "type").map(m => m.appRequest.text), ["a", "b"]);
+  app.dispatch(viewport, "pointerdown", { target: viewport, pointerId: 7, clientX: 100, clientY: 100, button: 0, preventDefault() {}, stopPropagation() {} });
+  const down = appActions(app, "pointer").at(-1);
+  app.openOverview();
+  const cancel = appActions(app, "pointer").at(-1);
+  assert.equal(cancel.appRequest.phase, "cancel");
+  assert.equal(cancel.appRequest.app, down.appRequest.app);
+  assert.equal(cancel.appRequest.window, down.appRequest.window);
+});
+
+test("Overview resumes previews only for the current native session", () => {
+  const app = runtime(), snapshot = overviewSidebarState("app");
+  app.apply(snapshot);
+  app.advance(0);
+  const old = appActions(app, "frame").at(-1);
+  app.openOverview();
+  const replacement = overviewSidebarState("app");
+  replacement.sidebar.appSession = "app2";
+  replacement.sidebar.appInstances = [{ ...replacement.sidebar.appInstances[0], id: "replacement" }];
+  app.apply(replacement);
+  appReply(app, old, { data: "obsolete", revision: "old" });
+  app.advance(1000);
+  assert.equal(app.images.length, 0);
+  assert.equal(appActions(app, "frame").length, 1);
+  app.closeOverview();
+  app.advance(0);
+  const next = appActions(app, "frame").at(-1);
+  assert.equal(next.session, "app2");
+  assert.equal(next.appRequest.app, "replacement");
 });
 
 test("native input wakes an idle frame timer and timeout never retries input", () => {
@@ -2453,12 +2658,12 @@ test("Git external branch changes invalidate open diffs and refresh branch selec
   app.apply(structuredClone(snapshot));
   const first = gitRequests(app).at(-1);
   gitResult(app, first, { diff: "@@ -1 +1 @@\n+before the switch" });
-  assert.match(reviewHTML(app), /before the switch/);
+  assert.match(app.document.querySelector(".git-review-body").textContent, /before the switch/);
   // The tree the diff describes is gone, so it is read again rather than kept.
   const branched = gitState({ branch: "topic" });
   branched.sidebar.tab = "review";
   app.apply(branched);
-  assert.doesNotMatch(reviewHTML(app), /before the switch/);
+  assert.doesNotMatch(app.document.querySelector(".git-review-body").textContent, /before the switch/);
   const again = gitRequests(app).at(-1);
   assert.equal(again.action, "diff");
   assert.equal(again.path, first.path);
@@ -3029,25 +3234,206 @@ test("visible chrome focus and unchanged overlays survive state updates", () => 
   assert.equal(app.document.activeElement, app.panes.get(1).term.textarea);
 });
 
-test("browser screenshots stay serialized across owner switches", () => {
+test("browser switches cancel obsolete previews and reject their late replies", () => {
   const app = runtime();
   app.apply(browserState());
   app.advance(0);
   assert.equal(frames(app).length, 1);
   assert.equal(frames(app)[0].owner, "1:1");
+  const first = frames(app)[0];
   app.apply(browserState("2:1"));
-  app.advance(500);
+  assert.deepEqual(app.sent.find(m => m.t === "browserCancel"), {
+    t: "browserCancel", session: "b1", requestId: first.requestId, owner: "1:1", request: { tab: "t1" },
+  });
+  app.advance(49);
   assert.equal(frames(app).length, 1);
-  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "2:1", value: { data: "other" } }));
-  app.advance(500);
-  assert.equal(frames(app).length, 1);
+  app.advance(1);
+  assert.equal(frames(app).length, 2, "the selected owner must not wait for the previous capture");
+  const current = frames(app)[1];
   app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "first" } }));
+  assert.equal(app.browserFrames.has("t1"), false, "cancelled frames must not enter the cache");
+  app.emit("feather:browser", { session: "b1", requestId: current.requestId, owner: "1:1", tab: "t2", action: "frame", value: { data: "wrong owner" } });
   app.advance(0);
   assert.equal(frames(app).length, 2);
   assert.equal(frames(app)[1].owner, "2:1");
   app.emit("feather:browser", browserReply(app, { action: "frame", owner: "2:1", error: "browser queue is full" }));
   app.advance(350);
   assert.equal(frames(app).length, 3);
+});
+
+test("successful browser input refreshes its preview within a 50 ms capture gap", () => {
+  const app = runtime();
+  app.apply(browserState());
+  app.advance(0);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "first" } }));
+  app.dispatch(byID(app, "browser-viewport"), "keydown", { key: "x", preventDefault() {}, stopPropagation() {} });
+  const input = app.sent.at(-1);
+  const reply = { session: "b1", requestId: input.requestId, owner: "1:1", tab: "t1", action: "text", value: {} };
+  app.emit("feather:browser", { ...reply, owner: "wrong" });
+  app.advance(50);
+  assert.equal(frames(app).length, 1, "an unrelated reply must not wake capture");
+  app.emit("feather:browser", reply);
+  app.advance(0);
+  assert.equal(frames(app).length, 2, "completed input must not wait for the 350 ms polling interval");
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "updated" } }));
+  app.emit("feather:browser", reply);
+  app.advance(349);
+  assert.equal(frames(app).length, 2, "a duplicate input reply must not cause another capture");
+  app.advance(1);
+  assert.equal(frames(app).length, 3, "background polling retains its normal interval");
+  assert.equal(app.sent.filter(m => m.request?.action === "text").length, 1, "refreshing never replays input");
+});
+
+test("browser preview refreshes coalesce and wait for the outstanding capture", () => {
+  const app = runtime();
+  app.apply(browserState());
+  app.advance(0);
+  const initial = frames(app)[0];
+  for (const key of ["a", "b", "c"]) {
+    app.dispatch(byID(app, "browser-viewport"), "keydown", { key, preventDefault() {}, stopPropagation() {} });
+    const input = app.sent.at(-1);
+    app.emit("feather:browser", { session: "b1", requestId: input.requestId, owner: "1:1", tab: "t1", action: "text", value: {} });
+  }
+  app.advance(100);
+  assert.equal(frames(app).length, 1);
+  app.emit("feather:browser", { session: "b1", requestId: initial.requestId, owner: "1:1", tab: "t1", action: "frame", value: { data: "old" } });
+  app.advance(0);
+  assert.equal(frames(app).length, 2);
+  assert.equal(frames(app)[1].owner, "1:1");
+  app.advance(100);
+  assert.equal(frames(app).length, 2, "input replies must not stack captures");
+  assert.equal(app.sent.filter(m => m.request?.action === "text").length, 3);
+});
+
+test("browser input refreshes keep a 50 ms minimum gap between captures", () => {
+  const app = runtime();
+  app.apply(browserState());
+  app.advance(0);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "first" } }));
+  app.dispatch(byID(app, "browser-viewport"), "keydown", { key: "x", preventDefault() {}, stopPropagation() {} });
+  const input = app.sent.at(-1);
+  app.emit("feather:browser", { session: "b1", requestId: input.requestId, owner: "1:1", tab: "t1", action: "text", value: {} });
+  app.advance(49);
+  assert.equal(frames(app).length, 1);
+  app.advance(1);
+  assert.equal(frames(app).length, 2);
+});
+
+test("browser hover previews use a lighter cadence and clicks take priority", () => {
+  const app = runtime();
+  app.apply(browserState());
+  app.advance(0);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "first" } }));
+  const image = byID(app, "browser-image");
+  app.dispatch(image, "pointermove", { clientX: 10, clientY: 20, buttons: 0 });
+  const hover = app.sent.at(-1);
+  app.emit("feather:browser", { session: "b1", requestId: hover.requestId, owner: "1:1", tab: "t1", action: "pointer", value: {} });
+  app.advance(199);
+  assert.equal(frames(app).length, 1);
+  app.advance(1);
+  assert.equal(frames(app).length, 2);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "hover" } }));
+  app.dispatch(image, "pointermove", { clientX: 12, clientY: 22, buttons: 0 });
+  const nextHover = app.sent.at(-1);
+  app.emit("feather:browser", { session: "b1", requestId: nextHover.requestId, owner: "1:1", tab: "t1", action: "pointer", value: {} });
+  app.dispatch(image, "pointerdown", { clientX: 12, clientY: 22, buttons: 1, button: 0, preventDefault() {} });
+  const click = app.sent.at(-1);
+  app.emit("feather:browser", { session: "b1", requestId: click.requestId, owner: "1:1", tab: "t1", action: "pointer", value: {} });
+  app.advance(49);
+  assert.equal(frames(app).length, 2);
+  app.advance(1);
+  assert.equal(frames(app).length, 3, "a click must shorten an already pending hover refresh");
+});
+
+test("a browser frame already queued after an interaction covers its preview hint", () => {
+  for (const lateReply of [false, true]) {
+    const app = runtime();
+    app.apply(browserState());
+    app.advance(0);
+    const resize = app.sent.find(m => m.request?.action === "resize");
+    const reply = { session: "b1", requestId: resize.requestId, owner: "1:1", tab: "t1", action: "resize", value: {} };
+    const frame = browserReply(app, { action: "frame", owner: "1:1", value: { data: "resized" } });
+    app.emit("feather:browser", lateReply ? frame : reply);
+    app.emit("feather:browser", lateReply ? reply : frame);
+    app.advance(50);
+    assert.equal(frames(app).length, 1, "the queued frame already covers the completed resize");
+  }
+});
+
+test("lost browser replies retain only the latest 64 preview hints without replaying input", () => {
+  const app = runtime();
+  app.apply(browserState());
+  app.advance(0);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "first" } }));
+  const inputs = [];
+  for (let i = 0; i < 80; i++) {
+    app.dispatch(byID(app, "browser-viewport"), "keydown", { key: "x", preventDefault() {}, stopPropagation() {} });
+    inputs.push(app.sent.at(-1));
+  }
+  const reply = input => ({ session: "b1", requestId: input.requestId, owner: "1:1", tab: "t1", action: "text", value: {} });
+  for (const input of inputs.slice(0, 16)) app.emit("feather:browser", reply(input));
+  app.advance(50);
+  assert.equal(frames(app).length, 1, "discarded hints must not wake a preview");
+  app.emit("feather:browser", reply(inputs[16]));
+  app.advance(0);
+  assert.equal(frames(app).length, 2, "the retained hint must still wake its preview");
+  assert.equal(app.sent.filter(m => m.request?.action === "text").length, 80);
+});
+
+test("browser input replies cannot wake hidden views, other tabs or replacement sessions", () => {
+  const app = runtime(), snapshot = browserState();
+  app.apply(snapshot);
+  app.advance(0);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "first" } }));
+  const type = () => {
+    app.dispatch(byID(app, "browser-viewport"), "keydown", { key: "x", preventDefault() {}, stopPropagation() {} });
+    const input = app.sent.at(-1);
+    return { session: "b1", requestId: input.requestId, owner: "1:1", tab: "t1", action: "text", value: {} };
+  };
+  const hiddenReply = type();
+  snapshot.sidebar.tab = "tiles";
+  app.apply(snapshot);
+  app.emit("feather:browser", hiddenReply);
+  app.advance(1000);
+  assert.equal(frames(app).length, 1);
+  snapshot.sidebar.tab = "browser";
+  app.apply(snapshot);
+  app.advance(0);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "again" } }));
+  const staleTab = type();
+  const other = browserState("2:1");
+  app.apply(other);
+  app.advance(50);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "2:1", value: { data: "other" } }));
+  const captures = frames(app).length;
+  app.emit("feather:browser", staleTab);
+  app.advance(50);
+  assert.equal(frames(app).length, captures, "an old tab's input must not refresh the selected tab");
+  const replacement = browserState();
+  replacement.sidebar.browserSession = "b2";
+  app.apply(replacement);
+  app.advance(0);
+  app.emit("feather:browser", { ...browserReply(app, { action: "frame", owner: "1:1", value: { data: "replacement" } }), session: "b2" });
+  const replacedCaptures = frames(app).length;
+  app.emit("feather:browser", staleTab);
+  app.advance(50);
+  assert.equal(frames(app).length, replacedCaptures);
+});
+
+test("closing a browser tab discards its queued preview timer and interaction hints", () => {
+  const app = runtime();
+  app.apply(browserState());
+  app.advance(0);
+  app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "first" } }));
+  app.dispatch(byID(app, "browser-viewport"), "keydown", { key: "x", preventDefault() {}, stopPropagation() {} });
+  const input = app.sent.at(-1);
+  const host = byID(app, "browser-host");
+  const close = host.querySelector("[data-close-tab]");
+  app.dispatch(host, "click", { target: close });
+  assert.equal(app.sent.at(-1).request.action, "close");
+  app.emit("feather:browser", { session: "b1", requestId: input.requestId, owner: "1:1", tab: "t1", action: "text", value: {} });
+  app.advance(100);
+  assert.equal(frames(app).length, 1, "a late input reply must not capture a closing tab");
 });
 
 test("browser avoids duplicate images and viewport requests", () => {
@@ -3077,6 +3463,7 @@ test("browser polling pauses when hidden and resumes when visible", () => {
   app.advance(0);
   app.document.hidden = true;
   app.dispatch(app.document, "visibilitychange");
+  assert.equal(app.sent.at(-1).t, "browserCancel");
   app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "frame" } }));
   app.advance(1000);
   assert.equal(frames(app).length, 1);
@@ -3087,6 +3474,7 @@ test("browser polling pauses when hidden and resumes when visible", () => {
   const hidden = browserState();
   hidden.sidebar.tab = "tiles";
   app.apply(hidden);
+  assert.equal(app.sent.at(-1).t, "browserCancel");
   app.emit("feather:browser", browserReply(app, { action: "frame", owner: "1:1", value: { data: "frame" } }));
   app.advance(1000);
   assert.equal(frames(app).length, 2);
@@ -3142,10 +3530,11 @@ test("browser input stays with its selected owner", () => {
   const form = byID(app, "browser-address");
   assert.ok(form.querySelectorAll("button").some((node) => node.getAttribute("type") === "submit"));
   app.dispatch(form, "submit", { preventDefault() {} });
-  assert.deepEqual(browserAction(app), { t: "browserAction", owner: "2:1", request: { tab: "t2", action: "open", url: "https://example.org/path" } });
+  // The browser manager normalizes addresses and searches on the Go side.
+  assert.deepEqual(browserAction(app), { t: "browserAction", owner: "2:1", request: { tab: "t2", action: "open", url: "example.org/path" } });
   address.value = "example.org/enter";
   app.dispatch(address, "keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
-  assert.equal(app.sent.at(-1).request.url, "https://example.org/enter");
+  assert.equal(app.sent.at(-1).request.url, "example.org/enter");
 });
 
 test("browser edge drag sends width only while captured", () => {

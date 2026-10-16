@@ -135,9 +135,9 @@ func (c *chrome) stop() {
 
 // write serializes complete CDP messages without holding the response registry
 // lock. Closing the pipe interrupts an in-flight write when Chrome stops reading.
-// A partially sent request cannot be recovered safely, so cancellation during a
-// write closes the transport; waiting for the write gate only cancels that call.
-func (c *chrome) write(ctx context.Context, message []byte) error {
+// Input cancellation closes a partially written transport. Preview cancellation
+// finishes its message within its deadline; waiting for the gate is cancellable.
+func (c *chrome) write(ctx context.Context, message []byte, finishWrite bool) error {
 	select {
 	case c.writeGate <- struct{}{}:
 	case <-ctx.Done():
@@ -152,7 +152,20 @@ func (c *chrome) write(ctx context.Context, message []byte) error {
 	if c.stopped() {
 		return fmt.Errorf("browser closed")
 	}
-	interrupt := context.AfterFunc(ctx, c.stop)
+	writeContext := ctx
+	if finishWrite {
+		// A preview can be abandoned at any time. Once its message has started,
+		// finish that message rather than corrupting the shared pipe or closing
+		// every owner's browser. Its original deadline still bounds the write.
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			deadline = time.Now().Add(15 * time.Second)
+		}
+		var cancel context.CancelFunc
+		writeContext, cancel = context.WithDeadline(context.Background(), deadline)
+		defer cancel()
+	}
+	interrupt := context.AfterFunc(writeContext, c.stop)
 	_, err := c.writer.Write(message)
 	if !interrupt() {
 		// Join a cancellation that has started closing the pipes before returning.
@@ -188,6 +201,16 @@ func (c *chrome) read() {
 	}
 }
 func (c *chrome) call(ctx context.Context, session, method string, params any) (json.RawMessage, error) {
+	return c.callRequest(ctx, session, method, params, false)
+}
+
+// Previews abandon their reply without interrupting an already started write.
+// Input retains its original cancellation and uncertain-delivery semantics.
+func (c *chrome) callPreview(ctx context.Context, session, method string, params any) (json.RawMessage, error) {
+	return c.callRequest(ctx, session, method, params, true)
+}
+
+func (c *chrome) callRequest(ctx context.Context, session, method string, params any, finishWrite bool) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -215,7 +238,7 @@ func (c *chrome) call(ctx context.Context, session, method string, params any) (
 	c.pending[id] = ch
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
-	e = c.write(ctx, append(b, 0))
+	e = c.write(ctx, append(b, 0), finishWrite)
 	if e != nil {
 		return nil, e
 	}

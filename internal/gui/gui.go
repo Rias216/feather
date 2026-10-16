@@ -138,19 +138,21 @@ type bridge struct {
 
 	// pending buffers pane output between frames, so a build log arrives as one
 	// message rather than thousands.
-	outMu        sync.Mutex
-	pending      map[tiling.ID][]byte
-	generations  map[tiling.ID]uint64
-	output       *outputFlow
-	browserQueue chan browserJob
-	appQueue     chan appJob
-	gitQueue     chan gitJob
-	gitContext   context.Context
-	gitCancel    context.CancelFunc
-	gitDone      chan struct{}
-	gitSessions  map[*core.Session]gitIdentity
-	gitNext      uint64
-	gitExecute   gitExecutor
+	outMu         sync.Mutex
+	pending       map[tiling.ID][]byte
+	generations   map[tiling.ID]uint64
+	output        *outputFlow
+	browserQueue  chan browserJob
+	browserMu     sync.Mutex
+	browserFrames map[string]*browserFrameRequest
+	appQueue      chan appJob
+	gitQueue      chan gitJob
+	gitContext    context.Context
+	gitCancel     context.CancelFunc
+	gitDone       chan struct{}
+	gitSessions   map[*core.Session]gitIdentity
+	gitNext       uint64
+	gitExecute    gitExecutor
 
 	metricsMu        sync.Mutex
 	cellW            float64
@@ -309,11 +311,9 @@ func (b *bridge) apply(msg inbound) {
 		if msg.Request.Action == "open" || msg.Request.Action == "new" {
 			b.session().BrowserOwner = msg.Owner
 		}
-		select {
-		case b.browserQueue <- browserJob{Message: msg, Manager: b.session().Browser, Deadline: time.Now().Add(4 * time.Second)}:
-		default:
-			b.emit("feather:browser", browserReply(msg, nil, "browser queue is full"))
-		}
+		b.queueBrowser(msg)
+	case "browserCancel":
+		b.cancelBrowserFrame(msg)
 	case "browserSelect":
 		if msg.Session != b.session().Browser.ID {
 			return
@@ -995,6 +995,7 @@ type browserJob struct {
 	Message  inbound
 	Manager  *browse.Manager
 	Deadline time.Time
+	frame    *browserFrameRequest
 }
 
 func browserReply(msg inbound, value any, message string) map[string]any {
@@ -1002,13 +1003,31 @@ func browserReply(msg inbound, value any, message string) map[string]any {
 }
 
 func (b *bridge) browserLoop() {
-	for job := range b.browserQueue {
-		ctx, cancel := context.WithDeadline(context.Background(), job.Deadline)
-		value, err := job.Manager.Do(ctx, job.Message.Owner, job.Message.Request)
-		cancel()
-		b.emit("feather:browser", browserReply(job.Message, value, fmtError(err)))
-		b.notifier.Wakeup()
+	runBrowserQueue(b.browserQueue, b.runBrowserJob, func(job browserJob) {
+		b.finishBrowserFrame(job)
+		b.emit("feather:browser", browserReply(job.Message, nil, "browser action queue is full"))
+	})
+}
+
+func (b *bridge) runBrowserJob(job browserJob) {
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if job.frame != nil {
+		ctx, cancel = job.frame.ctx, func() { b.finishBrowserFrame(job) }
+	} else {
+		ctx, cancel = context.WithDeadline(context.Background(), job.Deadline)
 	}
+	defer cancel()
+	var value any
+	var err error
+	switch job.Message.Request.Action {
+	case "text", "key", "pointer", "scroll":
+		value, err = job.Manager.DoInput(ctx, job.Message.Owner, job.Message.Request)
+	default:
+		value, err = job.Manager.Do(ctx, job.Message.Owner, job.Message.Request)
+	}
+	b.emit("feather:browser", browserReply(job.Message, value, fmtError(err)))
+	b.notifier.Wakeup()
 }
 
 type appJob struct {

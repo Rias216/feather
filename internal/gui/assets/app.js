@@ -38,6 +38,10 @@ const overviewToggle = document.getElementById("overview-toggle");
 const overviewMap = document.getElementById("overview-map");
 const overviewSurface = document.getElementById("overview-surface");
 const overviewLight = document.getElementById("overview-light");
+for (const canvas of [overviewSurface, overviewLight]) canvas.addEventListener("contextrestored", () => {
+  renderedInputs.delete(overviewWorld);
+  if (overview.active) drawOverviewCamera();
+});
 const overview = {
   active: false, inputEpoch: 0, selected: null, hover: null, x: 0, y: 0, scale: 1, fit: 1,
   width: 1, height: 1, tiles: [], groups: [], pointer: null, focus: null,
@@ -958,6 +962,8 @@ function openOverview() {
   cancelDrag();
   dragging = false;
   overview.active = true;
+  pauseSidebarPreviews();
+  renderedInputs.delete(overviewWorld);
   overview.inputEpoch++;
   overview.selected = state.panes?.find((p) => p.focused)?.id ?? null;
   for (const pane of panes.values()) pane.term.blur();
@@ -998,6 +1004,7 @@ function closeOverview(restore = true) {
   if (restore && overview.focus?.isConnected) overview.focus.focus({ preventScroll: true });
   if (state) syncPanes(state);
   overview.focus = null;
+  resumeSidebarPreviews();
 }
 
 function selectOverview(id = overview.selected) {
@@ -1008,6 +1015,7 @@ function selectOverview(id = overview.selected) {
 
 function drawOverview(s) {
   const groups = s.overview || [];
+  const projected = new Map(overview.tiles.map((tile) => [tile.id, tile]));
   const columns = Math.max(1, Math.ceil(Math.sqrt(groups.length)));
   const groupW = Math.max(840, ...groups.map((group) => group.area.w * cell.w));
   const groupH = Math.max(480, ...groups.map((group) => group.area.h * cell.h));
@@ -1027,10 +1035,14 @@ function drawOverview(s) {
       visible.add(p.id);
       const pane = ensurePane(p, s);
       const box = {
-        id: p.id, group: index, x: x + (p.x - group.area.x) * cell.w * sx,
+        id: p.id, generation: p.generation, kind: p.kind, group: index, x: x + (p.x - group.area.x) * cell.w * sx,
         y: y + header + (p.y - group.area.y) * cell.h * sy,
         w: Math.max(1, p.w * cell.w * sx), h: Math.max(1, p.h * cell.h * sy),
       };
+      // Metadata snapshots rebuild the scene description. Keep its last
+      // projection for hit testing when the camera and geometry are unchanged.
+      const previous = projected.get(p.id);
+      if (previous) Object.assign(box, { frame: previous.frame, quad: previous.quad, lift: previous.lift, fade: previous.fade });
       overview.tiles.push(box);
       const { card, termEl, term } = pane;
       const revealed = card.hidden;
@@ -1067,9 +1079,11 @@ function drawOverview(s) {
   if (!visible.has(overview.selected)) overview.selected = overview.tiles[0]?.id ?? null;
   overview.width = Math.max(1, ...overview.groups.map((group) => group.x + group.w));
   overview.height = Math.max(1, ...overview.groups.map((group) => group.y + group.h));
-  paint(overviewGroups, html);
+  if (paint(overviewGroups, html)) renderedInputs.delete(overviewWorld);
   overview.fit = overviewFitScale(overviewSize());
-  document.getElementById("overview-count").textContent = `${groups.length} ${groups.length === 1 ? "session" : "sessions"} · ${visible.size} ${visible.size === 1 ? "tile" : "tiles"}`;
+  const count = document.getElementById("overview-count");
+  const label = `${groups.length} ${groups.length === 1 ? "session" : "sessions"} · ${visible.size} ${visible.size === 1 ? "tile" : "tiles"}`;
+  if (count.textContent !== label) count.textContent = label;
   drawOverviewCamera();
 }
 
@@ -1278,6 +1292,16 @@ function zoomOverview(factor, x, y, animate = false) {
 
 function drawOverviewCamera() {
   const size = overviewSize();
+  // Live terminal bytes and title updates do not move the scenery. Only
+  // projection, lighting, scene or selection changes need another canvas draw.
+  const inputs = [size.w, size.h, window.devicePixelRatio || 1, overview.x, overview.y,
+    overview.scale, overview.fit, overview.intro, overview.eyeX, overview.eyeY,
+    overview.width, overview.height, overview.selected, overview.hover,
+    overview.groups.length, overview.tiles.length, ...Object.values(ground)];
+  for (const group of overview.groups) inputs.push(group.x, group.y, group.w, group.h, group.active);
+  for (const tile of overview.tiles) inputs.push(tile.id, tile.generation, tile.kind,
+    tile.group, tile.x, tile.y, tile.w, tile.h, overview.lifts.get(tile.id) || 0);
+  if (!renderChanged(overviewWorld, inputs)) return;
   const camera = overviewCamera(size);
   setStyle(overviewWorld, "--dome-depth", px(dome.depth));
   // The browser has to be told where the eye is, or the cards keep looking
@@ -1315,7 +1339,8 @@ function drawOverviewCamera() {
   setStyle(overviewSurface, "opacity", (1 - dome.lean * .6).toFixed(3));
   drawOverviewSurface(camera);
   drawOverviewLight(camera);
-  document.getElementById("overview-zoom").textContent = `${Math.round(overview.scale * 100)}%`;
+  const zoom = document.getElementById("overview-zoom"), label = `${Math.round(overview.scale * 100)}%`;
+  if (zoom.textContent !== label) zoom.textContent = label;
   for (const [id, pane] of panes) pane.card.classList.toggle("overview-selected", id === overview.selected);
   const margin = 50;
   // The dome shows more world than a flat camera would, so ask it how far the
@@ -1750,8 +1775,8 @@ function syncPanes(s) {
     const { card } = pane;
     const revealed = card.hidden;
     setHidden(card, false);
-    card.classList.remove("overview-selected");
-    card.removeAttribute("aria-label");
+    if (card.classList.contains("overview-selected")) card.classList.remove("overview-selected");
+    if (card.getAttribute("aria-label") !== null) card.removeAttribute("aria-label");
     setStyle(card, "left", px(box.left));
     setStyle(card, "top", px(box.top));
     setStyle(card, "width", px(box.width));
@@ -3126,6 +3151,14 @@ sideTabs.addEventListener("keydown", (event) => {
 // Status bar
 // ---------------------------------------------------------------------------
 
+let statusSize = null;
+
+function drawStatusSize(focused) {
+  if (!statusSize || !focused || !renderChanged(statusSize, [focused.iw, focused.ih])) return;
+  statusSize.textContent = `${focused.iw} × ${focused.ih}`;
+  statusSize.title = `Focused terminal: ${focused.iw} columns × ${focused.ih} rows`;
+}
+
 function drawStatus(s) {
   const status = s.status;
   drawComposer(s);
@@ -3137,12 +3170,16 @@ function drawStatus(s) {
   // Store values rather than object identities so in-place edits still render.
   const inputs = [!!s.prompt, s.prompt?.targets?.length, status.mode, status.leader,
     status.scroll, status.toast?.level, status.toast?.text, status.zoom, status.marked,
-    status.layout, focused?.id, focused?.iw, focused?.ih, attention?.pane,
+    status.layout, focused?.id, attention?.pane,
     space?.waiting, space?.busy, (status.hints || []).length, (status.chips || []).length];
   for (const hint of status.hints || []) inputs.push(hint[0], hint[1]);
   for (const chip of status.chips || []) inputs.push(chip.id, chip.n, chip.focused,
     chip.exited, chip.bell, chip.activity, chip.marked, chip.accent, chip.name, chip.label, chip.icon);
-  if (!renderChanged(statusBar, inputs)) return;
+  if (!renderChanged(statusBar, inputs)) {
+    drawStatusSize(focused);
+    return;
+  }
+  statusSize = null;
   statusBar.classList.toggle("prompt", !!s.prompt);
 
   if (s.prompt) {
@@ -3192,7 +3229,7 @@ function drawStatus(s) {
     right += `<span class="pill toast-${status.toast.level}">${esc(status.toast.text)}</span>`;
   }
   {
-    if (focused) right += `<span class="status-size" title="Focused terminal: ${focused.iw} columns × ${focused.ih} rows">${focused.iw} × ${focused.ih}</span>`;
+    if (focused) right += `<span class="status-size"></span>`;
     if (status.zoom && focused) right += `<button class="status-action" data-status-restore="${focused.id}" title="Show all terminals">${chromeIcon("zoom")}Restore tiles</button>`;
     if (status.marked > 0) right += `<button class="status-action" data-cmd="prompt" title="Write a shared prompt for marked terminals">${chromeIcon("prompt")}Prompt ${status.marked}</button>`;
     right += `<button class="status-action status-layout" data-cmd="layout" title="Cycle terminal layout">${chromeIcon("columns")}<span>${esc(status.layout || "Layout")}</span></button>`;
@@ -3201,6 +3238,8 @@ function drawStatus(s) {
     right += `<button class="status-action status-help" data-cmd="help" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">?</button>`;
   }
   paint(statusBar, left + right);
+  statusSize = statusBar.querySelector(".status-size");
+  drawStatusSize(focused);
 }
 
 // The prompt is the one thing feather does that a multiplexer cannot, so it
@@ -3775,12 +3814,18 @@ let feedbackTimer = 0;
 let activeTab = "";
 let frameTab = "";
 let frameRequest = "";
+let frameSequence = 0;
+let frameOwner = "";
 let frameWatchdog = 0;
 let browserSession = "";
 let browserSequence = 0;
 let browserOwner = "";
 let frameTimer = 0;
 let lastFrame = 0;
+let browserFrameGap = 350;
+const browserInteractions = new Map();
+const browserFrameSequences = new Map();
+const browserRefreshActions = new Set(["text", "key", "pointer", "scroll", "resize", "open", "navigate", "reload", "back", "forward", "dialog", "annotate", "unannotate"]);
 const browserFrames = new Map();
 const browserSizes = new Map();
 const ownerSelections = new Map();
@@ -3798,6 +3843,13 @@ const browserSend = (request, tab = activeTab) => {
   const owner = tabById(tab)?.owner || focusedOwner();
   if (!owner) return;
   const requestId = "browser-" + ++browserSequence;
+  if (tab && browserRefreshActions.has(request.action)) {
+    // These are bounded preview hints, not an input queue. Every input goes
+    // through the existing transport exactly once, even if its reply is lost.
+    const gap = request.action === "pointer" && request.kind === "mouseMoved" && !request.buttons ? 200 : 50;
+    browserInteractions.set(requestId, { tab, owner, action: request.action, sequence: browserSequence, gap });
+    if (browserInteractions.size > 64) browserInteractions.delete(browserInteractions.keys().next().value);
+  }
   send({ t: "browserAction", session: browserSession, requestId, owner, request: tab ? { ...request, tab } : request });
   return requestId;
 };
@@ -3805,9 +3857,14 @@ const browserSend = (request, tab = activeTab) => {
 function syncBrowserSidebar(s) {
   const side = s.sidebar || {};
   if (browserSession !== (side.browserSession || "")) {
+    cancelBrowserFrame();
     browserSession = side.browserSession || "";
     activeTab = browserOwner = "";
     browserFrames.clear();
+    browserInteractions.clear();
+    browserFrameSequences.clear();
+    browserFrameGap = 350;
+    lastFrame = 0;
     browserSizes.clear();
     ownerSelections.clear();
     resetBrowserFrame();
@@ -3815,10 +3872,12 @@ function syncBrowserSidebar(s) {
   }
   const wasHidden = browserHost.hidden;
   setHidden(browserHost, !(side.open && side.tab === "browser"));
+  if (browserHost.hidden) cancelBrowserFrame();
 
   const tabs = side.browserTabs || [];
   const live = new Set(tabs.map((t) => t.id));
   for (const id of browserFrames.keys()) if (!live.has(id)) browserFrames.delete(id);
+  for (const id of browserFrameSequences.keys()) if (!live.has(id)) browserFrameSequences.delete(id);
   for (const id of browserSizes.keys()) if (!live.has(id)) browserSizes.delete(id);
 
   // A page the agent has just opened is the one worth looking at, so the view
@@ -3837,7 +3896,7 @@ function syncBrowserSidebar(s) {
   browserOwner = hint;
   ownerSelections.clear();
   for (const t of tabs) if (t.active) ownerSelections.set(t.owner, t.id);
-  if (frameTab && !live.has(frameTab)) resetBrowserFrame();
+  if (frameTab && (frameTab !== activeTab || !live.has(frameTab))) cancelBrowserFrame();
 
   if (previous !== activeTab) {
     cancelBrowserNote();
@@ -3847,6 +3906,7 @@ function syncBrowserSidebar(s) {
   if ((previous !== activeTab || wasHidden) && !browserHost.hidden && activeTab) {
     browserSizes.delete(activeTab);
     scheduleBrowserResize(0);
+    refreshBrowserPreview();
   }
 
   // One chip per instance. The agent's name alone is enough until it opens a
@@ -3906,10 +3966,17 @@ function resetBrowserFrame() {
   clearTimeout(frameWatchdog);
   frameTimer = frameWatchdog = 0;
   frameTab = frameRequest = "";
+  frameSequence = 0;
+  frameOwner = "";
+}
+
+function cancelBrowserFrame() {
+  if (frameTab && frameRequest) send({ t: "browserCancel", session: browserSession, requestId: frameRequest, owner: frameOwner, request: { tab: frameTab } });
+  resetBrowserFrame();
 }
 
 function resizeBrowser() {
-  if (browserHost.hidden || !activeTab) return;
+  if (!browserFrameReady()) return;
   const box = browserViewport.getBoundingClientRect();
   if (box.width <= 0 || box.height <= 0) return;
   const size = {
@@ -3930,8 +3997,16 @@ function showBrowserFrame(src) {
 }
 
 function browserFrameReady() {
-  if (browserHost.hidden || !activeTab || document.hidden) return false;
+  if (overview.active || browserHost.hidden || !activeTab || document.hidden) return false;
   return !!tabById(activeTab)?.open;
+}
+
+function refreshBrowserPreview(gap = 50) {
+  if (!browserFrameReady()) return;
+  browserFrameGap = Math.min(browserFrameGap, gap);
+  clearTimeout(frameTimer);
+  frameTimer = 0;
+  scheduleBrowserFrame();
 }
 
 function scheduleBrowserFrame() {
@@ -3945,22 +4020,35 @@ function scheduleBrowserFrame() {
     frameTimer = 0;
     if (!browserFrameReady() || frameTab) return;
     lastFrame = Date.now();
+    browserFrameGap = 350;
     frameTab = activeTab;
+    frameOwner = tabById(frameTab)?.owner || focusedOwner();
     frameRequest = browserSend({ action: "frame" }, frameTab);
+    frameSequence = browserSequence;
     frameWatchdog = setTimeout(() => {
-      resetBrowserFrame();
+      cancelBrowserFrame();
       scheduleBrowserFrame();
     }, 6000);
-  }, Math.max(0, 350 - (Date.now() - lastFrame)));
+  }, Math.max(0, browserFrameGap - (Date.now() - lastFrame)));
 }
 
 Events.On("feather:browser", (event) => {
   const data = payload(event);
   if (!data || data.session !== browserSession) return;
+  const interaction = browserInteractions.get(data.requestId);
+  if (interaction && interaction.tab === data.tab && interaction.owner === data.owner && interaction.action === data.action) {
+    browserInteractions.delete(data.requestId);
+    // An owner FIFO's later capture already includes earlier input. Its reply
+    // can arrive before or after the frame without causing a redundant draw.
+    const covered = Math.max(frameTab === data.tab ? frameSequence : 0, browserFrameSequences.get(data.tab) || 0) > interaction.sequence;
+    if (!covered && !data.error && data.tab === activeTab) refreshBrowserPreview(interaction.gap);
+  }
   if (data.action === "frame") {
-    if (data.tab !== frameTab || data.requestId !== frameRequest) return;
+    if (data.tab !== frameTab || data.requestId !== frameRequest || data.owner !== frameOwner) return;
+    const sequence = frameSequence;
     resetBrowserFrame();
     if (data.value?.data && tabById(data.tab)) {
+      browserFrameSequences.set(data.tab, sequence);
       const src = "data:image/png;base64," + data.value.data;
       browserFrames.set(data.tab, src);
       if (data.tab === activeTab) showBrowserFrame(src);
@@ -4243,7 +4331,7 @@ function drainAppInput() {
   if (appInputRequest || appInputBlocked) return;
   while (appInputQueue.length) {
     const job = appInputQueue.shift();
-    if (job.session !== appSession || job.app !== activeApp || !appFrameReady()) continue;
+    if (job.session !== appSession || job.app !== activeApp || !appTargetReady()) continue;
     appInputRequest = appSend(job.request, job.app) || "";
     if (!appInputRequest) continue;
     appInputWatchdog = setTimeout(() => {
@@ -4487,9 +4575,37 @@ function syncAppSidebar(s) {
   }
 }
 
-function appFrameReady() {
+function appTargetReady() {
   if (appHost.hidden || !activeApp || document.hidden) return false;
   return !!appById(activeApp);
+}
+
+function appFrameReady() { return !overview.active && appTargetReady(); }
+
+function pauseSidebarPreviews() {
+  cancelBrowserFrame();
+  cancelAppGesture();
+  clearTimeout(appFrameTimer);
+  appFrameTimer = 0;
+  clearTimeout(appActivityTimer);
+  appActivityTimer = 0;
+  if (appDecodeJob) {
+    resetAppDecode();
+    appShown = "";
+  }
+}
+
+function resumeSidebarPreviews() {
+  if (browserFrameReady()) {
+    scheduleBrowserResize(0);
+    refreshBrowserPreview();
+  }
+  if (appFrameReady()) {
+    showAppFrame(appFrames.get(activeApp));
+    renderAppMarks(appElements.get(activeApp));
+    scheduleAppFit();
+    scheduleAppFrame(0);
+  }
 }
 
 // Adaptive frame rate: near-real-time while the user is interacting, easing
@@ -4534,7 +4650,7 @@ function resetAppDecode() {
 }
 
 function showAppFrame(src) {
-  if (!src || src === appShown) return;
+  if (!src || src === appShown || !appFrameReady()) return;
   // Decode only when the pixels actually changed. syncAppSidebar runs on
   // every state update (terminal output included); re-decoding the same
   // data URL there kept the main thread busy and made the tab feel stuck.
@@ -5113,7 +5229,7 @@ Events.On("feather:app", (event) => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) cancelAppGesture();
+  if (document.hidden) { cancelAppGesture(); cancelBrowserFrame(); }
   scheduleBrowserFrame();
   scheduleAppFrame();
   if (!document.hidden) scheduleBrowserResize(0);
@@ -5166,11 +5282,14 @@ browserHost.addEventListener("click", (e) => {
     if (saved) showBrowserFrame(saved);
     scheduleBrowserResize(0);
     if (state) syncBrowserSidebar(state);
+    refreshBrowserPreview();
     return;
   }
   const close = e.target.closest("[data-close-tab]");
   if (close) {
     const id = close.dataset.closeTab;
+    if (frameTab === id || activeTab === id) cancelBrowserFrame();
+    for (const [requestId, interaction] of browserInteractions) if (interaction.tab === id) browserInteractions.delete(requestId);
     browserFrames.delete(id);
     browserSizes.delete(id);
     browserSend({ action: "close" }, id);

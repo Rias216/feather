@@ -62,6 +62,9 @@ func TestBrowserQueueFailureIdentifiesAction(t *testing.T) {
 	if result == nil || result["action"] != "frame" || result["owner"] != "Atlas" || result["tab"] != "t1" || result["requestId"] != "frame" || result["session"] != b.session().Browser.ID || result["error"] == "" {
 		t.Fatalf("queue failure = %+v", result)
 	}
+	if len(b.browserFrames) != 0 {
+		t.Fatal("a rejected frame retained cancellation state")
+	}
 }
 
 func TestBrowserRejectsStaleSession(t *testing.T) {

@@ -83,8 +83,8 @@ replies from a branch selection that has since changed.
 A private headless Chrome 155 fixture opened 24 files with 300 diff lines each,
 delivered their 24 replies in sequence, then applied 50 distinct metadata
 snapshots. Across five alternating baseline/current trials after warmup, the
-median sequential-reply batch fell from 3,289.7 to 248.7 ms. The median unchanged
-snapshot fell from 6.340 to 0.032 ms. Both versions finished with 21,931 DOM nodes.
+median sequential-reply batch fell from 3,141.0 to 239.5 ms. The median unchanged
+snapshot fell from 6.240 to 0.038 ms. Both versions finished with 21,931 DOM nodes.
 Sequential diff parses fell from 300 to 24; unchanged snapshots went from 1,200
 parses and 50 HTML assignments to zero of each. An early file's first diff line
 survived all 23 later replies with the new renderer.
@@ -146,6 +146,203 @@ go test ./internal/gui -run '^TestFrontendRuntime$' -count=1
 ```
 
 Raw local evidence is `.qa/performance/terminal-browser-bench-results.json`.
+
+## Workspace resize updates
+
+The status bar updates the focused terminal's dimensions in place. Resizing a
+window, sidebar or tile no longer rebuilds every terminal chip and action button
+just to change that readout. Returning from Overview also clears its temporary
+card attributes only when present.
+
+A private headless Chrome 155 fixture resized 16 visible terminals with existing
+scrollback 60 times. Across five alternating fresh-page trials after warmup,
+median synchronous state application plus forced layout fell from 389.5 to
+277.4 ms (28.8% less work time). Median Chromium layout duration fell from 96.8
+to 58.2 ms. A separate DOM observation of the same workload counted 60 status
+bar replacements before and zero afterward; every existing status button
+survived the updated path.
+
+Every trial verifies parser identity, exact scrollback text and final terminal
+dimensions. These are component measurements of frontend state application,
+xterm resizing and forced layout, excluding the Go bridge, PTY redraws and
+asynchronous paint; they do not establish whole-app frame rate. The companion
+`updates` workload checks 120 identical fresh metadata snapshots. Both versions
+already avoid layout in that workload.
+
+```powershell
+node scripts/benchmark-terminals.cjs --baseline 1e84b59 --workload resize --output .qa/performance/terminal-resize-results.json
+node scripts/benchmark-terminals.cjs --baseline 1e84b59 --workload updates --output .qa/performance/terminal-updates-results.json
+go test ./internal/gui -run '^TestFrontendRuntime$' -count=1
+```
+
+The benchmark accepts `--profile PATH` to capture a Chromium CPU profile of the
+last current-version resize or metadata trial. Profiling adds overhead; omit
+that option when collecting comparison timings.
+
+## Terminal drawing during live output
+
+The canvas renderer clips foreground glyphs once per painted row. Previously,
+every glyph saved the canvas state, built the same row clip and restored it.
+Atlas lookup, colors, glyph positions and paint order are unchanged. Empty rows
+add no clips; cursor drawing keeps its original clipping. The row batch restores
+its canvas state even if drawing throws.
+
+A native Windows fixture runs the actual WebView2, Wails bridge, Go routing,
+ConPTY and four Node.js terminals. It injects DOM keydown events and waits for
+each exact echo to parse, then for xterm's render callback. During changing
+output from all four panes at about 0.30 MiB/s combined, five alternating
+fresh-process comparisons after warmup measured median per-run key-to-render
+delay at 30.1 ms before and 20.0 ms after
+(33.6% lower). The median per-run 95th percentile fell from 44.1 to 31.5 ms.
+Idle median delay was 21.3 ms in both versions.
+
+CDP renderer task time per MiB of parsed output fell from 2,780 to 2,259 ms
+(18.7% less work); script time fell from 1,455 to 1,139 ms per MiB. These counters
+cover the WebView's main thread, excluding Go, ConPTY and the fixture processes'
+CPU. Key timing begins at the DOM event and ends at the terminal render callback,
+excluding the physical input device and display presentation. Each measured run
+has 35 keys per phase after five warmup keys, with no CPU profiler active. Both
+builds use the current source tree and differ only in the addon under comparison;
+a test-only Go overlay enables a private debugging port for each. Every run
+checks the embedded addon hash and exact, consecutive echo numbers.
+
+A separate real-browser test compares every RGBA byte across all terminal canvas
+layers. All 64 scenes matched, comparing 167,467,008 bytes at display scales 1,
+1.25, 1.5 and 2, both with default GPU settings and with GPU disabled. Coverage
+includes fractional letter spacing, glyph rescaling, Unicode, combining marks,
+box glyphs, colors, selections, decorations, block/underline/bar cursors, partial
+writes, resizing, scrollback and theme changes. In its final partial-screen
+refresh, clip calls fell from 82 to three while all 82 glyph draw calls remained.
+
+```powershell
+node scripts/benchmark-workflow.cjs --baseline 1e84b59 --output .qa/performance/workflow-canvas-results.json
+node scripts/test-terminal-canvas.cjs --baseline 1e84b59 --output .qa/performance/canvas-pixel-gpu-results.json
+node scripts/test-terminal-canvas.cjs --baseline 1e84b59 --gpu disabled --output .qa/performance/canvas-pixel-results.json
+```
+
+The workflow benchmark requires Windows, WebView2, Go and Node.js 22 or later.
+It opens disposable Feather windows with separate profiles and test-owned
+process trees. The canvas test requires Chrome, Edge or Chromium. Run these
+separately from other browser tests and benchmarks. Both commands accept a saved
+addon file as the baseline; the canvas test also accepts `--browser PATH`.
+For investigation, the workflow benchmark accepts `--profile PATH` for the last
+current-version run. Leave profiling off when comparing timings.
+
+## Stationary Overview
+
+Overview retains its projected hit targets, lighting and shadows while terminal
+metadata changes. Camera movement, selection and hover lifts, layout, theme,
+display scale, recreated terminal cards and replaced session labels invalidate
+the scenery. Reopening Overview or restoring a canvas context redraws it too.
+Terminal parsers and renderers continue receiving live output independently.
+Unchanged count and zoom labels also keep their existing text nodes.
+
+In a private headless Chrome 155 scene with 64 terminals across 16 sessions,
+50 metadata updates changed a terminal title while the camera stood still.
+Across five alternating fresh-page trials after warmup, median synchronous
+update time fell from 263.5 to 81.9 ms (68.9% less work time). Scenery canvas
+clears fell from 100 to zero, and Chromium layout passes from 150 to 50.
+The final before/after screenshot PNGs were byte-identical.
+
+Every trial verifies all 64 parser identities, exact terminal text, dimensions
+and finite projected hit targets. The frontend regression fixture additionally
+exercises clicking after cached updates, reopening, changed scene inputs and
+canvas restoration. These timings include frontend state application and canvas
+drawing calls plus forced layout, excluding the Go bridge, PTY output and
+asynchronous rasterization. They do not measure whole-app CPU or frame rate.
+
+```powershell
+node scripts/benchmark-terminals.cjs --baseline 1e84b59 --workload overview --output .qa/performance/overview-results.json
+go test ./internal/gui -run '^TestFrontendRuntime$' -count=1
+```
+
+Raw local evidence and the two screenshots are in `.qa/performance/` with the
+`overview-results` prefix. The benchmark also accepts `--profile PATH` for this
+workload; leave profiling off for timing comparisons.
+
+## Sidebar previews during Overview
+
+Overview hides the browser and native-app sidebar. Opening it now stops further
+preview polling and browser viewport resize requests, cancels the browser's
+pending preview, and invalidates a pending native image decode before it paints.
+A native capture already running may finish and update its cache without
+starting another decode or capture. Closing Overview resumes the current view,
+applies its viewport size and requests fresh pixels. Accepted native text still
+drains to its original session and app; a held pointer is released on entry.
+
+In a private headless Chrome 155 fixture, each sidebar spent two seconds hidden
+behind Overview while terminal output and metadata updated on a 100 ms timer.
+Across five alternating fresh-page trials after warmup, median new browser
+capture requests fell from 5 to zero, and native capture requests from 60 to zero.
+Native image decodes and canvas paints fell from 59 each to zero. Every trial
+verified live terminal output and loaded a fresh preview after leaving Overview.
+
+This uses the actual frontend, DOM and image loading with simulated changing
+640-by-360 frame replies after 10 ms. It counts requests, native `Image` creations
+and native canvas paints, excluding real native capture and the Go bridge; it
+does not measure whole-app CPU, frame rate or input latency. The regression
+fixture also covers capture/decode completion while hidden, stale replies,
+session replacement, queued typing without replay, and pointer cancellation.
+
+```powershell
+node scripts/benchmark-terminals.cjs --baseline .qa/performance/preview-before.js --workload previews --output .qa/performance/overview-preview-results.json
+go test ./internal/gui -run '^TestFrontendRuntime$' -count=1
+```
+
+The saved local baseline is the frontend immediately before this change, with
+SHA-256 `110d5cc6feaecc171d11b11c1b12a16c11322786c9b822ad5a2cc230631acab8`.
+Raw counts and per-trial validation are in
+`.qa/performance/overview-preview-results.json`.
+
+## Browser input and preview handoff
+
+Sidebar browser requests use a FIFO per session and owner. A slow navigation or
+preview for one owner no longer holds another owner's input in the GUI queue.
+Every tab of an owner shares its FIFO. Lanes accept 64 queued jobs plus the
+running job, report correlated overload errors, and disappear when empty. They
+share the dispatcher implementation used by native app requests.
+
+Live sidebar text, keys, pointer and scroll events omit the extra page-metadata
+read after each input. The next preview refreshes the title, scroll position and
+annotation anchors. Agent/API requests retain their immediate metadata refresh.
+A live Chrome component benchmark with five 50-operation runs per path measured
+two CDP requests per text insertion before versus one afterward. Median Go
+allocation fell from 7,503 to 2,879 bytes per operation. Each run verifies the
+exact resulting input text.
+This compares the former `Do` path with the sidebar's `DoInput` path in one
+manager, excluding the WebView, GUI queue, preview capture and asynchronous paint.
+
+Successful typing, clicks, drags and scrolling request a preview with a 50 ms
+minimum capture gap. Pointer hover uses 200 ms, while ordinary polling retains
+its 350 ms interval. Hints coalesce, and a frame
+already queued after an interaction satisfies its hint. The frontend fixture
+checks this scheduling separately from Chrome execution time; 50 ms is not an
+end-to-end input latency guarantee.
+
+Changing tabs or sessions, hiding the view, closing a tab, and a preview timeout
+cancel the wait on the obsolete preview. A new selection can request its frame
+without awaiting the old reply. Cancellation is scoped to the original session,
+owner, tab and request ID, and applies only to previews. Late replies are ignored;
+input is sent once and retains its order. Cancelled previews preserve page error
+state and leave the browser transport usable for subsequent input.
+Once a preview message starts writing, it completes that message using its
+original deadline before abandoning the reply. Cancellation while waiting for
+the write gate stays immediate. A stalled partial write still ends at its
+transport deadline. Pipe fixtures verify cancellation both during the write and
+while waiting for a preview reply, followed by successful input on the same pipe.
+
+```powershell
+go test ./internal/browse -run '^$' -bench '^BenchmarkBrowserLiveInput$' -benchmem -benchtime=50x -count=5
+go test -race ./internal/gui -run 'Test(Browser|ExpiredBrowserInput|AppQueue)' -count=3
+go test -race ./internal/browse -run '^Test(LiveBrowserInput|CancelledBrowserPreview|Preview|BrowserBlockedWrite|BrowserCloseReleases)' -count=3
+go test ./internal/gui -run '^TestFrontendRuntime$' -count=1
+```
+
+Raw local component timings are `.qa/performance/browser-input-bench.txt`. Run
+Chrome benchmarks separately from other tests that launch browsers. Regression
+coverage includes owner/session isolation, FIFO and overload handling, expired
+input, preview cancellation and cleanup, Unicode, metadata refresh, bounded
+preview hints, hidden views, stale replies and minimum capture spacing.
 
 ## App request lifetime and browser recovery
 

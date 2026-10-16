@@ -358,13 +358,29 @@ func (m *Manager) getChrome() (*chrome, error) {
 }
 
 func (m *Manager) Do(ctx context.Context, id string, r Request) (any, error) {
+	return m.do(ctx, id, r, true)
+}
+
+// DoInput delivers live sidebar input without an additional metadata round
+// trip. Its next preview refreshes titles, scroll positions and note anchors.
+// Agent/API requests retain Do's immediate metadata refresh.
+func (m *Manager) DoInput(ctx context.Context, id string, r Request) (any, error) {
+	switch r.Action {
+	case "text", "key", "pointer", "scroll":
+		return m.do(ctx, id, r, false)
+	default:
+		return nil, fmt.Errorf("unsupported live browser input %q", r.Action)
+	}
+}
+
+func (m *Manager) do(ctx context.Context, id string, r Request, refreshMetadata bool) (any, error) {
 	m.mu.Lock()
 	o := m.owners[id]
 	m.mu.Unlock()
 	if o == nil {
 		return nil, fmt.Errorf("agent run is no longer active")
 	}
-	return m.perform(ctx, o, r)
+	return m.perform(ctx, o, r, refreshMetadata)
 }
 
 func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
@@ -401,7 +417,7 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid browser request", 400)
 		return
 	}
-	result, e := m.perform(r.Context(), o, req)
+	result, e := m.perform(r.Context(), o, req, true)
 	if e != nil {
 		w.WriteHeader(400)
 		json.NewEncoder(w).Encode(map[string]any{"error": e.Error()})
@@ -467,7 +483,7 @@ func (m *Manager) drop(o *owner, in *instance) {
 	}
 }
 
-func (m *Manager) perform(parent context.Context, o *owner, r Request) (result any, err error) {
+func (m *Manager) perform(parent context.Context, o *owner, r Request, refreshMetadata bool) (result any, err error) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(o.ctx, cancel)
@@ -533,6 +549,9 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 	}
 
 	defer func() {
+		if r.Action == "frame" && ctx.Err() == context.Canceled {
+			return // An obsolete preview is not an error in the agent's page.
+		}
 		if err != nil {
 			in.tab.Error = err.Error()
 		} else {
@@ -571,7 +590,11 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 	if err := in.bindBrowser(c, r.Action); err != nil {
 		return nil, err
 	}
-	call := func(method string, p any) (json.RawMessage, error) { return c.call(ctx, in.session, method, p) }
+	requestCall := c.call
+	if r.Action == "frame" {
+		requestCall = c.callPreview
+	}
+	call := func(method string, p any) (json.RawMessage, error) { return requestCall(ctx, in.session, method, p) }
 
 	if in.session == "" {
 		defer func() {
@@ -863,9 +886,9 @@ func (m *Manager) perform(parent context.Context, o *owner, r Request) (result a
 		return nil, fmt.Errorf("unknown browser action %q", r.Action)
 	}
 
-	if err == nil && r.Action != "dialog" {
+	if refreshMetadata && err == nil && r.Action != "dialog" {
 		metaCtx, metaCancel := context.WithTimeout(ctx, 250*time.Millisecond)
-		b, e := c.call(metaCtx, in.session, "Runtime.evaluate", map[string]any{"expression": noteMetadata(in.tab.Notes), "returnByValue": true, "timeout": 200})
+		b, e := requestCall(metaCtx, in.session, "Runtime.evaluate", map[string]any{"expression": noteMetadata(in.tab.Notes), "returnByValue": true, "timeout": 200})
 		metaCancel()
 		if e == nil {
 			var meta struct {
