@@ -2268,13 +2268,15 @@ body.dragging .title .grip { cursor: grabbing; }
 /* Reduced motion */
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  body:not([data-feather-motion="full"]) *,
+  body:not([data-feather-motion="full"]) *::before,
+  body:not([data-feather-motion="full"]) *::after {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
   }
 
-  .card.entering,
+  body:not([data-feather-motion="full"]) :is(.card.entering,
   #rail,
   #sidebar,
   #tile-menu,
@@ -2284,7 +2286,7 @@ body.dragging .title .grip { cursor: grabbing; }
   .ghost:active,
   .opener:active,
   .side-new:active,
-  .headline:hover .head-go { transform: none !important; }
+  .headline:hover .head-go) { transform: none !important; }
 }
 .terminal-output-error {
   position: absolute;

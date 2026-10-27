@@ -332,7 +332,7 @@ func TestBridgeHiddenDimensionsPrecedeResizeAndRestartOutput(t *testing.T) {
 			}
 			p := first.Pane(tiling.ID(chunk.ID))
 			cols, rows := p.Size()
-			want := terminalOut{ID: chunk.ID, Generation: chunk.Generation, Cols: cols, Rows: rows}
+			want := terminalOut{SessionID: first.ID, ID: chunk.ID, Generation: chunk.Generation, Cols: cols, Rows: rows}
 			found := false
 			for _, terminal := range latest.Terminals {
 				if terminal.ID == chunk.ID {

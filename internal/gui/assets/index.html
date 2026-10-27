@@ -14,6 +14,8 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/workspace.css">
 <link rel="stylesheet" href="/voice.css">
+<link rel="stylesheet" href="/backgrounds.css">
+<link rel="stylesheet" href="/settings.css">
 </head>
 <body>
   <!-- Window chrome -->
@@ -23,9 +25,11 @@
       <span>feather</span>
     </div>
     <div id="app-context" aria-label="Current workspace"></div>
+    <button id="background-toggle" aria-controls="background-panel" aria-expanded="false" title="Terminal background"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="2" width="14" height="14" rx="3"/><circle cx="6" cy="6" r="1.5"/><path d="m3 13 4-4 3 3 2-2 3 3"/></svg><span>Background</span></button>
     <button id="overview-toggle" aria-controls="overview" aria-expanded="false" title="Overview · Ctrl+Shift+O / Cmd+Shift+O"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="11" y="2" width="5" height="4" rx="1"/><rect x="2" y="11" width="6" height="5" rx="1"/><rect x="11" y="9" width="5" height="7" rx="1"/></svg><span>Overview</span></button>
     <button id="sidebar-toggle" data-cmd="sidebar" aria-label="Show sidebar" aria-controls="sidebar" aria-expanded="false" title="Show sidebar">Sidebar</button>
     <div class="window-controls">
+      <button id="settings-toggle" class="window-control" aria-label="Settings" title="Settings" aria-expanded="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6.4 2-.5 1.5-1.4.8-1.6-.3-1.6 2.8 1.1 1.2v1.6l-1.1 1.2 1.6 2.8 1.6-.3 1.4.8.5 1.5h3.2l.5-1.5 1.4-.8 1.6.3 1.6-2.8-1.1-1.2V8l1.1-1.2-1.6-2.8-1.6.3-1.4-.8-.5-1.5Z" transform="translate(0 -1) scale(1 .95)"/><circle cx="8" cy="7.6" r="2.2"/></svg></button>
       <button id="voice-toggle" aria-controls="voice-panel" aria-expanded="false" title="Voice controls · Ctrl+Shift+M">Voice</button>
       <button class="window-control" data-window="minimise" aria-label="Minimize window" title="Minimize"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
       <button class="window-control" data-window="maximise" aria-label="Maximize window" title="Maximize"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
@@ -63,6 +67,7 @@
   <div id="overlay" hidden></div>
   <div id="probe" aria-hidden="true"></div>
   <section id="voice-panel" aria-label="Voice controls" hidden></section>
+  <section id="background-panel" role="dialog" aria-labelledby="background-heading" hidden></section>
   <!-- Error reporting -->
   <script>
     window.__featherLog = function (what) {

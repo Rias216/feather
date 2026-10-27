@@ -1,0 +1,98 @@
+/* Background paint stays below xterm, including its selection and cursor. */
+.terminal-backdrop { display: none; }
+.card.kind-term.terminal-background-enabled .terminal-backdrop {
+  display: block; position: absolute; inset: var(--terminal-backdrop-top, var(--title-h)) 0 0;
+  overflow: hidden; pointer-events: none; background: var(--terminal-bg, var(--bg));
+}
+.terminal-art, .terminal-shade {
+  position: absolute; left: var(--terminal-wallpaper-x, 0px); top: var(--terminal-wallpaper-y, 0px);
+  width: var(--terminal-wallpaper-width, 100%); height: var(--terminal-wallpaper-height, 100%);
+}
+.terminal-art {
+  background-image: var(--terminal-wallpaper);
+  background-position: var(--terminal-wallpaper-position, center); background-size: var(--terminal-wallpaper-fit, cover); background-repeat: no-repeat;
+  opacity: var(--terminal-wallpaper-strength, .34); filter: saturate(var(--terminal-wallpaper-saturation, .85)) contrast(var(--terminal-wallpaper-contrast, 1.12));
+}
+.terminal-halftone .terminal-art::after {
+  content: ""; position: absolute; inset: 0;
+  background-image: radial-gradient(circle, #000 calc(var(--terminal-wallpaper-texture-size, 3px) * .27), transparent calc(var(--terminal-wallpaper-texture-size, 3px) * .34));
+  background-size: var(--terminal-wallpaper-texture-size, 3px) var(--terminal-wallpaper-texture-size, 3px);
+  opacity: var(--terminal-wallpaper-texture-amount, .92);
+}
+.terminal-shade {
+  background: linear-gradient(180deg, rgb(0 0 0 / calc(var(--terminal-wallpaper-fade, .82) * .07)), rgb(0 0 0 / calc(var(--terminal-wallpaper-fade, .82) * .27)) 50%, rgb(0 0 0 / var(--terminal-wallpaper-fade, .82))),
+    radial-gradient(ellipse at 50% 20%, transparent 25%, rgb(0 0 0 / var(--terminal-wallpaper-vignette, .38)));
+}
+.card.kind-term.terminal-background-enabled .term,
+.card.kind-term.terminal-background-enabled .term .xterm-viewport { background: transparent !important; }
+
+#background-toggle {
+  display: inline-flex; height: 32px; flex: 0 0 auto; align-items: center; gap: 7px;
+  padding: 0 10px; border: 1px solid var(--line-soft); border-radius: 8px;
+  color: var(--ink); background: var(--surface); font: 500 12px var(--ui); cursor: pointer;
+  --wails-draggable: no-drag;
+}
+#background-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+#background-toggle:hover, #background-toggle[aria-expanded="true"] { color: var(--text); border-color: var(--line); background: var(--raise); }
+#background-toggle:focus-visible, #background-panel button:focus-visible, #background-panel input:focus-visible, #background-panel a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#background-panel {
+  position: absolute; z-index: 80; top: calc(var(--app-h) + 8px); right: 14px;
+  width: 390px; max-width: calc(100vw - 28px); max-height: calc(100vh - var(--app-h) - 24px);
+  overflow-y: auto; padding: 18px; border: 1px solid var(--line-bright); border-radius: var(--radius-lg);
+  background: var(--surface); color: var(--text); box-shadow: var(--sheen), var(--lift-3);
+}
+.background-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 17px; }
+.background-header h2 { margin: 0 0 4px; font-size: 14px; font-weight: 580; }
+.background-header p { margin: 0; font-size: 11px; color: var(--muted); }
+#background-close { width: 25px; height: 25px; padding: 0; color: var(--muted); background: transparent; border: 0; border-radius: 5px; font-size: 22px; cursor: pointer; line-height: 1; }
+#background-close:hover { color: var(--text); background: var(--raise); }
+.background-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; max-height: 250px; overflow-y: auto; padding: 2px; }
+.background-option {
+  position: relative; min-width: 0; padding: 3px; text-align: left; border: 1px solid var(--line-soft);
+  border-radius: 8px; color: var(--ink-quiet); background: var(--sink); cursor: pointer;
+}
+.background-option:hover { border-color: var(--line-bright); color: var(--text); }
+.background-option[aria-pressed="true"] { border-color: var(--accent); color: var(--text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent); }
+.background-option[aria-pressed="true"]::after { content: "✓"; position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--bg); background: var(--accent); font: 600 11px var(--ui); }
+.background-thumb { position: relative; display: block; height: 72px; overflow: hidden; border-radius: 5px; background: var(--terminal-bg, var(--bg)); }
+.background-thumb img { width: 100%; height: 100%; object-fit: cover; opacity: .65; }
+.background-thumb::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent, rgba(0,0,0,.55)); }
+.background-plain { display: grid; place-items: center; color: var(--dim); font-size: 25px; }
+.background-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 6px 5px; font: 500 11px var(--ui); }
+.background-custom { display: flex; align-items: center; gap: 12px; margin: 13px 0 18px; }
+.background-custom button { padding: 0; border: 0; color: var(--ink-quiet); background: transparent; font: 500 11px var(--ui); cursor: pointer; }
+.background-custom button:hover, #background-custom[aria-pressed="true"] { color: var(--accent); }
+.background-adjustments { border-top: 1px solid var(--line-soft); padding-top: 15px; }
+.background-strength-label { display: flex; justify-content: space-between; font-size: 12px; }
+#background-strength-value { color: var(--muted); font-variant-numeric: tabular-nums; }
+#background-panel input[type="range"] { display: block; width: 100%; margin: 13px 0 19px; height: 4px; accent-color: var(--accent); cursor: pointer; }
+.background-texture { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+.background-texture b { display: block; font-size: 12px; font-weight: 500; }
+.background-texture small { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
+#background-halftone { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+#background-credit { border-top: 1px solid var(--line-soft); padding-top: 13px; margin: 16px 0 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
+#background-credit a { color: inherit; text-decoration: none; }
+#background-credit a:hover { color: var(--text); text-decoration: underline; }
+#background-message { margin: 8px 0 0; color: var(--warn); font-size: 11px; }
+#background-message:empty { display: none; }
+@media (max-width: 1050px) { #background-toggle { gap: 0; } #background-toggle > span { display: none; } }
+.background-scope-label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 5px; }
+#background-panel select { width: 100%; color: var(--text); background: var(--sink); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font: 12px var(--ui); }
+#background-panel select:focus-visible, #background-panel summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.background-target-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 14px; min-height: 20px; }
+#background-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--muted); }
+#background-inherit { flex-shrink: 0; border: 0; background: transparent; padding: 0; color: var(--accent); font: 10px var(--ui); cursor: pointer; }
+#background-inherit:disabled { color: var(--muted); cursor: default; }
+.background-presets { display: flex; align-items: center; gap: 7px; margin: 0 0 16px; }
+.background-presets > span { margin-right: auto; color: var(--muted); font-size: 11px; }
+.background-presets button { border: 1px solid var(--line); border-radius: 5px; padding: 4px 9px; color: var(--ink); background: var(--sink); cursor: pointer; font: 11px var(--ui); }
+.background-presets button:hover { border-color: var(--accent); color: var(--text); }
+.background-effects { margin-top: 15px; border-top: 1px solid var(--line-soft); padding-top: 12px; }
+.background-effects summary { color: var(--ink-quiet); cursor: pointer; font-size: 11px; }
+.background-effects[open] summary { margin-bottom: 16px; }
+.background-select-label { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; font-size: 11px; }
+.background-select-label select { flex: 1; }
+.background-selects { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 5px; }
+.background-selects label { color: var(--muted); font-size: 11px; }
+.background-selects select { display: block; margin-top: 5px; }
+.background-option:disabled { opacity: .45; cursor: default; }

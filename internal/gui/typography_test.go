@@ -184,7 +184,7 @@ func TestReducedMotionCoversAllChrome(t *testing.T) {
 		}
 	}
 	for _, selector := range []string{"*", "*::before", "*::after"} {
-		if !covered[selector] {
+		if !covered[`body:not([data-feather-motion="full"]) `+selector] {
 			t.Errorf("reduced motion does not reset %s", selector)
 		}
 	}

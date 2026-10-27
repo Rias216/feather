@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/rand"
 	"fmt"
 	"image"
 	"image/color"
@@ -128,6 +129,8 @@ type ViewLayout struct {
 // that has happened to them. A window holds several — see Sessions — and only
 // one of them is on screen at a time.
 type Session struct {
+	// ID survives renaming and rail reordering, but is never reused by a new session.
+	ID string
 	// Name is what the rail calls this session.
 	Name string
 	// sessions is the list this one belongs to, so a key that switches or
@@ -231,6 +234,7 @@ type Session struct {
 func NewSession(cfg *config.Config, n *Notifier) *Session {
 	cwd, _ := os.Getwd()
 	s := &Session{
+		ID:       rand.Text(),
 		Browser:  browse.NewManager(),
 		App:      apphost.NewManager(),
 		cwd:      cwd,

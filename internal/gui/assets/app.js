@@ -15,6 +15,8 @@
 import { System, Events, Window } from "/wails/runtime.js";
 import { createGitPanel } from "/git.js";
 import { createVoicePanel } from "/voice.js";
+import { createBackgroundPicker } from "/backgrounds.js";
+import { createSettings } from "/settings.js";
 
 // Read lazily: the terminal library is a classic script, and reaching for it at
 // module-evaluation time would tie startup to script ordering.
@@ -120,12 +122,13 @@ const early = new Map();
 // reuse them; a fresh page cannot safely acknowledge another page's bytes.
 const outputViewer = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const motionPreference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+const prefersReducedMotion = () => settings.reducedMotion(motionPreference?.matches);
 const surfaceMotions = new Map();
 function animateSurface(node, frames, duration = 180, done = () => {}) {
   const previous = surfaceMotions.get(node);
   previous?.animation.cancel();
   surfaceMotions.delete(node);
-  if (motionPreference?.matches || !node?.animate) {
+  if (prefersReducedMotion() || !node?.animate) {
     done();
     return;
   }
@@ -140,8 +143,8 @@ function animateSurface(node, frames, duration = 180, done = () => {}) {
   animation.onfinish = finish;
 }
 motionPreference?.addEventListener?.("change", (event) => {
-  for (const pane of panes.values()) pane.term.options.cursorBlink = !event.matches;
-  if (event.matches) {
+  for (const pane of panes.values()) pane.term.options.cursorBlink = !prefersReducedMotion();
+  if (prefersReducedMotion()) {
     finishSidebarMotion();
     finishSidebarFace();
     for (const motion of [...surfaceMotions.values()]) motion.finish();
@@ -187,6 +190,16 @@ function updateRailSize() {
 const send = (msg) => System.invoke(JSON.stringify(msg));
 const gitPanel = createGitPanel({ send, icon: chromeIcon, animate: animateSurface });
 const voicePanel = createVoicePanel({ send, getState: () => state });
+const settings = createSettings({
+  onChange() {
+    if (state) applyTheme(state);
+    for (const pane of panes.values()) pane.term.options.cursorBlink = !prefersReducedMotion();
+  },
+  onTab(tab) { if (tab === "backgrounds") backgroundPicker.refresh(); },
+});
+const backgroundPicker = createBackgroundPicker({ onChange() {
+  if (state) for (const pane of panes.values()) syncPaneBackground(pane, state);
+}, showSettings: () => settings.open("backgrounds"), hideSettings: () => settings.close() });
 
 // A webview that fails early fails silently, so anything that goes wrong goes
 // back to Go over a channel that does not depend on the runtime bridge working.
@@ -525,6 +538,7 @@ function decode(b64) {
 function apply(s) {
   if (!s) return;
   state = s;
+  backgroundPicker.update(s);
   cell = { w: s.cellW || cell.w, h: s.cellH || cell.h };
 
   const isResizing = document.body.classList.contains("resizing");
@@ -550,8 +564,8 @@ function apply(s) {
   if (menuPaneID !== null && (s.palette || s.prompt || s.confirmation || s.welcome || s.help?.length || !(s.panes || []).some((p) => p.id === menuPaneID))) closeTileMenu();
 
   const active = s.rail?.active ?? 0;
-  if (cards.dataset.session !== String(active)) {
-    cards.dataset.session = String(active);
+  if (cards.dataset.activeSession !== String(active)) {
+    cards.dataset.activeSession = String(active);
   }
   drawStatus(s);
   drawOverlay(s);
@@ -561,7 +575,7 @@ function apply(s) {
 
 function applyTheme(s) {
   const root = document.documentElement;
-  const t = s.theme;
+  const t = settings.theme(s.theme);
   setStyle(root, "--bg", t.background);
   setStyle(root, "--surface", t.surface);
   setStyle(root, "--surface-hi", t.surfaceHi);
@@ -649,7 +663,7 @@ function showSidebar(open) {
   sidebarToggle.setAttribute("aria-expanded", String(open));
   sidebarToggle.setAttribute("aria-label", open ? "Hide sidebar" : "Show sidebar");
   if (returnFocus) sidebarToggle.focus();
-  if ((!open && previous === null) || motionPreference?.matches || !sidebar.animate) return;
+  if ((!open && previous === null) || prefersReducedMotion() || !sidebar.animate) return;
   setHidden(sidebar, false);
   sidebar.classList.add(open ? "opening" : "closing");
   const frames = [{ opacity: 0, transform: "translateX(24px)" }, { opacity: 1, transform: "none" }];
@@ -674,7 +688,7 @@ function showSidebarFace(face) {
   const previous = sidebarFace;
   sidebarFace = face;
   finishSidebarFace();
-  if (!previous || !sidebarShown || motionPreference?.matches || !sideViews.animate) return;
+  if (!previous || !sidebarShown || prefersReducedMotion() || !sideViews.animate) return;
   sideViews.classList.add("switching");
   const animation = sideViews.animate([
     { opacity: .25, transform: "translateY(6px)" }, { opacity: 1, transform: "none" },
@@ -1093,7 +1107,7 @@ function drawOverview(s) {
 function startOverviewIntro() {
   overview.intro = 1;
   overview.introAt = 0;
-  if (motionPreference?.matches) return;
+  if (prefersReducedMotion()) return;
   overview.intro = 1.16;
   overview.introAt = Date.now();
   overviewAnimate();
@@ -1158,7 +1172,7 @@ function stopOverviewMotion() {
 // teleporting and leaving you to work out what moved.
 function glideOverview(to, span = 340) {
   overview.drift = null;
-  if (motionPreference?.matches) {
+  if (prefersReducedMotion()) {
     overview.glide = null;
     overview.x = to.x;
     overview.y = to.y;
@@ -1220,7 +1234,7 @@ function advanceEye(dt) {
 
 function advanceLift(dt) {
   let running = false;
-  const rise = motionPreference?.matches ? 1 : dt / 165, fall = motionPreference?.matches ? 1 : dt / 220;
+  const rise = prefersReducedMotion() ? 1 : dt / 165, fall = prefersReducedMotion() ? 1 : dt / 220;
   for (const tile of overview.tiles) {
     const to = tile.id === overview.hover ? 1 : tile.id === overview.selected ? selectedLift : 0;
     const from = overview.lifts.get(tile.id) || 0;
@@ -1582,7 +1596,7 @@ function overviewHover(e) {
   if (!overview.active || overview.pointer) return;
   const size = overviewSize();
   const hit = overviewHit(e)?.id ?? null;
-  const lean = motionPreference?.matches ? 0 : .3;
+  const lean = prefersReducedMotion() ? 0 : .3;
   const aimX = Math.max(-170, Math.min(170, (e.clientX - size.left - size.w / 2) * lean));
   const aimY = Math.max(-170, Math.min(170, (e.clientY - size.top - size.h / 2) * lean));
   overviewViewport.classList.toggle("over-tile", hit != null);
@@ -1817,13 +1831,22 @@ function ensurePane(p, s) {
     }
     pane = createPane(p, s);
   }
+  syncPaneBackground(pane, s);
   return pane;
+}
+
+function syncPaneBackground(pane, s) {
+  const enabled = backgroundPicker.decorate(pane);
+  if (pane.backgroundEnabled === enabled) return;
+  pane.backgroundEnabled = enabled;
+  pane.term.options.theme = xtermTheme(s.theme, enabled);
 }
 
 function disposePane(id) {
   const pane = panes.get(id);
   if (!pane) return;
   pane.disposed = true;
+  backgroundPicker.release(id);
   clearTimeout(pane.outputWatchdog);
   clearTimeout(pane.ackTimer);
   pane.term?.dispose();
@@ -1909,9 +1932,16 @@ function createPane(p, s) {
 }
 
 function buildTerm(pane, p, s) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "terminal-backdrop";
+  backdrop.setAttribute("aria-hidden", "true");
+  backdrop.innerHTML = '<div class="terminal-art"></div><div class="terminal-shade"></div>';
+  pane.card.appendChild(backdrop);
   const termEl = document.createElement("div");
   termEl.className = "term";
   pane.card.appendChild(termEl);
+
+  pane.backgroundEnabled = backgroundPicker.decorate(pane);
 
   const term = new (Terminal())({
     cols: p.iw > 0 ? p.iw : 80,
@@ -1919,12 +1949,12 @@ function buildTerm(pane, p, s) {
     fontFamily: s.font?.family,
     fontSize: s.font?.size,
     lineHeight: terminalLineHeight,
-    theme: xtermTheme(s.theme),
+    theme: xtermTheme(s.theme, pane.backgroundEnabled),
     customGlyphs: true,
     scrollback: 5000,
     // Input is feather's business; this widget only ever displays.
     disableStdin: true,
-    cursorBlink: !motionPreference?.matches,
+    cursorBlink: !prefersReducedMotion(),
     allowProposedApi: true,
     allowTransparency: true,
   });
@@ -1958,10 +1988,10 @@ function openTerm(pane) {
   pane.opened = true;
 }
 
-function xtermTheme(t) {
+function xtermTheme(t, transparent = false) {
   const a = t.ansi || [];
   return {
-    background: t.terminal.background,
+    background: transparent ? "#00000000" : t.terminal.background,
     foreground: t.terminal.foreground,
     cursor: t.terminal.cursor,
     cursorAccent: t.terminal.background,
@@ -3450,6 +3480,8 @@ const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "CapsLock", "D
 // A field in feather's own chrome — the address bar — keeps its keys. Anything
 // else on the page belongs to the session.
 function typingInChrome() {
+  if (document.activeElement?.closest?.("#settings-overlay,#settings-toggle")) return true;
+  if (document.activeElement?.closest?.("#background-panel,#background-toggle")) return true;
   if (document.activeElement?.closest?.("#voice-panel,#voice-toggle")) return true;
   const at = document.activeElement;
   // xterm parks the caret in a hidden textarea of its own whenever a terminal
@@ -3458,7 +3490,7 @@ function typingInChrome() {
   if (!at || at.classList?.contains("xterm-helper-textarea")) return false;
   if (at.closest?.("#browser-host") && !(state?.sidebar?.open && state.sidebar.tab === "browser")) return false;
   if (at.closest?.("#app-host") && !(state?.sidebar?.open && state.sidebar.tab === "app")) return false;
-  return !!at.closest?.("input,textarea,select,#browser-host,#app-host,#directory-dialog,#tile-menu,.tool,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,#side-tabrail button,button[data-tab],[data-window],[data-row],#rail button,[data-session],[data-session-do],[data-session-close],[data-session-rename],#rail-resize,#side-resize,#status button,[data-confirm],[data-force-confirm]");
+  return !!at.closest?.("input,textarea,select,#browser-host,#app-host,#directory-dialog,#tile-menu,.tool,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,#side-tabrail button,button[data-tab],[data-window],[data-row],#rail button,#rail [data-session],[data-session-do],[data-session-close],[data-session-rename],#rail-resize,#side-resize,#status button,[data-confirm],[data-force-confirm]");
 }
 
 document.addEventListener(
@@ -3477,15 +3509,17 @@ document.addEventListener(
       choices[(index + (e.shiftKey ? -1 : 1) + choices.length) % choices.length]?.focus();
       return;
     }
+    if (settings.key(e)) return;
+    if (backgroundPicker.key(e)) return;
     if (voicePanel.key(e)) return;
     if (overviewKey(e)) return;
     if (e.target?.closest?.("[data-git-ui]")) return;
-    const sessionRow = e.target?.closest?.("[data-session]");
+    const sessionRow = e.target?.closest?.("#rail [data-session]");
     if (e.target?.closest?.(".rail-rename")) return;
     if (sessionRow && e.key === "F2" && !e.target.closest(".rail-rename")) {
       e.preventDefault(); e.stopPropagation(); beginSessionRename(sessionRow); return;
     }
-    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,.app-back,#side-tabrail button,button[data-tab],#side-head [data-cmd],#rail-collapse,[data-session-do],[data-session-close],[data-session-rename],[data-session],.tool[data-do],#status button,[data-confirm],[data-force-confirm]");
+    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,.app-back,#side-tabrail button,button[data-tab],#side-head [data-cmd],#rail-collapse,[data-session-do],[data-session-close],[data-session-rename],#rail [data-session],.tool[data-do],#status button,[data-confirm],[data-force-confirm]");
     if (navigation && (e.key === "Enter" || e.key === " ") && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       e.stopPropagation();

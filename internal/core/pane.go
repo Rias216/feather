@@ -755,6 +755,10 @@ func (p *Pane) SendKey(k uv.KeyEvent) {
 			p.emu.SendText(kp.Text)
 			return
 		}
+		if sequence, ok := modifiedKeySequence(kp); ok {
+			p.emu.SendText(sequence)
+			return
+		}
 	}
 	p.emu.SendKey(k)
 }

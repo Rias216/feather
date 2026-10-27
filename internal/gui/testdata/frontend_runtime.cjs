@@ -7,6 +7,8 @@ const source = fs.readFileSync(require.main === module ? process.argv[2] : path.
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/wails\/runtime\.js";/m, "")
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/git\.js";/m, "")
   .replace(/^import\s+\{[^}]+\}\s+from\s+"\/voice\.js";/m, "")
+  .replace(/^import\s+\{[^}]+\}\s+from\s+"\/backgrounds\.js";/m, "")
+  .replace(/^import\s+\{[^}]+\}\s+from\s+"\/settings\.js";/m, "")
   .replace('hello().catch((err) => report("startup failed: " + (err?.stack || err)));', "");
 
 function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = false, fontsAvailable = true, reducedMotion = false, realGit = false, clipboardReader = async () => "", storage = new Map(), onSend = null, recordWrites = true } = {}) {
@@ -249,7 +251,7 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
   };
   document.createElement = (tag) => new Element(tag);
   document.getElementById = (id) => document.querySelector(`#${id}`);
-  for (const id of ["appbar", "cards", "stage", "dividers", "drops", "rail", "sidebar", "status", "composer", "overlay", "probe", "tile-menu", "voice-panel"]) {
+  for (const id of ["appbar", "cards", "stage", "dividers", "drops", "rail", "sidebar", "status", "composer", "overlay", "probe", "tile-menu", "voice-panel", "background-panel"]) {
     const node = new Element();
     node.id = id;
     document.body.appendChild(node);
@@ -413,6 +415,14 @@ function runtime({ deferWrites = false, TerminalEngine = null, deferFonts = fals
   }
   const voiceSource = fs.readFileSync(path.join(__dirname, "..", "assets", "voice.js"), "utf8").replace("export function createVoicePanel", "function createVoicePanel");
   vm.runInContext(voiceSource, context);
+  const effectsSource = fs.readFileSync(path.join(__dirname, "..", "assets", "background-effects.js"), "utf8").replaceAll("export function ", "function ");
+  vm.runInContext(effectsSource, context);
+  const preferenceSource = fs.readFileSync(path.join(__dirname, "..", "assets", "preference-store.js"), "utf8").replaceAll("export function ", "function ");
+  vm.runInContext(preferenceSource, context);
+  const backgroundSource = fs.readFileSync(path.join(__dirname, "..", "assets", "backgrounds.js"), "utf8").replace(/^import[^\n]+\n/gm, "").replace("export function createBackgroundPicker", "function createBackgroundPicker");
+  vm.runInContext(backgroundSource, context);
+  const settingsSource = fs.readFileSync(path.join(__dirname, "..", "assets", "settings.js"), "utf8").replace(/^import[^\n]+\n/gm, "").replace("export function createSettings", "function createSettings");
+  vm.runInContext(settingsSource, context);
   vm.runInContext(source + `
 const originalEscapeHTML = esc;
 esc = (value) => { renderWork.escapes++; return originalEscapeHTML(value); };
@@ -551,6 +561,156 @@ function overviewSidebarState(tab) {
   snapshot.sidebar = (tab === "browser" ? browserState() : appState()).sidebar;
   return snapshot;
 }
+
+test("terminal keys reach Go once from the focused xterm textarea across session switches", () => {
+  const app = runtime();
+  const keys = [
+    { key: "Enter" }, { key: " ", code: "Space" }, { key: "F2" },
+    { key: "Tab" }, { key: "Tab", shiftKey: true }, { key: "Backspace" }, { key: "Escape" },
+    ...["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "Delete", "F5"].map(key => ({ key })),
+    ...["a", "b", "c", "d", "l", "r", "u", "v"].map(key => ({ key, ctrlKey: true })),
+    { key: "f", altKey: true }, { key: "H", shiftKey: true }, { key: "Enter", repeat: true },
+  ];
+  for (const active of [0, 1, 0]) {
+    const snapshot = state(); snapshot.rail.active = active; app.apply(snapshot);
+    const textarea = app.panes.get(1).term.textarea; textarea.focus();
+    // Unrelated workspace metadata must never be a session navigation target.
+    byID(app, "cards").dataset.session = String(active);
+    for (const key of keys) {
+      app.sent.length = 0;
+      const event = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, target: textarea, preventDefault() {}, stopPropagation() {}, ...key };
+      app.dispatch(app.document, "keydown", event);
+      assert.equal(app.sent.length, 1, `${JSON.stringify(key)} was swallowed or duplicated`);
+      assert.equal(app.sent[0].t, "key"); assert.equal(app.sent[0].key, key.key);
+      assert.equal(app.sent[0].ctrl, event.ctrlKey); assert.equal(app.sent[0].alt, event.altKey); assert.equal(app.sent[0].shift, event.shiftKey);
+    }
+  }
+});
+
+test("Enter and Space still activate actual session controls and F2 renames only a rail row", () => {
+  const app = runtime(); app.apply(state());
+  const row = byID(app, "rail").querySelector("[data-session]");
+  for (const key of ["Enter", " "]) {
+    app.sent.length = 0; row.focus();
+    app.dispatch(app.document, "keydown", { key, target: row, preventDefault() {}, stopPropagation() {} });
+    assert.equal(app.sent.length, 1); assert.equal(app.sent[0].t, "session");
+  }
+  app.sent.length = 0;
+  app.dispatch(app.document, "keydown", { key: "F2", target: row, preventDefault() {}, stopPropagation() {} });
+  assert.ok(row.querySelector(".rail-rename")); assert.equal(app.sent.length, 0);
+});
+
+test("background preferences preserve the terminal and keep settings keys out of its input", () => {
+  const storage = new Map();
+  const app = runtime({ storage }); app.apply(state());
+  const term = app.panes.get(1).term;
+  assert.equal(term.options.theme.background, "#00000000");
+  const panel = byID(app, "background-panel");
+  app.dispatch(byID(app, "background-toggle"), "click");
+  assert.equal(panel.hidden, false);
+  const choose = id => app.dispatch(panel, "click", { target: panel.querySelectorAll("[data-background]").find(option => option.dataset.background === id) });
+  choose("none");
+  assert.equal(term.options.theme.background, state().theme.terminal.background);
+  choose("carina");
+  assert.equal(term.options.theme.background, "#00000000");
+  const strength = byID(app, "background-strength"); strength.value = "42";
+  app.dispatch(strength, "input");
+  app.sent.length = 0;
+  app.dispatch(app.document, "keydown", { target: strength, key: "ArrowRight" });
+  assert.equal(app.sent.length, 0);
+  app.apply(state());
+  assert.equal(app.panes.get(1).term, term);
+  assert.equal(term.disposed, false);
+  const restored = runtime({ storage }); restored.apply(state());
+  assert.match(css(restored.panes.get(1).card, "--terminal-wallpaper"), /carina.webp/);
+  assert.equal(byID(restored, "background-strength").value, "42");
+});
+
+test("terminal backgrounds inherit by identity across sessions, restarts, renames and closes", () => {
+  const storage = new Map(), app = runtime({ storage });
+  const first = pane(1), second = pane(2), hidden = pane(3);
+  const snapshot = state([first, second]); snapshot.sessionID = "session-a";
+  snapshot.alive = [1, 2, 3];
+  snapshot.terminals = [first, second, hidden].map(p => ({ id: p.id, generation: p.generation, cols: p.iw, rows: p.ih, sessionID: p.id === 3 ? "session-b" : "session-a" }));
+  snapshot.overview = [{ id: "session-a", index: 0, name: "Same name", panes: [first, second] }, { id: "session-b", index: 1, name: "Same name", panes: [hidden] }];
+  app.apply(snapshot);
+  const panel = byID(app, "background-panel"), scope = byID(app, "background-scope");
+  const selectScope = value => { scope.value = value; app.dispatch(scope, "change"); };
+  const choose = id => app.dispatch(panel, "click", { target: panel.querySelectorAll("[data-background]").find(option => option.dataset.background === id) });
+  const art = id => css(app.panes.get(id).card, "--terminal-wallpaper");
+  selectScope("session"); choose("fuji");
+  assert.match(art(1), /fuji/); assert.match(art(2), /fuji/); assert.match(art(3), /tokyo/);
+  selectScope("terminal"); choose("carina");
+  assert.match(art(1), /carina/); assert.match(art(2), /fuji/);
+  const oldTerm = app.panes.get(1).term;
+  first.generation = 2; snapshot.terminals[0].generation = 2; app.apply(snapshot);
+  assert.equal(oldTerm.disposed, true); assert.match(art(1), /carina/);
+  snapshot.overview.reverse(); snapshot.overview[0].name = "Renamed";
+  snapshot.sessionID = "session-b"; snapshot.panes = [{ ...hidden, focused: true }]; app.apply(snapshot);
+  selectScope("session"); choose("none");
+  assert.equal(app.panes.get(3).term.options.theme.background, snapshot.theme.terminal.background);
+  assert.match(art(1), /carina/); assert.match(art(2), /fuji/);
+  snapshot.sessionID = "session-a"; snapshot.panes = [first, second]; app.apply(snapshot);
+  selectScope("terminal"); app.dispatch(byID(app, "background-inherit"), "click");
+  assert.match(art(1), /fuji/);
+  const restored = runtime({ storage }); restored.apply(snapshot);
+  assert.match(css(restored.panes.get(1).card, "--terminal-wallpaper"), /fuji/);
+  assert.equal(restored.panes.get(3).term.options.theme.background, snapshot.theme.terminal.background);
+  snapshot.sessionID = "session-new"; snapshot.overview = [{ id: "session-new", index: 0, name: "Same name", panes: [first] }];
+  snapshot.panes = [first]; snapshot.terminals = [{ ...snapshot.terminals[0], sessionID: "session-new" }]; snapshot.alive = [1];
+  app.apply(snapshot); assert.match(art(1), /tokyo/);
+  const saved = JSON.parse(storage.get("feather.terminalBackground.v2"));
+  assert.deepEqual(saved.sessions, {}); assert.deepEqual(saved.terminals, {});
+});
+
+test("ordered dither is deterministic, preserves alpha and is reversible at zero strength", () => {
+  const effects = fs.readFileSync(path.join(__dirname, "..", "assets", "background-effects.js"), "utf8").replaceAll("export function ", "function ");
+  const context = vm.createContext({}); vm.runInContext(effects, context);
+  const input = new Uint8ClampedArray(8 * 8 * 4).fill(128);
+  for (let at = 3; at < input.length; at += 4) input[at] = at % 8 === 3 ? 255 : 0;
+  const unchanged = input.slice(); context.ditherPixels(unchanged, 8, 8, 0, 1); assert.deepEqual(unchanged, input);
+  const first = input.slice(), second = input.slice();
+  context.ditherPixels(first, 8, 8, 85, 1); context.ditherPixels(second, 8, 8, 85, 1);
+  assert.deepEqual(first, second); assert.notDeepEqual(first, input);
+  for (let at = 3; at < first.length; at += 4) assert.equal(first[at], input[at]);
+});
+
+test("matching backgrounds share coordinates through tiling, resizing and image changes", () => {
+  const app = runtime(), left = pane(1), right = pane(2);
+  right.x = 82; right.ix = 83;
+  const snapshot = state([left, right]); app.apply(snapshot);
+  const a = app.panes.get(1).card, b = app.panes.get(2).card;
+  assert.equal(css(a, "--terminal-wallpaper-width"), css(b, "--terminal-wallpaper-width"));
+  assert.equal(parseFloat(css(a, "left")) + parseFloat(css(a, "--terminal-wallpaper-x")), parseFloat(css(b, "left")) + parseFloat(css(b, "--terminal-wallpaper-x")));
+  right.y = 22; right.iy = 24; snapshot.cellW = 9.25; snapshot.cellH = 18.5; app.apply(snapshot);
+  assert.equal(parseFloat(css(a, "top")) + parseFloat(css(a, "--terminal-backdrop-top")) + parseFloat(css(a, "--terminal-wallpaper-y")), parseFloat(css(b, "top")) + parseFloat(css(b, "--terminal-backdrop-top")) + parseFloat(css(b, "--terminal-wallpaper-y")));
+  left.focused = false; right.focused = true; app.apply(snapshot);
+  const scope = byID(app, "background-scope"); scope.value = "terminal"; app.dispatch(scope, "change");
+  const panel = byID(app, "background-panel");
+  app.dispatch(panel, "click", { target: panel.querySelectorAll("[data-background]").find(option => option.dataset.background === "fuji") });
+  assert.equal(css(a, "--terminal-wallpaper-width"), "100%"); assert.equal(css(b, "--terminal-wallpaper-width"), "100%");
+  app.dispatch(byID(app, "background-inherit"), "click");
+  assert.notEqual(css(a, "--terminal-wallpaper-width"), "100%");
+  assert.equal(css(a, "--terminal-wallpaper-height"), css(b, "--terminal-wallpaper-height"));
+});
+
+test("general visual settings are separate, persist and never change terminal content or fonts", () => {
+  const storage = new Map(), app = runtime({ storage }); app.apply(state());
+  const term = app.panes.get(1).term, font = term.options.fontFamily, colors = term.options.theme;
+  app.dispatch(byID(app, "settings-toggle"), "click");
+  const host = byID(app, "settings-overlay"); assert.equal(host.hidden, false);
+  app.dispatch(host, "click", { target: host.querySelectorAll("[data-visual-theme]").find(option => option.dataset.visualTheme === "midnight") });
+  assert.equal(css(app.document.documentElement, "--bg"), "#0e1420");
+  const fontChoice = byID(app, "visual-font"); fontChoice.value = "system"; app.dispatch(fontChoice, "change");
+  const motion = byID(app, "visual-motion"); motion.value = "reduce"; app.dispatch(motion, "change");
+  assert.equal(term.options.cursorBlink, false); assert.equal(term.options.fontFamily, font); assert.equal(term.options.theme, colors);
+  app.sent.length = 0; app.dispatch(app.document, "keydown", { target: motion, key: "a" }); assert.equal(app.sent.length, 0);
+  app.dispatch(host, "click", { target: byID(app, "settings-tab-backgrounds") });
+  assert.equal(byID(app, "background-panel").hidden, false); assert.equal(byID(app, "settings-general").hidden, true);
+  const restored = runtime({ storage }); restored.apply(state());
+  assert.equal(css(restored.document.documentElement, "--bg"), "#0e1420"); assert.equal(restored.panes.get(1).term.options.cursorBlink, false);
+  app.dispatch(byID(app, "visual-reset"), "click"); assert.equal(css(app.document.documentElement, "--bg"), state().theme.background);
+});
 
 test("voice reviews speech by default and executes only on Run", () => {
   const app = runtime(); app.apply(state());
@@ -3942,7 +4102,7 @@ async function typographyChecks() {
     assert.equal(app.panes.get(1).term.options.fontFamily, app.terminals[0].options.fontFamily);
     assert.equal(app.panes.get(1).term.options.fontSize, app.terminals[0].options.fontSize);
     assert.equal(app.panes.get(1).term.options.customGlyphs, true);
-    assert.equal(app.panes.get(1).term.options.theme.background, snapshot.theme.terminal.background);
+    assert.equal(app.panes.get(1).term.options.theme.background, "#00000000");
     assert.ok(app.terminals.every((terminal) => terminal.disposed || terminal.canvasRenderer));
     console.log("PASS startup metrics and terminals share the loaded font and line height");
   }

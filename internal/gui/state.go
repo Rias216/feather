@@ -19,6 +19,7 @@ import (
 
 // Render snapshot.
 type stateOut struct {
+	SessionID      string       `json:"sessionID"`
 	Voice          voiceInfoOut `json:"voice"`
 	Cols           int          `json:"cols"`
 	Rows           int          `json:"rows"`
@@ -68,6 +69,7 @@ type rectOut struct {
 }
 
 type terminalOut struct {
+	SessionID  string `json:"sessionID"`
 	ID         int    `json:"id"`
 	Generation uint64 `json:"generation"`
 	Cols       int    `json:"cols"`
@@ -75,6 +77,7 @@ type terminalOut struct {
 }
 
 type overviewSessionOut struct {
+	ID     string    `json:"id"`
 	Index  int       `json:"index"`
 	Name   string    `json:"name"`
 	Active bool      `json:"active"`
@@ -454,13 +457,14 @@ func (b *bridge) state() stateOut {
 	tileArea := s.TilesArea()
 
 	out := stateOut{
-		Voice:    voiceInfo(s.Cfg),
-		Cols:     s.Area.Dx(),
-		Rows:     s.Area.Dy(),
-		CellW:    cellW,
-		CellH:    cellH,
-		Pad:      pad,
-		TopInset: topInset, BottomInset: bottomInset,
+		SessionID: s.ID,
+		Voice:     voiceInfo(s.Cfg),
+		Cols:      s.Area.Dx(),
+		Rows:      s.Area.Dy(),
+		CellW:     cellW,
+		CellH:     cellH,
+		Pad:       pad,
+		TopInset:  topInset, BottomInset: bottomInset,
 		TitleHeight: titleHeight, ContentPadding: contentPadding,
 		TileArea: rectOut{X: tileArea.Min.X, Y: tileArea.Min.Y, W: tileArea.Dx(), H: tileArea.Dy()},
 		Font:     fontOut{Family: s.Cfg.GUI.FontFamily, Size: s.Cfg.GUI.FontSize},
@@ -626,6 +630,7 @@ func (b *bridge) state() stateOut {
 	for index, other := range allSessions {
 		area := other.TilesArea()
 		group := overviewSessionOut{
+			ID:    other.ID,
 			Index: index, Name: other.Name, Active: other == s,
 			Area: rectOut{X: area.Min.X, Y: area.Min.Y, W: area.Dx(), H: area.Dy()},
 		}
@@ -665,7 +670,8 @@ func (b *bridge) state() stateOut {
 			if p.Spec.Kind == core.KindTerm {
 				cols, rows := p.Size()
 				out.Terminals = append(out.Terminals, terminalOut{
-					ID: int(p.ID), Generation: p.Generation, Cols: cols, Rows: rows,
+					SessionID: other.ID,
+					ID:        int(p.ID), Generation: p.Generation, Cols: cols, Rows: rows,
 				})
 			}
 		}

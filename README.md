@@ -58,6 +58,15 @@ go build -o bin/feather ./cmd/feather
 Window mode uses the system webview (WebView2 on Windows, WebKit on macOS and
 Linux), so there is no bundled browser to ship.
 
+In window mode, the **Settings** gear opens **General visuals** (interface
+theme, accent, font, corners, contrast and motion) and **Terminal backgrounds**.
+The **Background** shortcut opens the background tab directly. Choose a built-in
+image or import your own, then use **Reference** for ordered dithering and a
+dark fade, or customize the texture, strength, colors, fit and position.
+Backgrounds can apply to the workspace, a session, or one terminal. Terminals
+using the same image share one continuous wallpaper across their boundaries.
+**Plain** restores the solid terminal theme. See [visual settings](docs/visual-settings.md).
+
 ## Use
 
 ```bash
