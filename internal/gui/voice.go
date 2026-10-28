@@ -11,21 +11,28 @@ import (
 	"time"
 
 	"github.com/Rias216/feather/internal/config"
+	"github.com/Rias216/feather/internal/control"
 	"github.com/Rias216/feather/internal/core"
 	"github.com/Rias216/feather/internal/tiling"
 	"github.com/Rias216/feather/internal/voice"
 )
 
 func voiceInfo(cfg *config.Config) voiceInfoOut {
-	info := voiceInfoOut{Controller: "Built-in commands", Speech: "Windows speech", Model: cfg.Voice.Model, Config: config.Path()}
+	info := voiceInfoOut{Controller: "Choose an agent harness", Speech: "Moonshine Small · local", Model: cfg.Voice.Model, Reasoning: cfg.Voice.Reasoning, Config: config.VoicePath(), Settings: cfg.Voice}
 	if runtime.GOOS != "windows" {
 		info.Speech = "Configure a speech adapter"
 	}
-	if len(cfg.Voice.Controller) > 0 {
-		info.Controller = cfg.Voice.Controller[0]
+	if harness, executable, model, err := voice.Controller(cfg.Voice); err == nil {
+		info.Controller = map[string]string{"opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code", "custom": executable}[harness]
+		info.Model = model
+		if model == "" {
+			info.Model = "Harness default"
+		}
 	}
 	if len(cfg.Voice.SpeechCommand) > 0 {
 		info.Speech = cfg.Voice.SpeechCommand[0]
+	} else if cfg.Voice.SpeechModel != "" {
+		info.Speech = cfg.Voice.SpeechModel + " · local"
 	}
 	return info
 }
@@ -34,13 +41,25 @@ type voiceBridge struct {
 	mu             sync.Mutex // shutdown can run on the window thread
 	speechCancel   context.CancelFunc
 	planCancel     context.CancelFunc
+	modelsCancel   context.CancelFunc
 	speechEpoch    uint64 // below: session goroutine only
 	planEpoch      uint64
 	busy           bool
 	literalResults map[string]string // completed request IDs: delivery is never replayed
+	controlOwners  map[*core.Session]bool
 }
 
 func (b *bridge) stopVoice() {
+	b.stopVoiceController()
+	b.voice.mu.Lock()
+	defer b.voice.mu.Unlock()
+	if b.voice.modelsCancel != nil {
+		b.voice.modelsCancel()
+	}
+}
+
+// Model discovery is independent of the running controller and microphone.
+func (b *bridge) stopVoiceController() {
 	b.voice.mu.Lock()
 	defer b.voice.mu.Unlock()
 	if b.voice.speechCancel != nil {
@@ -62,7 +81,11 @@ func (b *bridge) voiceContext() voice.Workspace {
 		item := voice.Session{Name: s.Name, Directory: s.Workspace().Path, Focus: int(s.Focus)}
 		for _, id := range s.Order() {
 			if p := s.Pane(id); p != nil {
-				item.Panes = append(item.Panes, voice.Pane{ID: int(id), Generation: p.Generation, Name: p.Spec.Label, Marked: p.Marked, Running: p.Running()})
+				name := p.Spec.Name
+				if name == "" {
+					name = p.Spec.Label
+				}
+				item.Panes = append(item.Panes, voice.Pane{ID: int(id), Generation: p.Generation, Name: name, Agent: p.Spec.Label, Marked: p.Marked, Running: p.Running()})
 			}
 		}
 		w.Sessions = append(w.Sessions, item)
@@ -81,6 +104,50 @@ func (b *bridge) applyVoice(msg inbound) {
 		return
 	}
 	switch msg.Do {
+	case "models":
+		b.voice.mu.Lock()
+		if b.voice.modelsCancel != nil {
+			b.voice.modelsCancel()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		b.voice.modelsCancel = cancel
+		b.voice.mu.Unlock()
+		go func() {
+			defer cancel()
+			models, err := voice.ControllerModels(ctx, msg.Harness)
+			_, _, defaultModel, _ := voice.Controller(config.Voice{Harness: msg.Harness})
+			select {
+			case b.commands <- func() {
+				b.emit("feather:voice", map[string]any{"requestId": msg.RequestID, "type": "models", "harness": msg.Harness, "models": models, "defaultModel": defaultModel, "error": fmtError(err)})
+			}:
+			case <-time.After(time.Second):
+			}
+		}()
+	case "configure":
+		if msg.VoiceSettings == nil {
+			b.voiceEvent(msg.RequestID, "configured", "", "voice settings are missing")
+			return
+		}
+		cfg := *msg.VoiceSettings
+		if err := config.SaveVoice(cfg); err != nil {
+			b.voiceEvent(msg.RequestID, "configured", "", err.Error())
+			return
+		}
+		if reflect.DeepEqual(cfg, b.session().Cfg.Voice) {
+			b.voiceEvent(msg.RequestID, "configured", "Voice controller saved.", "")
+			return
+		}
+		// Providers are owned by the window, independent of terminal lifetimes.
+		b.stopVoiceController()
+		b.voice.speechEpoch++
+		b.voice.planEpoch++
+		b.voice.busy = false
+		for _, session := range b.sessions.All() {
+			session.Cfg.Voice = cfg
+			session.Dirty = true
+		}
+		b.voiceEvent("", "reset", "", "")
+		b.voiceEvent(msg.RequestID, "configured", "Voice controller saved. Ready to listen.", "")
 	case "stop", "cancel":
 		b.voice.mu.Lock()
 		if msg.Do == "stop" {
@@ -107,6 +174,15 @@ func (b *bridge) applyVoice(msg inbound) {
 		epoch := b.voice.speechEpoch
 		b.voice.mu.Unlock()
 		cfg := b.session().Cfg.Voice
+		terms := []string{"Feather", "Codex", "Claude", "OpenCode", "Gemini", "aider"}
+		terms = append(terms, cfg.Vocabulary...)
+		for _, session := range b.sessions.All() {
+			terms = append(terms, session.Name)
+			for _, pane := range session.Panes {
+				terms = append(terms, pane.Spec.Name, pane.Spec.Label)
+			}
+		}
+		terms = voice.SpeechTerms(terms)
 		b.voiceEvent(msg.RequestID, "starting", "", "")
 		go func() {
 			defer cancel()
@@ -120,7 +196,7 @@ func (b *bridge) applyVoice(msg inbound) {
 				case <-ctx.Done():
 				}
 			}
-			err := voice.Listen(ctx, cfg, emit)
+			err := voice.ListenWithTerms(ctx, cfg, terms, emit)
 			select {
 			case b.commands <- func() {
 				if b.voice.speechEpoch == epoch {
@@ -150,14 +226,21 @@ func (b *bridge) applyVoice(msg inbound) {
 		epoch := b.voice.planEpoch
 		b.voice.busy = true
 		b.voice.mu.Unlock()
-		b.voiceEvent(msg.RequestID, "working", "", "")
+		info := voiceInfo(b.session().Cfg)
+		b.voiceEvent(msg.RequestID, "working", "Using "+info.Controller+" · "+info.Model, "")
+		access := &voiceAccess{epoch: epoch, workspace: w, identities: identities}
 		go func() {
 			defer cancel()
 			var plan voice.Plan
 			var err error
-			plan, err = voice.Interpret(ctx, cfg, msg.Text, w)
-			if err == nil {
-				err = voice.Validate(plan, w)
+			server, startErr := control.Start(ctx, voiceControlCatalog(), func(ctx context.Context, name string, args json.RawMessage) (any, error) {
+				return b.voiceControl(ctx, access, name, args)
+			})
+			if startErr != nil {
+				err = fmt.Errorf("start Feather controller connection: %w", startErr)
+			} else {
+				defer server.Close()
+				plan, err = voice.Interpret(voice.WithControl(ctx, server.Env()), cfg, msg.Text, w)
 			}
 			select {
 			case b.commands <- func() {
@@ -165,16 +248,29 @@ func (b *bridge) applyVoice(msg inbound) {
 					return
 				}
 				b.voice.busy = false
+				if err == nil && access.failure != nil {
+					err = access.failure
+				}
+				if err == nil && access.mutated && len(plan.Actions) > 0 {
+					err = fmt.Errorf("controller already used Feather tools; refusing to repeat actions from its final plan")
+				}
+				if err == nil {
+					validation := plan
+					if access.handled && len(validation.Actions) == 0 && validation.Message == "" {
+						validation.Message = "Command completed."
+					}
+					err = voice.Validate(validation, access.workspace)
+				}
 				if err == nil && time.Now().After(deadline) {
 					err = context.DeadlineExceeded
 				}
-				if err == nil && (!sameVoiceContext(w, b.voiceContext()) || !reflect.DeepEqual(identities, b.sessions.All())) {
+				if err == nil && len(plan.Actions) > 0 && (!sameVoiceContext(access.workspace, b.voiceContext()) || !reflect.DeepEqual(access.identities, b.sessions.All())) {
 					err = fmt.Errorf("workspace targets changed while interpreting; run the command again")
 				}
 				if err == nil {
 					err = b.executeVoice(plan)
 				}
-				b.voiceEvent(msg.RequestID, "result", msg.Text, fmtError(err))
+				b.voiceEvent(msg.RequestID, "result", plan.Message, fmtError(err))
 			}:
 			case <-ctx.Done():
 				// Timeout is a result too; don't leave the UI in a busy state.

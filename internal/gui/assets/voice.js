@@ -1,29 +1,26 @@
 // Compose locally; only deliver the part not already acknowledged by the agent.
-export function createVoicePanel({ send, getState }) {
+export function createVoicePanel({ send, getState, openSettings, prepareController }) {
   const panel = document.getElementById("voice-panel"), toggle = document.getElementById("voice-toggle");
   panel.hidden = true;
   panel.innerHTML = `
-    <header><div><h2>Voice control</h2><p>Speak, review, then send</p></div><button id="voice-close" aria-label="Close voice controls">×</button></header>
-    <div class="voice-modes" role="group" aria-label="Voice mode"><button data-voice-mode="run" aria-pressed="true">Commands</button><button data-voice-mode="dictate" aria-pressed="false">Dictation</button></div>
+    <header class="voice-heading"><div class="voice-agent-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><rect x="7" y="2" width="6" height="10" rx="3"/><path d="M4.5 9.5V10a5.5 5.5 0 0 0 11 0v-.5M10 15.5V18M7 18h6"/></svg></div><div class="voice-heading-copy"><h2>Voice agent</h2><span id="voice-status" role="status" aria-live="polite">Microphone off</span></div><button id="voice-close" type="button" aria-label="Close voice controls" title="Stop and close · Esc">×</button></header>
+    <div class="voice-listening-line"><span class="voice-signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="voice-caption">Speak to your workspace</span><button id="voice-listen" type="button" aria-pressed="false">Start listening</button></div>
+    <div id="voice-live" aria-label="Live speech transcript">Say “select window two”</div>
+    <p id="voice-result" role="status" aria-live="polite"></p>
+    <div class="voice-actions"><button id="voice-run" type="button">Run command</button><button id="voice-submit" type="button" hidden>Send + Enter</button><button id="voice-cancel" type="button">Stop</button></div>
+    <details id="voice-options"><summary>Transcript & controls</summary>
+    <div class="voice-modes" role="group" aria-label="Voice mode"><button type="button" data-voice-mode="run" aria-pressed="true">Commands</button><button type="button" data-voice-mode="dictate" aria-pressed="false">Dictation</button></div>
     <div class="voice-target-row"><p id="voice-target"></p><button id="voice-retarget" type="button">Use focused pane</button></div>
-    <div class="voice-record"><button id="voice-listen" aria-pressed="false">Start listening</button><span id="voice-status" role="status" aria-live="polite">Microphone off</span></div>
     <label class="voice-auto"><input id="voice-auto" type="checkbox"><span id="voice-auto-label">Hands-free: run spoken commands</span></label>
     <label for="voice-transcript" id="voice-transcript-label">Command · speech or typing</label>
-    <textarea id="voice-transcript" rows="5" maxlength="32000" placeholder="Select window two"></textarea><p id="voice-draft-state"></p>
-    <div class="voice-actions"><button id="voice-run">Run command</button><button id="voice-submit" hidden>Send + Enter</button><button id="voice-clear" type="button">Clear draft</button><button id="voice-cancel">Cancel</button></div>
-    <p id="voice-result" role="status" aria-live="polite"></p>
-    <details><summary>Commands & providers</summary>
-      <p>Try a command:</p><div class="voice-examples"><button type="button" data-voice-example="Select window two">Select window two</button><button type="button" data-voice-example="Show changes">Show changes</button><button type="button" data-voice-example="Prompt: fix the tests">Prompt: fix the tests</button></div>
-      <p>“New session called API” · “New agent codex” · “Prompt marked: review this” · “Layout grid” · “Press enter”</p>
-      <p>Dictation composes a draft. Insert keeps it in the agent without Enter; Send submits it once. After insertion, edit that text in the agent. Further speech appends. Clear draft starts again without erasing agent text.</p>
-      <p>Say “command mode”, “dictation mode”, or “stop listening”. In dictation mode, “send dictation” submits the draft. Closing, Escape, and Cancel stop capture and pending interpretation. Drafts are kept.</p>
-      <p id="voice-provider"></p><p>Built-in commands work without a controller. Configure <code>[voice]</code> for natural-language commands: <code>controller</code> is an argument array, <code>model</code> chooses its model. Optional <code>speech_command</code> replaces local speech recognition. Restart after changing providers.</p><p id="voice-config"></p>
-    </details>`;
+    <textarea id="voice-transcript" rows="2" maxlength="32000" placeholder="Select window two"></textarea><p id="voice-draft-state"></p><button id="voice-clear" type="button">Clear draft</button>
+    <p class="voice-help">Say “command mode”, “dictation mode” or “stop listening”. Use “prompt marked: …” for Ctrl-selected terminals.</p><p id="voice-config" class="voice-config-path"></p>
+    </details><footer class="voice-footer"><span id="voice-provider"></span><button id="voice-settings" type="button" title="Choose controller harness, model and reasoning">Settings ↗</button></footer>`;
   const elements = new Map();
   const el = id => { if (!elements.has(id)) elements.set(id, panel.querySelector(`#voice-${id}`)); return elements.get(id); };
   const text = (id, value) => { if (el(id).textContent !== value) el(id).textContent = value; };
   const drafts = { run: "", dictate: "" };
-  let mode = "run", capture = "off", listenID = "", serial = 0, pending = null;
+  let mode = "run", capture = "off", listenID = "", serial = 0, pending = null, partial = "";
   let target = null, inserted = "", returnFocus = null, autoPaused = false, submitQueued = false, startupTimer = 0;
   const nextID = () => `voice-${Date.now()}-${++serial}`;
   const focused = () => getState()?.panes?.find(p => p.focused);
@@ -40,6 +37,7 @@ export function createVoicePanel({ send, getState }) {
   }
   function render() {
     const p = focused(), valid = !!currentTarget(), busy = !!pending;
+    const selected = getState()?.panes?.filter(pane => pane.marked).length || 0;
     text("target", mode === "run" ? `Command target: ${p ? `${p.n} · ${p.label}` : "active session"}` : `Dictation target: ${target?.label || "none"}${target && !valid ? " · unavailable; select it again" : ""}`);
     el("retarget").hidden = mode === "run"; el("retarget").disabled = busy || !!inserted || !isTerminal(p);
     el("retarget").title = inserted ? "Submit or clear the inserted draft before changing its target" : "Pin dictation to the focused running terminal";
@@ -49,22 +47,27 @@ export function createVoicePanel({ send, getState }) {
     el("clear").disabled = busy || !drafts[mode]; el("transcript").readOnly = busy && pending.action !== "run";
     text("draft-state", mode === "run" ? "Review before Run. Hands-free runs completed commands automatically." : inserted ? "Inserted in the agent. New speech appends; Send submits without repeating it. Edit inserted text in the agent." : "Draft only · nothing sent. Speech appends here; Insert or Send when ready.");
     text("listen", capture === "off" || capture === "error" ? (capture === "error" ? "Retry microphone" : "Start listening") : "Stop listening");
-    el("listen").setAttribute("aria-pressed", String(capture === "starting" || capture === "listening"));
+    el("listen").setAttribute("aria-pressed", String(["starting", "preparing", "listening"].includes(capture)));
     toggle.classList.toggle("listening", capture === "listening");
-    text("status", ({ off: "Microphone off", starting: "Starting microphone…", listening: "Listening", error: "Microphone unavailable" })[capture]);
+    panel.dataset.capture = capture;
+    text("caption", pending ? "Working on your command" : partial ? "Hearing you live" : mode === "dictate" ? "Dictate a prompt" : selected > 1 ? `${selected} terminals selected` : "Speak to your workspace");
+    text("live", partial || drafts[mode] || (mode === "run" ? 'Say “select window two”' : "Your words will appear here…"));
+    el("live").classList.toggle("partial", !!partial);
+    el("live").classList.toggle("empty", !partial && !drafts[mode]);
+    text("status", ({ off: "Microphone off", starting: "Starting microphone…", preparing: "Preparing speech model…", listening: "Listening", error: "Microphone unavailable" })[capture]);
   }
   function update(s) {
-    if (s?.voice) { text("provider", `Speech: ${s.voice.speech} · Controller: ${s.voice.controller}${s.voice.model ? ` · Model: ${s.voice.model}` : ""}`); text("config", `Config: ${s.voice.config}`); }
+    if (s?.voice) { text("provider", `${s.voice.controller}${s.voice.model ? ` · ${s.voice.model}` : ""}${s.voice.reasoning ? ` · ${s.voice.reasoning}` : ""}`); text("config", `Settings: ${s.voice.config}`); }
     if (target && !currentTarget()) autoPaused = true;
     render();
   }
   function show() {
     returnFocus = document.activeElement; panel.hidden = false; toggle.setAttribute("aria-expanded", "true");
-    if (!target) pin(); update(getState()); el("transcript").focus();
+    if (!target) pin(); update(getState()); el("listen").focus(); listen();
   }
   function stop() {
     clearTimeout(startupTimer); startupTimer = 0;
-    capture = "off"; listenID = ""; autoPaused = true; submitQueued = false;
+    capture = "off"; listenID = ""; partial = ""; autoPaused = true; submitQueued = false;
     // Literal delivery is synchronous in Go. Keep its acknowledgement ledger
     // even if the panel closes between delivery and the result arriving.
     if (pending?.action === "run") pending = null;
@@ -72,9 +75,9 @@ export function createVoicePanel({ send, getState }) {
   }
   function close() { stop(); panel.hidden = true; toggle.setAttribute("aria-expanded", "false"); returnFocus?.focus?.(); }
   function listen() {
-    if (capture === "starting" || capture === "listening") { stop(); return; }
+    if (["starting", "preparing", "listening"].includes(capture)) { stop(); return; }
     capture = "starting"; listenID = nextID(); autoPaused = false; if (!target) pin();
-    result("Waiting for speech recognition. Speak when Listening appears."); render();
+    partial = ""; result("Opening your microphone…"); render();
     const id = listenID;
     startupTimer = setTimeout(() => {
       if (listenID !== id || capture !== "starting") return;
@@ -101,15 +104,27 @@ export function createVoicePanel({ send, getState }) {
     const focus = focused();
     const job = { id: nextID(), action, value, draft: drafts.dictate, owner: target?.owner, commandOwner: focus ? `${focus.id}:${focus.generation}` : "" };
     pending = job;
-    if ([el("run"), el("submit")].includes(document.activeElement)) el("transcript").focus();
+    if ([el("run"), el("submit")].includes(document.activeElement)) el("listen").focus();
     result(action === "run" ? "Interpreting command… Cancel stops pending interpretation." : action === "dictate" ? "Inserting draft…" : "Submitting draft…"); render();
-    transmit({ t: "voice", do: action, requestId: job.id, text: value, ...(action !== "run" ? { id: target.id, owner: target.owner } : {}) }, error => {
+    const failed = error => {
       if (pending !== job) return;
       pending = null; autoPaused = true; result(`Could not deliver request: ${error?.message || error}. Check the agent before retrying.`, true); render();
-    });
+    };
+    const deliver = () => {
+      if (pending !== job) return;
+      job.preparing = false;
+      transmit({ t: "voice", do: action, requestId: job.id, text: value, ...(action !== "run" ? { id: target.id, owner: target.owner } : {}) }, failed);
+    };
+    try {
+      job.preparing = action === "run";
+      const ready = action === "run" ? prepareController?.() : null;
+      if (ready?.then) { result("Applying your controller selection…"); ready.then(deliver, failed); }
+      else deliver();
+    } catch (error) { failed(error); }
   }
   function setMode(next) {
     remember();
+    partial = "";
     submitQueued = false;
     if (pending?.action === "run") { transmit({ t: "voice", do: "cancel", requestId: nextID() }); pending = null; }
     mode = next; if (mode === "dictate" && !target) pin();
@@ -134,14 +149,26 @@ export function createVoicePanel({ send, getState }) {
   }
   function handleResult(event) {
     if (!event) return;
+    if (pending && event.requestId === pending.id && event.type === "working") { result(event.text || "Interpreting command…"); return; }
+    if (event.type === "reset") {
+      const waiting = pending?.preparing ? pending : null;
+      stop(); pending = waiting;
+      result(waiting ? "Applying your controller selection…" : "Controller updated. Click Start listening to continue."); render(); return;
+    }
     if (listenID && event.requestId === listenID) {
-      if (event.type === "ready") { clearTimeout(startupTimer); startupTimer = 0; capture = "listening"; result("Listening. Review your draft before sending."); render(); }
+      if (event.type === "preparing" && capture !== "listening") {
+        clearTimeout(startupTimer); startupTimer = 0; capture = "preparing";
+        result(event.text || "Preparing local speech recognition…"); render();
+      }
+      if (event.type === "ready") { clearTimeout(startupTimer); startupTimer = 0; capture = "listening"; result("Listening. Your words appear here as you speak."); render(); }
       if (event.type === "stopped" || (event.type === "result" && event.error)) {
         clearTimeout(startupTimer); startupTimer = 0;
-        listenID = ""; capture = event.error ? "error" : "off"; result(event.error || "Listening stopped. Draft kept.", !!event.error); render();
+        listenID = ""; partial = ""; capture = event.error ? "error" : "off"; result(event.error || "Listening stopped. Draft kept.", !!event.error); render();
       }
+      if (event.type === "partial" && capture === "listening") { partial = String(event.text || "").slice(0, 32000); render(); }
       if (event.type === "transcript") {
         if (capture !== "listening") return;
+        partial = "";
         const phrase = String(event.text || "").trim(), control = phrase.replace(/[.!?]+$/, "").toLowerCase();
         if (control === "stop listening") { stop(); result("Listening stopped. Draft kept."); return; }
         if (control === "command mode" || control === "dictation mode") { setMode(control === "command mode" ? "run" : "dictate"); return; }
@@ -153,7 +180,7 @@ export function createVoicePanel({ send, getState }) {
           }
           remember(); appendPhrase(phrase); render(); drain(); if (!pending) result("Draft updated. Review, insert, or send it.");
         } else {
-          if (pending) { result("A command is still running. Repeat the next command after it finishes.", true); return; }
+          if (pending) { result("A command is still running. Repeat the next command after it finishes.", true); render(); return; }
           drafts.run = phrase; el("transcript").value = phrase; render();
           if (el("auto").checked) run(); else result("Command ready. Review it, then Run.");
         }
@@ -174,7 +201,7 @@ export function createVoicePanel({ send, getState }) {
           drafts.dictate = drafts.dictate.startsWith(job.draft) ? drafts.dictate.slice(job.draft.length).trimStart() : drafts.dictate;
           inserted = ""; if (mode === "dictate") el("transcript").value = drafts.dictate;
         }
-        result(job.action === "dictate" ? "Inserted once · continue dictating, or Send Enter." : job.action === "run" ? "Command completed." : "Sent to the pinned agent.");
+        result(job.action === "dictate" ? "Inserted once · continue dictating, or Send Enter." : job.action === "run" ? event.text || "Command completed." : "Sent to the pinned agent.");
       }
       render();
       if (!event.error && submitQueued && !panel.hidden && mode === "dictate") { submitQueued = false; run("prompt"); }
@@ -190,6 +217,7 @@ export function createVoicePanel({ send, getState }) {
   }
   toggle.addEventListener("click", () => panel.hidden ? show() : close());
   el("close").addEventListener("click", close); el("listen").addEventListener("click", listen);
+  el("settings").addEventListener("click", () => { close(); openSettings?.(); });
   el("run").addEventListener("click", () => run()); el("submit").addEventListener("click", () => run("prompt"));
   el("cancel").addEventListener("click", () => { stop(); result("Cancelled. Draft kept; inserted agent text is unchanged."); });
   el("retarget").addEventListener("click", () => { if (pending || inserted) return; pin(); autoPaused = true; result("Target selected. Review the draft before inserting."); render(); });

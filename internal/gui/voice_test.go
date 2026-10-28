@@ -2,6 +2,7 @@ package gui
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Rias216/feather/internal/config"
+	"github.com/Rias216/feather/internal/control"
 	"github.com/Rias216/feather/internal/core"
 	"github.com/Rias216/feather/internal/tiling"
 	"github.com/Rias216/feather/internal/voice"
@@ -28,6 +30,18 @@ func TestVoiceWorkflowRuntime(t *testing.T) {
 	t.Logf("%s", out)
 }
 
+func TestVoiceSelectionRuntime(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	out, err := exec.Command(node, filepath.Join("testdata", "voice_selection_runtime.cjs")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("voice selection: %v\n%s", err, out)
+	}
+	t.Logf("%s", out)
+}
+
 func TestVoiceAgentHelper(t *testing.T) {
 	if os.Getenv("FEATHER_VOICE_AGENT_TEST") != "1" {
 		return
@@ -38,6 +52,74 @@ func TestVoiceAgentHelper(t *testing.T) {
 		fmt.Println("ACK:" + scanner.Text())
 	}
 	os.Exit(0)
+}
+
+func TestVoicePlannerHelper(t *testing.T) {
+	if os.Getenv("FEATHER_VOICE_PLANNER_TEST") != "1" {
+		return
+	}
+	if os.Getenv("FEATHER_VOICE_PLANNER_TOOLS") == "1" {
+		var reply struct {
+			Error string `json:"error"`
+		}
+		err := control.Request(context.Background(), "POST", "/call", control.Call{Name: "feather_actions", Arguments: []byte(`{"actions":[{"kind":"focus","pane":1002},{"kind":"sidebar","value":"app"}]}`)}, &reply)
+		if err != nil || reply.Error != "" {
+			fmt.Fprintln(os.Stderr, err, reply.Error)
+			os.Exit(4)
+		}
+		if os.Getenv("FEATHER_VOICE_PLANNER_REPEAT") != "1" {
+			fmt.Print(`{"actions":[]}`)
+			os.Exit(0)
+		}
+	}
+	fmt.Print(`{"actions":[{"kind":"focus","pane":1002}]}`)
+	os.Exit(0)
+}
+
+func TestVoiceControllerCanUseFeatherToolsWithoutRepeatingFinalActions(t *testing.T) {
+	for _, repeat := range []string{"0", "1"} {
+		t.Run("repeat="+repeat, func(t *testing.T) {
+			b := benchmarkBridge(t)
+			useVoicePlanner(t, b)
+			defer b.stopVoice()
+			t.Setenv("FEATHER_VOICE_PLANNER_TOOLS", "1")
+			t.Setenv("FEATHER_VOICE_PLANNER_REPEAT", repeat)
+			var result map[string]any
+			b.emitEvent = func(name string, value any) {
+				if name == "feather:voice" {
+					reply := value.(map[string]any)
+					if reply["type"] == "result" {
+						result = reply
+					}
+				}
+			}
+			b.applyVoice(inbound{RequestID: "tools", Do: "run", Text: "select terminal two and open App Lab"})
+			timeout := time.After(8 * time.Second)
+			for result == nil {
+				select {
+				case command := <-b.commands:
+					command()
+				case <-timeout:
+					t.Fatal("tool-backed controller did not complete")
+				}
+			}
+			if b.session().Focus != 1002 || b.session().SideTab != core.SideApp {
+				t.Fatal("controller's tool action did not reach Feather")
+			}
+			if repeat == "0" && result["error"] != "" {
+				t.Fatalf("tool result was rejected: %v", result)
+			}
+			if repeat == "1" && !strings.Contains(result["error"].(string), "refusing to repeat") {
+				t.Fatalf("duplicate final actions accepted: %v", result)
+			}
+		})
+	}
+}
+
+func useVoicePlanner(t *testing.T, b *bridge) {
+	t.Helper()
+	t.Setenv("FEATHER_VOICE_PLANNER_TEST", "1")
+	b.session().Cfg.Voice = config.Voice{Harness: "custom", Controller: config.Cmd{os.Args[0], "-test.run=^TestVoicePlannerHelper$"}}
 }
 
 func TestVoiceCreatesSessionLaunchesAgentAndSubmitsPrompt(t *testing.T) {
@@ -96,6 +178,7 @@ func voiceReply(t *testing.T, b *bridge) map[string]any {
 }
 func TestVoiceCommandRunsThroughSessionActions(t *testing.T) {
 	b := benchmarkBridge(t)
+	useVoicePlanner(t, b)
 	defer b.stopVoice()
 	b.applyVoice(inbound{RequestID: "1", Do: "run", Text: "select window two"})
 	r := voiceReply(t, b)
@@ -105,6 +188,7 @@ func TestVoiceCommandRunsThroughSessionActions(t *testing.T) {
 }
 func TestVoiceRejectsChangedTargets(t *testing.T) {
 	b := benchmarkBridge(t)
+	useVoicePlanner(t, b)
 	defer b.stopVoice()
 	b.applyVoice(inbound{RequestID: "1", Do: "run", Text: "select window two"})
 	b.session().SetFocus(1003)
@@ -115,6 +199,7 @@ func TestVoiceRejectsChangedTargets(t *testing.T) {
 }
 func TestVoiceCancelDiscardsLatePlan(t *testing.T) {
 	b := benchmarkBridge(t)
+	useVoicePlanner(t, b)
 	defer b.stopVoice()
 	b.applyVoice(inbound{RequestID: "1", Do: "run", Text: "select window two"})
 	b.applyVoice(inbound{RequestID: "2", Do: "cancel"})
@@ -148,6 +233,56 @@ func TestVoiceContextIncludesPaneGenerationsAndMarks(t *testing.T) {
 	b.session().Pane(1002).Marked = true
 	if sameVoiceContext(before, b.voiceContext()) {
 		t.Fatal("mark change not detected")
+	}
+}
+
+func TestVoiceControllerSettingsAreWindowOwnedAndApplyWithoutRestart(t *testing.T) {
+	t.Setenv("FEATHER_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	b := benchmarkBridge(t)
+	before := len(b.session().Panes)
+	speech, stopSpeech := context.WithCancel(context.Background())
+	plan, stopPlan := context.WithCancel(context.Background())
+	defer stopSpeech()
+	defer stopPlan()
+	b.voice.speechCancel, b.voice.planCancel, b.voice.busy = stopSpeech, stopPlan, true
+	var result map[string]any
+	b.emitEvent = func(_ string, data any) { result = data.(map[string]any) }
+	cfg := config.Voice{Harness: "custom", Controller: config.Cmd{"voice-controller", "{model}"}, Model: "voice-model"}
+	b.applyVoice(inbound{RequestID: "settings", Do: "configure", VoiceSettings: &cfg})
+	if result["type"] != "configured" || result["error"] != "" || speech.Err() == nil || plan.Err() == nil || b.voice.busy {
+		t.Fatalf("providers were not saved and cancelled: %v", result)
+	}
+	if b.session().Cfg.Voice.Model != cfg.Model || len(b.session().Panes) != before {
+		t.Fatal("configuring the controller used a terminal or did not apply immediately")
+	}
+	newSession := b.sessions.New()
+	if newSession.Cfg.Voice.Model != cfg.Model {
+		t.Fatal("controller did not follow newly created sessions")
+	}
+	b.sessions.Close(b.sessions.Index())
+	if b.session().Cfg.Voice.Model != cfg.Model {
+		t.Fatal("closing a session discarded the controller")
+	}
+	loaded, warning := config.Load()
+	if warning != "" || loaded.Voice.Model != "voice-model" {
+		t.Fatalf("settings did not survive reload: %s", warning)
+	}
+}
+
+func TestVoiceConfigureKeepsModelListingAlive(t *testing.T) {
+	t.Setenv("FEATHER_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	b := benchmarkBridge(t)
+	catalog, stopCatalog := context.WithCancel(context.Background())
+	defer stopCatalog()
+	b.voice.modelsCancel = stopCatalog
+	cfg := config.Voice{Harness: "opencode"}
+	b.applyVoice(inbound{RequestID: "settings", Do: "configure", VoiceSettings: &cfg})
+	if catalog.Err() != nil {
+		t.Fatal("saving a controller cancelled an independent model listing")
+	}
+	b.stopVoice()
+	if catalog.Err() == nil {
+		t.Fatal("closing the window did not cancel the model listing")
 	}
 }
 func TestVoiceLayoutAndSidebar(t *testing.T) {

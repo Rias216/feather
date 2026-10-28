@@ -34,6 +34,7 @@ func TestVoiceProvidersRemainIndependent(t *testing.T) {
 	_, err := toml.Decode(`[voice]
 controller = ["my-harness", "--model", "{model}"]
 model = "chosen-controller-model"
+reasoning = "high"
 speech_command = ["my-stt", "{model}"]
 speech_model = "small-speech-model"
 language = "pl-PL"
@@ -43,7 +44,7 @@ language = "pl-PL"
 	}
 	c := Defaults()
 	c.apply(raw)
-	if len(c.Voice.Controller) != 3 || c.Voice.Model != "chosen-controller-model" || c.Voice.SpeechModel != "small-speech-model" || c.Voice.Language != "pl-PL" {
+	if len(c.Voice.Controller) != 3 || c.Voice.Model != "chosen-controller-model" || c.Voice.Reasoning != "high" || c.Voice.SpeechModel != "small-speech-model" || c.Voice.Language != "pl-PL" {
 		t.Fatalf("%+v", c.Voice)
 	}
 }

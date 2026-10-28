@@ -17,11 +17,18 @@ import (
 
 const outputLimit = 128 << 10
 
-type cappedBuffer struct{ bytes.Buffer }
+type cappedBuffer struct {
+	bytes.Buffer
+	limit int
+}
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > outputLimit {
-		return 0, fmt.Errorf("voice provider output exceeds 128 KiB")
+	limit := b.limit
+	if limit == 0 {
+		limit = outputLimit
+	}
+	if b.Len()+len(p) > limit {
+		return 0, fmt.Errorf("voice provider output exceeds %d KiB", limit>>10)
 	}
 	return b.Buffer.Write(p)
 }
@@ -29,15 +36,19 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 // Command supports both stdin-driven CLIs and CLIs with a prompt argument.
 // Substitutions are single arguments; spoken text is never evaluated by a shell.
 func Command(ctx context.Context, argv []string, model, language, prompt string) (*exec.Cmd, error) {
+	return commandWithReasoning(ctx, argv, model, language, "", prompt)
+}
+
+func commandWithReasoning(ctx context.Context, argv []string, model, language, reasoning, prompt string) (*exec.Cmd, error) {
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return nil, fmt.Errorf("no voice provider command configured")
 	}
 	args := append([]string(nil), argv...)
 	for i := 1; i < len(args); i++ {
-		args[i] = strings.NewReplacer("{model}", model, "{language}", language, "{prompt}", prompt).Replace(args[i])
+		args[i] = strings.NewReplacer("{model}", model, "{reasoning}", reasoning, "{language}", language, "{prompt}", prompt).Replace(args[i])
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Env = append(os.Environ(), "FEATHER_VOICE_MODEL="+model, "FEATHER_VOICE_LANGUAGE="+language)
+	cmd.Env = append(os.Environ(), "FEATHER_VOICE_MODEL="+model, "FEATHER_VOICE_LANGUAGE="+language, "FEATHER_VOICE_REASONING="+reasoning)
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.WaitDelay = 2 * time.Second
 	prepare(cmd)
@@ -48,42 +59,41 @@ func Interpret(ctx context.Context, cfg config.Voice, text string, w Workspace) 
 	if len(text) > 32000 {
 		return Plan{}, fmt.Errorf("transcript exceeds 32000 bytes")
 	}
-	if len(cfg.Controller) == 0 {
-		return Builtin(text, w)
-	}
-	// Common commands and literal prompt boundaries remain local even when a
-	// controller is configured; microphone control must not depend on an LLM.
-	if plan, err := Builtin(text, w); err == nil {
-		return plan, nil
-	}
 	request, _ := json.Marshal(struct {
 		Text      string    `json:"text"`
 		Workspace Workspace `json:"workspace"`
 	}{text, w})
-	cmd, err := Command(ctx, cfg.Controller, cfg.Model, cfg.Language, Instructions+"\n"+string(request))
-	if err != nil {
-		return Plan{}, err
-	}
-	var out, stderr cappedBuffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	if err = cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return Plan{}, ctx.Err()
-		}
-		return Plan{}, fmt.Errorf("voice controller failed: %w: %s", err, strings.TrimSpace(stderr.String()))
-	}
-	return Decode(out.Bytes())
+	return interpretHarness(ctx, cfg, Instructions+"\n"+string(request))
 }
 
 type SpeechEvent struct {
-	Type string `json:"type"` // ready or transcript
+	Type string `json:"type"` // ready, partial, or final transcript
 	Text string `json:"text,omitempty"`
 }
 
-// Listen streams NDJSON so a local whisper/Vosk adapter can replace native STT
-// without shipping an audio library or embedding model weights in feather.
+func SpeechTerms(terms []string) []string {
+	result := []string{}
+	seen := map[string]bool{}
+	for _, term := range terms {
+		term = strings.TrimSpace(term)
+		if term == "" || len(term) > 128 || strings.ContainsAny(term, ",\x00\r\n") || seen[strings.ToLower(term)] {
+			continue
+		}
+		seen[strings.ToLower(term)] = true
+		result = append(result, term)
+		if len(result) == 64 {
+			break
+		}
+	}
+	return result
+}
+
+// Listen streams NDJSON from a managed neural worker or an external adapter.
 func Listen(ctx context.Context, cfg config.Voice, emit func(SpeechEvent)) error {
+	return ListenWithTerms(ctx, cfg, nil, emit)
+}
+
+func ListenWithTerms(ctx context.Context, cfg config.Voice, terms []string, emit func(SpeechEvent)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var startupTimedOut atomic.Bool
@@ -101,6 +111,7 @@ func Listen(ctx context.Context, cfg config.Voice, emit func(SpeechEvent)) error
 	if err != nil {
 		return err
 	}
+	cmd.Env = append(cmd.Env, "FEATHER_VOICE_TERMS="+strings.Join(terms, ","))
 	var stderr cappedBuffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
@@ -120,7 +131,7 @@ func Listen(ctx context.Context, cfg config.Voice, emit func(SpeechEvent)) error
 			protocolErr = fmt.Errorf("speech provider must emit NDJSON: %w", err)
 			break
 		}
-		if event.Type != "ready" && event.Type != "transcript" {
+		if event.Type != "ready" && event.Type != "preparing" && event.Type != "partial" && event.Type != "transcript" {
 			protocolErr = fmt.Errorf("unknown speech event %q", event.Type)
 			break
 		}
@@ -132,7 +143,10 @@ func Listen(ctx context.Context, cfg config.Voice, emit func(SpeechEvent)) error
 			ready = true
 			startup.Stop()
 		}
-		if event.Type == "transcript" && !ready {
+		if event.Type == "preparing" && !ready {
+			startup.Reset(10 * time.Minute)
+		}
+		if (event.Type == "transcript" || event.Type == "partial") && !ready {
 			protocolErr = fmt.Errorf("speech provider must emit ready before transcripts")
 			break
 		}

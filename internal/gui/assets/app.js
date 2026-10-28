@@ -155,6 +155,7 @@ const expanded = new Set();
 
 let cell = { w: 8, h: 17 };
 let state = null;
+let currentTheme = null;
 let menuPaneID = null;
 let terminalLineHeight = 1.25;
 let measuredFont = "";
@@ -189,13 +190,14 @@ function updateRailSize() {
 
 const send = (msg) => System.invoke(JSON.stringify(msg));
 const gitPanel = createGitPanel({ send, icon: chromeIcon, animate: animateSurface });
-const voicePanel = createVoicePanel({ send, getState: () => state });
+const voicePanel = createVoicePanel({ send, getState: () => state, openSettings: () => settings.open("voice"), prepareController: () => settings.ensureSaved() });
 const settings = createSettings({
+  send, getState: () => state,
   onChange() {
     if (state) applyTheme(state);
     for (const pane of panes.values()) pane.term.options.cursorBlink = !prefersReducedMotion();
   },
-  onTab(tab) { if (tab === "backgrounds") backgroundPicker.refresh(); },
+  onTab(tab) { if (tab === "appearance") backgroundPicker.refresh(); },
 });
 const backgroundPicker = createBackgroundPicker({ onChange() {
   if (state) for (const pane of panes.values()) syncPaneBackground(pane, state);
@@ -395,7 +397,7 @@ const payload = (event) => (Array.isArray(event?.data) ? event.data[0] : event?.
 
 Events.On("feather:state", (event) => apply(payload(event)));
 Events.On("feather:git", (event) => gitPanel.handleResult(payload(event)));
-Events.On("feather:voice", (event) => voicePanel.handleResult(payload(event)));
+Events.On("feather:voice", (event) => { const data = payload(event); voicePanel.handleResult(data); settings.handleVoiceResult(data); });
 Events.On("feather:data", (event) => {
   const chunk = payload(event);
   if (chunk) write(chunk.id, chunk.b64, chunk.generation, chunk);
@@ -538,7 +540,6 @@ function decode(b64) {
 function apply(s) {
   if (!s) return;
   state = s;
-  backgroundPicker.update(s);
   cell = { w: s.cellW || cell.w, h: s.cellH || cell.h };
 
   const isResizing = document.body.classList.contains("resizing");
@@ -552,6 +553,7 @@ function apply(s) {
 
   const sidebarNavigation = s.sidebar?.open && sidebarFace !== s.sidebar.tab && document.activeElement?.closest?.("button[data-tab],.web-back,.app-back");
   voicePanel.update(s);
+  settings.update(s);
 
   applyTheme(s);
   syncConfiguredFont(s);
@@ -575,7 +577,7 @@ function apply(s) {
 
 function applyTheme(s) {
   const root = document.documentElement;
-  const t = settings.theme(s.theme);
+  const t = currentTheme = settings.theme(s.theme);
   setStyle(root, "--bg", t.background);
   setStyle(root, "--surface", t.surface);
   setStyle(root, "--surface-hi", t.surfaceHi);
@@ -586,6 +588,18 @@ function applyTheme(s) {
   setStyle(root, "--warn", t.warn);
   setStyle(root, "--error", t.error);
   setStyle(root, "--terminal-bg", t.terminal.background);
+  setStyle(root, "color-scheme", t.light ? "light" : "dark");
+  setStyle(root, "--plane-depth", t.light ? t.surfaceHi : "#000000");
+  setStyle(root, "--line-weight", (t.contrast ? 50 : t.lineWeight ?? 30) + "%");
+  setStyle(root, "--line-soft-weight", (t.contrast ? 30 : t.lineSoftWeight ?? 15) + "%");
+  setStyle(root, "--line-bright-weight", (t.contrast ? 70 : t.lineBrightWeight ?? 46) + "%");
+  setStyle(root, "--syntax-keyword", t.ansi?.[5] || t.accent);
+  setStyle(root, "--syntax-string", t.ansi?.[2] || t.ok);
+  setStyle(root, "--syntax-number", t.ansi?.[3] || t.warn);
+  setStyle(root, "--syntax-comment", t.dim);
+  for (const [index, name] of ["red", "yellow", "green", "cyan", "blue", "purple"].entries()) setStyle(root, "--identity-" + name, t.identities[index] || "");
+  setStyle(root, "--identity-muted", t.identities.length ? t.dim : "");
+  for (const [name, value] of Object.entries({ bg: s.theme.background, surface: s.theme.surface, text: s.theme.text, accent: s.theme.accent })) setStyle(root, "--config-" + name, value);
   setStyle(root, "--cell-w", cell.w + "px");
   setStyle(root, "--cell-h", cell.h + "px");
   setStyle(root, "--pad", s.pad + "px");
@@ -596,6 +610,10 @@ function applyTheme(s) {
   if (s.font?.family) setStyle(root, "--font", s.font.family);
   if (s.font?.size) setStyle(root, "--font-size", s.font.size + "px");
   shadeGround(t);
+  backgroundPicker.update(s, t.terminal.background);
+  // Include terminals kept alive in other sessions. Recoloring an existing
+  // renderer preserves its buffer, selection, scrollback and input routing.
+  for (const pane of panes.values()) syncPaneBackground(pane, s);
 }
 
 // layoutStage keeps the two halves of the window exactly where Go put them:
@@ -737,16 +755,31 @@ function readInk(value) {
 
 const mixInk = (a, b, amount) => a.map((v, i) => Math.round(v + (b[i] - v) * amount));
 const ink = (rgb, alpha = 1) => `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+const luminance = rgb => rgb.reduce((sum, v, i) => sum + (v / 255 <= .04045 ? v / 255 / 12.92 : ((v / 255 + .055) / 1.055) ** 2.4) * [.2126, .7152, .0722][i], 0);
+
+function captionInk(color, background) {
+  const from = readInk(color), base = luminance(readInk(background));
+  const contrast = rgb => (Math.max(luminance(rgb), base) + .05) / (Math.min(luminance(rgb), base) + .05);
+  if (contrast(from) >= 4.5) return color;
+  const to = base > .179 ? [0, 0, 0] : [255, 255, 255];
+  let low = 0, high = 1;
+  for (let i = 0; i < 8; i++) {
+    const amount = (low + high) / 2;
+    if (contrast(mixInk(from, to, amount)) >= 4.5) high = amount;
+    else low = amount;
+  }
+  return ink(mixInk(from, to, high));
+}
 
 function shadeGround(theme) {
   if (!renderChanged(overviewSurface, [theme?.background, theme?.dim, theme?.surfaceHi])) return;
   const bg = readInk(theme?.background), dim = readInk(theme?.dim);
-  ground.void = ink(mixInk(bg, [0, 0, 0], .68));
+  ground.void = ink(mixInk(bg, theme.light ? readInk(theme.surfaceHi) : [0, 0, 0], theme.light ? .6 : .68));
   // The ground has to sit clearly above the void or the dome has no silhouette
   // and the whole frame collapses into one dark field. The vignette takes the
   // rim back down towards the void, so this is the value at the middle, where
   // the light is.
-  ground.plate = ink(mixInk(bg, [0, 0, 0], .3));
+  ground.plate = ink(mixInk(bg, [0, 0, 0], theme.light ? .02 : .3));
   // Four steps of value from the void up to a tile: the dark it all floats in,
   // the workspace ground, the pad a session sits on, and the tile standing on
   // that. Each one has to be a visible step or a shadow has nothing to fall
@@ -1067,7 +1100,7 @@ function drawOverview(s) {
       setStyle(card, "top", "0px");
       setStyle(card, "width", px(box.w));
       setStyle(card, "height", px(box.h));
-      setStyle(card, "--card-accent", p.accent);
+      setStyle(card, "--card-accent", settings.accent(p.accent));
       card.classList.toggle("focused", group.active && p.focused);
       card.classList.toggle("marked", p.marked);
       card.classList.toggle("exited", p.exited);
@@ -1795,7 +1828,7 @@ function syncPanes(s) {
     setStyle(card, "top", px(box.top));
     setStyle(card, "width", px(box.width));
     setStyle(card, "height", px(box.height));
-    setStyle(card, "--card-accent", p.accent);
+    setStyle(card, "--card-accent", settings.accent(p.accent));
     card.classList.toggle("focused", p.focused);
     card.classList.toggle("exited", p.exited);
     card.classList.toggle("marked", p.marked);
@@ -1837,9 +1870,21 @@ function ensurePane(p, s) {
 
 function syncPaneBackground(pane, s) {
   const enabled = backgroundPicker.decorate(pane);
-  if (pane.backgroundEnabled === enabled) return;
   pane.backgroundEnabled = enabled;
-  pane.term.options.theme = xtermTheme(s.theme, enabled);
+  const t = currentTheme || settings.theme(s.theme), base = backgroundPicker.baseColor(pane.id);
+  const caption = [t.text, t.dim, base].join(",");
+  if (pane.captionSignature !== caption) {
+    pane.captionSignature = caption;
+    const text = captionInk(t.text, base);
+    setStyle(pane.card, "--terminal-caption-text", text);
+    setStyle(pane.card, "--terminal-caption-dim", captionInk(t.dim, base));
+    pane.card.classList.toggle("terminal-base-contrast", text !== t.text);
+  }
+  const theme = xtermTheme(t, enabled, base);
+  const signature = JSON.stringify(theme);
+  if (pane.themeSignature === signature) return;
+  pane.themeSignature = signature;
+  pane.term.options.theme = theme;
 }
 
 function disposePane(id) {
@@ -1921,6 +1966,8 @@ function createPane(p, s) {
 
   const title = document.createElement("div");
   title.className = "title";
+  title.tabIndex = 0;
+  title.setAttribute("role", "button");
   card.appendChild(title);
   cards.appendChild(card);
 
@@ -1942,6 +1989,8 @@ function buildTerm(pane, p, s) {
   pane.card.appendChild(termEl);
 
   pane.backgroundEnabled = backgroundPicker.decorate(pane);
+  const theme = xtermTheme(currentTheme || settings.theme(s.theme), pane.backgroundEnabled, backgroundPicker.baseColor(pane.id));
+  pane.themeSignature = JSON.stringify(theme);
 
   const term = new (Terminal())({
     cols: p.iw > 0 ? p.iw : 80,
@@ -1949,7 +1998,8 @@ function buildTerm(pane, p, s) {
     fontFamily: s.font?.family,
     fontSize: s.font?.size,
     lineHeight: terminalLineHeight,
-    theme: xtermTheme(s.theme, pane.backgroundEnabled),
+    theme,
+    minimumContrastRatio: 4.5,
     customGlyphs: true,
     scrollback: 5000,
     // Input is feather's business; this widget only ever displays.
@@ -1988,13 +2038,16 @@ function openTerm(pane) {
   pane.opened = true;
 }
 
-function xtermTheme(t, transparent = false) {
+function xtermTheme(t, transparent = false, background = t.terminal.background) {
   const a = t.ansi || [];
+  // Retain the base RGB underneath alpha so the renderer can calculate text
+  // contrast against the actual backdrop while leaving the wallpaper visible.
+  const backdrop = "#" + readInk(background).map(v => v.toString(16).padStart(2, "0")).join("");
   return {
-    background: transparent ? "#00000000" : t.terminal.background,
+    background: transparent ? backdrop + "00" : background,
     foreground: t.terminal.foreground,
     cursor: t.terminal.cursor,
-    cursorAccent: t.terminal.background,
+    cursorAccent: background,
     selectionBackground: t.terminal.selectionBackground,
     black: a[0], red: a[1], green: a[2], yellow: a[3],
     blue: a[4], magenta: a[5], cyan: a[6], white: a[7],
@@ -2033,6 +2086,10 @@ function restoreScroll(pane, scroll) {
 // ---------------------------------------------------------------------------
 
 function drawTitle(pane, p) {
+  const label = `${p.n} · ${p.name || p.label}. Click to select; Control-click to select multiple.`;
+  const selected = String(p.marked || p.focused);
+  if (pane.title.getAttribute("aria-label") !== label) pane.title.setAttribute("aria-label", label);
+  if (pane.title.getAttribute("aria-pressed") !== selected) pane.title.setAttribute("aria-pressed", selected);
   if (!renderChanged(pane.title, [p.id, p.n, p.marked, p.bell, p.exited, p.activity,
     p.scroll, p.exitCode, p.label, p.title, p.name, p.dir, menuPaneID === p.id])) return;
   const badges = [];
@@ -2057,7 +2114,7 @@ function drawTitle(pane, p) {
   const hint = [p.name ? runningTitle : "", p.dir || ""].filter(Boolean).join(" · ");
 
   const html =
-    `<span class="grip" data-grip="${p.id}" title="drag onto another tile's edge to move it there">` +
+    `<span class="grip" data-grip="${p.id}" title="Click to select · Ctrl-click to select multiple · Drag to move">` +
     `<b class="num" title="Terminal ${p.n}">${p.n}</b>` +
     `<span class="terminal-caption"><span class="name">${esc(name)}</span>` +
     (sub ? `<span class="sub" title="${esc(hint)}">${esc(sub)}</span>` : "") + `</span>` +
@@ -2428,12 +2485,25 @@ function hideGhost() {
 // the grip, or every click on one would start a drag first.
 cards.addEventListener("pointerdown", (e) => {
   if (overview.active) return;
-  const grip = e.target.closest?.(".grip");
-  if (!grip || e.button !== 0) return;
-  const id = Number(grip.dataset.grip);
-  send({ t: "focus", id });
+  const header = e.target.closest?.(".title");
+  if (!header || e.target.closest?.("button") || e.button !== 0) return;
+  e.preventDefault();
+  const id = Number(header.closest(".card").dataset.id);
+  send({ t: "select", id, ctrl: !!e.ctrlKey, meta: !!e.metaKey });
+  if (e.ctrlKey || e.metaKey) { header.focus(); return; }
+  panes.get(id)?.term.focus();
   const pane = (state?.panes || []).find((p) => p.id === id);
   beginDrag("tile", e, id, pane ? `${pane.n} ${pane.name || pane.title}` : "tile");
+});
+
+cards.addEventListener("click", e => {
+  // Accessibility activation has no pointerdown. Physical clicks are already
+  // selected above, before any drag, so never toggle their selection twice.
+  if (overview.active || e.detail !== 0 || e.target.closest?.("button")) return;
+  const header = e.target.closest?.(".title");
+  if (!header) return;
+  e.preventDefault();
+  send({ t: "select", id: Number(header.closest(".card").dataset.id), ctrl: !!e.ctrlKey, meta: !!e.metaKey });
 });
 
 cards.addEventListener("mousedown", (e) => {
@@ -2964,7 +3034,7 @@ function openersHTML(side, s) {
       .map(
         (o, i) =>
           `<button class="opener" data-opener="${esc(o.name)}" data-kind="${o.kind}" ` +
-          `style="--opener-accent:${o.accent || "var(--accent)"};--i:${i}" ` +
+          `style="--opener-accent:${settings.accent(o.accent)};--i:${i}" ` +
           `title="click to open beside the focused tile · drag onto an edge to place it">` +
           `<i>${esc(o.icon)}</i><span>${esc(o.name)}</span></button>`,
       )
@@ -2997,7 +3067,7 @@ function tileRowHTML(item, i, opening = false) {
 
   let body =
     `<div class="tile-row${item.focused ? " on" : ""}${item.exited ? " done" : ""}" ` +
-    `data-row="${item.id}" style="--row-accent:${item.accent};--i:${i}" role="button" tabindex="0" aria-expanded="${open}">` +
+    `data-row="${item.id}" style="--row-accent:${settings.accent(item.accent)};--i:${i}" role="button" tabindex="0" aria-expanded="${open}">` +
     `<div class="row-top">` +
     `<b class="row-num">${item.n}</b>` +
     `<i class="row-icon">${esc(item.icon || "▪")}</i>` +
@@ -3244,7 +3314,7 @@ function drawStatus(s) {
       else if (chip.activity) classes.push("activity");
       const mark = chip.marked ? "◉" : "";
       left +=
-        `<button class="${classes.join(" ")}" style="--chip-accent:${chip.accent}" data-focus="${chip.id}" aria-label="Focus terminal ${chip.n}: ${esc(chip.name || chip.label)}" title="${esc(chip.label)}" aria-pressed="${!!chip.focused}">` +
+        `<button class="${classes.join(" ")}" style="--chip-accent:${settings.accent(chip.accent)}" data-focus="${chip.id}" aria-label="Focus terminal ${chip.n}: ${esc(chip.name || chip.label)}" title="${esc(chip.label)}" aria-pressed="${!!chip.focused}">` +
         `<span class="num">${mark}${chip.n}</span>` +
         (chip.icon ? `<span>${esc(chip.icon)}</span>` : "") +
         `<span>${esc(chip.name || chip.label)}</span></button>`;
@@ -3386,7 +3456,7 @@ function paletteHTML(palette) {
       }
       rows +=
         `<button class="row${i === palette.sel ? " sel" : ""}${item.ready === false ? " off" : ""}" ` +
-        `data-index="${i}" style="--row-accent:${item.accent};--i:${i}" tabindex="-1">` +
+        `data-index="${i}" style="--row-accent:${settings.accent(item.accent)};--i:${i}" tabindex="-1">` +
         `<span class="icon">${esc(item.icon)}</span>` +
         `<span class="label">${esc(item.label)}</span>` +
         (item.hint ? `<span class="hint">${esc(item.hint)}</span>` : "") +
@@ -3481,7 +3551,7 @@ const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "CapsLock", "D
 // else on the page belongs to the session.
 function typingInChrome() {
   if (document.activeElement?.closest?.("#settings-overlay,#settings-toggle")) return true;
-  if (document.activeElement?.closest?.("#background-panel,#background-toggle")) return true;
+  if (document.activeElement?.closest?.("#background-panel")) return true;
   if (document.activeElement?.closest?.("#voice-panel,#voice-toggle")) return true;
   const at = document.activeElement;
   // xterm parks the caret in a hidden textarea of its own whenever a terminal
@@ -3513,6 +3583,11 @@ document.addEventListener(
     if (backgroundPicker.key(e)) return;
     if (voicePanel.key(e)) return;
     if (overviewKey(e)) return;
+    if (e.target?.matches?.(".title") && ["Enter", " "].includes(e.key)) {
+      e.preventDefault(); e.stopPropagation();
+      if (!e.repeat) send({ t: "select", id: Number(e.target.closest(".card").dataset.id), ctrl: !!e.ctrlKey, meta: !!e.metaKey });
+      return;
+    }
     if (e.target?.closest?.("[data-git-ui]")) return;
     const sessionRow = e.target?.closest?.("#rail [data-session]");
     if (e.target?.closest?.(".rail-rename")) return;
@@ -3666,7 +3741,7 @@ cards.addEventListener(
   "mousedown",
   (e) => {
     if (overview.active) return;
-    if (e.target.closest(".tool, .web-bar, .web-start, .grip")) return;
+    if (e.target.closest(".title, .web-bar, .web-start")) return;
     const at = toCell(e);
     const pane = paneAt(e);
     const forward = !insideTerminal(e) || (pane && pane.wantMouse && !e.shiftKey);
@@ -4134,7 +4209,7 @@ appHost.innerHTML =
   `<canvas id="app-canvas" hidden></canvas>` +
   `<img id="app-image" draggable="false" alt="App frame" hidden>` +
   `<div id="app-pins"></div>` +
-  `<div class="app-blank" id="app-blank"></div>` + `<div id="app-cursor" class="app-cursor" hidden aria-hidden="true"><svg class="app-cursor-arrow" viewBox="0 0 24 24" width="22" height="22"><path d="M4 2 L20 10 L12 13 L8 21 Z" fill="var(--accent)" stroke="#0b0f19" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="app-cursor-badge" id="app-cursor-badge"></span></div><div id="app-cursor-ripple" class="app-cursor-ripple" hidden aria-hidden="true"></div>` +
+  `<div class="app-blank" id="app-blank"></div>` + `<div id="app-cursor" class="app-cursor" hidden aria-hidden="true"><svg class="app-cursor-arrow" viewBox="0 0 24 24" width="22" height="22"><path d="M4 2 L20 10 L12 13 L8 21 Z" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="app-cursor-badge" id="app-cursor-badge"></span></div><div id="app-cursor-ripple" class="app-cursor-ripple" hidden aria-hidden="true"></div>` +
   `</div>` +
   `<section id="app-controls" hidden aria-label="Native controls">` +
   `<div class="app-controls-head"><b>Controls</b><input id="app-control-search" type="search" placeholder="Find a control · Ctrl+Shift+F" aria-label="Find a native control"><button id="app-control-refresh" title="Refresh controls">Refresh</button></div>` +

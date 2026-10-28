@@ -1,14 +1,27 @@
 # Visual settings
 
-Open the **Settings** gear in the top bar. The **General visuals** tab controls
-Feather's interface theme, accent, interface font, corners, contrast and motion.
+Open the **Settings** gear in the top bar. The **Appearance** tab combines
+Feather's theme, accent, interface font, corners, contrast, motion and terminal backgrounds.
 Changes apply immediately and are remembered on this device. **From config**
 uses the configured palette; **Reset visuals** restores the interface defaults.
-Terminal fonts and application colors continue to use their own configuration.
+**Paper** is a warm light palette. **Paper dark** pairs near-black panels with
+neutral white text, gray selections, and stronger separators on a black workspace.
+**Carbon** is neutral charcoal, and **Slate** is a muted blue gray.
+Each theme covers the interface, status and identity
+colors, diff syntax, and terminal foreground, cursor, selection and ANSI colors.
+Terminal fonts keep their own configuration. Applications still choose explicit
+true-color text and cell backgrounds; the renderer adjusts low-contrast text
+for readability against its background.
 
-The **Terminal backgrounds** tab is also available through **Background** in
-the top bar. Choose **Workspace default**, **This session**, or **This terminal**
-under **Apply to**. The current target's name appears below the selector.
+In **Settings → Appearance → Terminal background**, choose **Workspace default**,
+**This session**, or **This terminal** under **Apply to**. The current target's
+name appears below the selector.
+
+**Base color** sets the solid terminal background and the color beneath an image.
+Use the color picker or enter a six-digit hex color. It follows the selected
+workspace, session or terminal scope and applies immediately, including to open
+terminals. **Use theme** restores that scope's theme color. A custom base color
+stays selected when switching themes. Choose **Plain** to see only the base color.
 
 A terminal override takes precedence over its session background; a session
 override takes precedence over the workspace default. **Use session background**
@@ -35,7 +48,7 @@ for the current window and is shown next to the picker.
 strong bottom fade. **Subtle** uses lighter halftone dots. **Clean** removes the
 texture. **Customize effect** exposes pattern, texture size and strength, fade,
 shadow, saturation, contrast, image fit and vertical position. These settings use
-the selected scope. **Plain** restores the solid terminal background.
+the selected scope. **Plain** uses the solid terminal base color.
 
 Image processing runs in a worker where supported, with a canvas fallback.
 Processed images are cached and shared. Adjusting visual settings leaves terminal

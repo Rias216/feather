@@ -25,12 +25,14 @@
       <span>feather</span>
     </div>
     <div id="app-context" aria-label="Current workspace"></div>
-    <button id="background-toggle" aria-controls="background-panel" aria-expanded="false" title="Terminal background"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="2" width="14" height="14" rx="3"/><circle cx="6" cy="6" r="1.5"/><path d="m3 13 4-4 3 3 2-2 3 3"/></svg><span>Background</span></button>
-    <button id="overview-toggle" aria-controls="overview" aria-expanded="false" title="Overview · Ctrl+Shift+O / Cmd+Shift+O"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="11" y="2" width="5" height="4" rx="1"/><rect x="2" y="11" width="6" height="5" rx="1"/><rect x="11" y="9" width="5" height="7" rx="1"/></svg><span>Overview</span></button>
-    <button id="sidebar-toggle" data-cmd="sidebar" aria-label="Show sidebar" aria-controls="sidebar" aria-expanded="false" title="Show sidebar">Sidebar</button>
+    <nav class="app-toolbar" aria-label="Workspace controls">
+      <button id="overview-toggle" class="toolbar-control" aria-label="Overview" aria-controls="overview" aria-expanded="false" title="Overview · Ctrl+Shift+O / Cmd+Shift+O"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="11" y="2" width="5" height="4" rx="1"/><rect x="2" y="11" width="6" height="5" rx="1"/><rect x="11" y="9" width="5" height="7" rx="1"/></svg><span>Overview</span></button>
+      <button id="sidebar-toggle" class="toolbar-control" data-cmd="sidebar" aria-label="Show sidebar" aria-controls="sidebar" aria-expanded="false" title="Show sidebar">Sidebar</button>
+      <span class="toolbar-separator" aria-hidden="true"></span>
+      <button id="voice-toggle" class="toolbar-control toolbar-icon" aria-label="Start voice agent" aria-controls="voice-panel" aria-expanded="false" title="Voice agent · Ctrl+Shift+M"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="2" width="6" height="10" rx="3"/><path d="M4.5 9.5V10a5.5 5.5 0 0 0 11 0v-.5M10 15.5V18M7 18h6"/></svg></button>
+      <button id="settings-toggle" class="toolbar-control toolbar-icon" aria-label="Settings" aria-controls="settings-panel" title="Settings" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.4 2.8h3.2l.4 1.7 1.4.8 1.7-.5 1.6 2.8-1.3 1.2v1.6l1.3 1.2-1.6 2.8-1.7-.5-1.4.8-.4 1.7H8.4L8 14.9l-1.4-.8-1.7.5-1.6-2.8 1.3-1.2V8.8L3.3 7.6l1.6-2.8 1.7.5L8 4.5Z"/><circle cx="10" cy="9.7" r="2.5"/></svg></button>
+    </nav>
     <div class="window-controls">
-      <button id="settings-toggle" class="window-control" aria-label="Settings" title="Settings" aria-expanded="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6.4 2-.5 1.5-1.4.8-1.6-.3-1.6 2.8 1.1 1.2v1.6l-1.1 1.2 1.6 2.8 1.6-.3 1.4.8.5 1.5h3.2l.5-1.5 1.4-.8 1.6.3 1.6-2.8-1.1-1.2V8l1.1-1.2-1.6-2.8-1.6.3-1.4-.8-.5-1.5Z" transform="translate(0 -1) scale(1 .95)"/><circle cx="8" cy="7.6" r="2.2"/></svg></button>
-      <button id="voice-toggle" aria-controls="voice-panel" aria-expanded="false" title="Voice controls · Ctrl+Shift+M">Voice</button>
       <button class="window-control" data-window="minimise" aria-label="Minimize window" title="Minimize"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
       <button class="window-control" data-window="maximise" aria-label="Maximize window" title="Maximize"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
       <button class="window-control" data-window="close" aria-label="Close window" title="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>

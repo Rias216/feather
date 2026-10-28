@@ -62,16 +62,16 @@
 
   /* Hairlines. Light on dark, not dark on dark: a darker border reads as a gap,
    * and a window full of gaps looks unfinished. */
-  --line: color-mix(in srgb, var(--dim) 30%, transparent);
-  --line-soft: color-mix(in srgb, var(--dim) 15%, transparent);
-  --line-bright: color-mix(in srgb, var(--dim) 46%, transparent);
+  --line: color-mix(in srgb, var(--dim) var(--line-weight, 30%), transparent);
+  --line-soft: color-mix(in srgb, var(--dim) var(--line-soft-weight, 15%), transparent);
+  --line-bright: color-mix(in srgb, var(--dim) var(--line-bright-weight, 46%), transparent);
 
   /* Planes, measured from the ground up: sunk below it, level with it, or
    * raised above it. */
   --deep: color-mix(in srgb, var(--surface) 20%, var(--bg));
   --sink: color-mix(in srgb, var(--surface) 48%, var(--bg));
   --raise: color-mix(in srgb, var(--surface-hi) 68%, var(--surface));
-  --edge: rgba(255, 255, 255, 0.035);
+  --edge: color-mix(in srgb, var(--text) 4%, transparent);
 
   /* Material.
    *
@@ -107,10 +107,10 @@
    * slabs resting on it, and the panel is the slab laid over the top. Each is a
    * step of value; the shadow it casts is what makes the step read as height
    * rather than as two greys that happen to differ. */
-  --plane-sunk: color-mix(in srgb, #000 38%, var(--bg));
-  --plane-void: color-mix(in srgb, #000 62%, var(--bg));
+  --plane-sunk: color-mix(in srgb, var(--plane-depth, #000) 38%, var(--bg));
+  --plane-void: color-mix(in srgb, var(--plane-depth, #000) 62%, var(--bg));
   --plane-raised: color-mix(in srgb, var(--surface-hi) 24%, var(--surface));
-  --hair: rgba(255, 255, 255, 0.05);
+  --hair: color-mix(in srgb, var(--text) 5%, transparent);
 
   /* A well is lit from nowhere: shadow along its top and down its inner sides,
    * and one thread of light along the bottom lip where the ground catches it. */
@@ -149,7 +149,7 @@ html, body {
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
-  color-scheme: dark;
+  color-scheme: inherit;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -199,7 +199,7 @@ body.dragging { cursor: grabbing; }
 }
 .window-control svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
 .window-control:hover { color: var(--text); background: var(--raise); }
-.window-control[data-window="close"]:hover { color: #fff; background: #b84848; }
+.window-control[data-window="close"]:hover { color: var(--bg); background: var(--error); }
 .window-control:active { color: var(--text); }
 .window-control:focus-visible { outline-offset: -3px; }
 
@@ -310,9 +310,9 @@ body.overview-open #sidebar-toggle { opacity: .3; }
 .rail-copy { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
 .rail-symbol { display: grid; width: 15px; height: 16px; place-items: center; color: var(--muted); }
 .rail-symbol .ui-icon { width: 14px; height: 14px; }
-.rail-row.on .rail-symbol { color: var(--ok); }
-.rail-symbol.busy { color: var(--ok); }
-.rail-symbol.waiting { color: var(--warn); }
+.rail-row.on .rail-symbol { color: var(--accent); }
+.rail-symbol.busy { color: var(--accent); }
+.rail-row .rail-symbol.waiting { color: var(--warn); }
 /* The branch and the shape of the session share one line. Stacked, they cost a
  * third of the row height to say two things that fit beside each other. */
 .rail-context {
@@ -377,11 +377,11 @@ button, a, input, textarea { --wails-draggable: no-drag; }
 
 .btn.danger {
   border-color: color-mix(in srgb, var(--error) 45%, transparent);
-  color: color-mix(in srgb, var(--error) 88%, #fff);
+  color: var(--error);
   background: color-mix(in srgb, var(--error) 14%, transparent);
   font-weight: 550;
 }
-.btn.danger:hover { color: #fff; background: color-mix(in srgb, var(--error) 62%, transparent); }
+.btn.danger:hover { color: var(--bg); background: var(--error); }
 
 /* A key looks like a key: caught by the light along its top edge, sitting on a
  * shadow of its own. The window is full of them and they are the one thing in
@@ -533,7 +533,7 @@ body.dragging .title .grip { cursor: grabbing; }
 }
 .tool:hover { color: var(--text); background: var(--surface-hi); box-shadow: var(--sheen-soft); }
 .tool:focus-visible { outline-offset: -1px; }
-.tool.danger:hover { color: #fff; background: color-mix(in srgb, var(--error) 62%, transparent); }
+.tool.danger:hover { color: var(--bg); background: var(--error); }
 
 /* Tile menu */
 
@@ -727,7 +727,7 @@ body.dragging .title .grip { cursor: grabbing; }
   position: relative; display: grid; width: 100%; grid-template-columns: 15px minmax(0, 1fr) auto; align-items: center; gap: 0 8px; margin: 0 0 1px; padding: 6px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--ink-quiet); background: transparent; font: inherit; text-align: left; cursor: pointer; transition: color var(--quick), background var(--quick);
 }
 .rail-row:hover { color: var(--text); background: color-mix(in srgb, var(--surface-hi) 40%, transparent); }
-.rail-row:hover .rail-symbol { color: var(--ink); }
+.rail-row:hover .rail-symbol:not(.waiting) { color: var(--accent); }
 .rail-row.on {
   color: var(--text);
 }
@@ -767,12 +767,13 @@ body.dragging .title .grip { cursor: grabbing; }
 }
 .rail-row:hover .rail-x,
 .rail-row:focus-visible .rail-x { opacity: 1; background: var(--surface-hi); }
-.rail-x:hover { color: #fff; background: color-mix(in srgb, var(--error) 62%, transparent); }
+.rail-x:hover { color: var(--bg); background: var(--error); }
 .rail-bars {
   display: flex; flex: 0 0 auto; margin-left: auto; gap: 2px; padding-left: 4px;
 }
 .bar { height: 3px; width: 7px; flex: 0 0 auto; border-radius: 2px; background: color-mix(in srgb, var(--muted) 34%, transparent); transition: background var(--quick); }
-.bar.working { background: var(--ok); }
+.bar.working { background: var(--accent); }
+.bar.waiting { background: var(--warn); }
 .bar.exited { background: color-mix(in srgb, var(--error) 70%, transparent); }
 .rail-count {
   color: var(--muted); font-family: var(--font); font-size: 10px; font-weight: 400; font-variant-numeric: tabular-nums; transition: opacity var(--quick);
@@ -806,7 +807,7 @@ body.dragging .title .grip { cursor: grabbing; }
   font-variant-numeric: tabular-nums;
   transition: color var(--quick);
 }
-.floor-row.live b { color: var(--ok); }
+.floor-row.live b { color: var(--accent); }
 .floor-row.wants b { color: var(--warn); }
 .floor-row.gone b { color: var(--error); }
 .rail-new {
@@ -1291,9 +1292,9 @@ body.dragging .title .grip { cursor: grabbing; }
 .detail-actions button:hover { border-color: var(--line); color: var(--text); background: var(--raise); box-shadow: var(--sheen-soft); }
 .detail-actions button:active { transform: translateY(1px); }
 .detail-actions button.danger:hover {
-  border-color: color-mix(in srgb, var(--error) 55%, transparent);
-  color: #fff;
-  background: color-mix(in srgb, var(--error) 55%, transparent);
+  border-color: var(--error);
+  color: var(--bg);
+  background: var(--error);
 }
 
 /* Openers */
@@ -1499,7 +1500,7 @@ body.dragging .title .grip { cursor: grabbing; }
 #browser-pins { position: absolute; top: 0; left: 0; width: 100%; height: auto; pointer-events: none; overflow: hidden; }
 #browser-pins button { position: absolute; transform: translate(-40%, -40%); pointer-events: auto; display: grid; width: 25px; height: 25px; padding: 0; place-items: center; border: 2px solid var(--surface); border-radius: 9px 9px 9px 3px; color: var(--bg); background: var(--accent); font: 650 11px var(--ui); cursor: pointer; box-shadow: 0 2px 7px #0003; }
 #browser-pins button:hover { transform: translate(-40%, -40%) scale(1.08); }
-.web-saved-region { position: absolute; border: 1px solid color-mix(in srgb, var(--accent) 80%, #145b40); border-radius: 3px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.web-saved-region { position: absolute; border: 1px solid var(--accent); border-radius: 3px; background: color-mix(in srgb, var(--accent) 6%, transparent); }
 #browser-selection { position: absolute; z-index: 2; border: 2px solid var(--accent); border-radius: 3px; background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
 #browser-selection-label { position: absolute; bottom: calc(100% + 5px); left: -2px; max-width: 260px; overflow: hidden; padding: 4px 7px; border-radius: 5px; color: var(--bg); background: var(--accent); font: 550 11px/1.4 var(--ui); white-space: nowrap; text-overflow: ellipsis; }
 #browser-selection.label-inside #browser-selection-label { top: 5px; left: 5px; bottom: auto; }
@@ -1602,7 +1603,7 @@ body.dragging .title .grip { cursor: grabbing; }
 .app-pin:hover { transform: translate(-50%, -50%) scale(1.15); }
 .app-cursor { position: absolute; top: 0; left: 0; pointer-events: none; z-index: 20; transform: translate(0, 0); transition: opacity 150ms ease; will-change: transform; }
 .app-cursor-arrow { display: block; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45)); transform-origin: 4px 2px; }
-.app-cursor-badge { position: absolute; top: 18px; left: 14px; padding: 2px 6px; border-radius: 4px; background: rgba(15, 23, 42, 0.88); color: #fff; border: 1px solid rgba(255, 255, 255, 0.18); font: 500 10px var(--mono, monospace); white-space: nowrap; pointer-events: none; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
+.app-cursor-badge { position: absolute; top: 18px; left: 14px; padding: 2px 6px; border-radius: 4px; background: var(--surface); color: var(--text); border: 1px solid var(--line-bright); font: 500 10px var(--mono, monospace); white-space: nowrap; pointer-events: none; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
 .app-cursor-ripple { position: absolute; top: 0; left: 0; width: 32px; height: 32px; margin-top: -16px; margin-left: -16px; border-radius: 50%; border: 2px solid var(--accent); pointer-events: none; z-index: 19; opacity: 0; box-sizing: border-box; }
 .app-cursor-ripple.active { animation: app-cursor-wave 360ms cubic-bezier(0, 0, 0.2, 1) forwards; }
 @keyframes app-cursor-wave { 0% { transform: scale(0.2); opacity: 0.95; } 100% { transform: scale(1.6); opacity: 0; } }

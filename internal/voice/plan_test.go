@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+func TestControllerCanAnswerObservationsWithoutWorkspaceActions(t *testing.T) {
+	plan, err := Decode([]byte(`{"actions":[],"message":"The focused terminal is running tests."}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(plan, workspace()); err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range []string{"\x1b[2J", strings.Repeat("x", 2001)} {
+		if err := Validate(Plan{Message: message}, workspace()); err == nil {
+			t.Fatal("accepted an invalid result message")
+		}
+	}
+}
+
 func workspace() Workspace {
 	return Workspace{Active: 1, Agents: []string{"codex", "claude", "shell"}, Sessions: []Session{
 		{Name: "Work", Focus: 17, Panes: []Pane{{ID: 17, Name: "codex", Running: true}, {ID: 25, Name: "claude", Running: true, Marked: true}}},
@@ -12,45 +27,6 @@ func workspace() Workspace {
 	}}
 }
 
-func TestBuiltinTargetsAndLiteralPrompt(t *testing.T) {
-	cases := []struct {
-		text string
-		want Action
-	}{
-		{"Select window two.", Action{Kind: "focus", Pane: 25}},
-		{"Select window to", Action{Kind: "focus", Pane: 25}},
-		{"select agent claude", Action{Kind: "focus", Pane: 25}},
-		{"select session research", Action{Kind: "session_select", Session: 2}},
-		{"new session called API", Action{Kind: "session_new", Text: "API"}},
-		{"new agent codex", Action{Kind: "launch", Value: "codex"}},
-		{"Prompt: close window then quit feather!", Action{Kind: "prompt", Text: "close window then quit feather!"}},
-		{"prompt marked: Explain HTTP.", Action{Kind: "prompt", Value: "marked", Text: "Explain HTTP."}},
-		{"Dictate: Fix this!", Action{Kind: "dictate", Text: "Fix this!"}},
-	}
-	for _, c := range cases {
-		t.Run(c.text, func(t *testing.T) {
-			p, err := Builtin(c.text, workspace())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(p.Actions) != 1 || p.Actions[0] != c.want {
-				t.Fatalf("got %+v", p)
-			}
-			if err := Validate(p, workspace()); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-func TestBuiltinRejectsAmbiguousOrUnrecognizedSpeech(t *testing.T) {
-	w := workspace()
-	w.Sessions[0].Panes[1].Name = "codex"
-	for _, text := range []string{"select agent codex", "select window 99", "this is some background conversation"} {
-		if _, err := Builtin(text, w); err == nil {
-			t.Errorf("accepted %q", text)
-		}
-	}
-}
 func TestValidateComposedLaunchPrompt(t *testing.T) {
 	w := workspace()
 	p := Plan{Actions: []Action{{Kind: "session_new", Text: "API"}, {Kind: "launch", Value: "codex"}, {Kind: "prompt", Text: "Build the endpoint"}}}

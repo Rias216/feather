@@ -21,6 +21,28 @@ body { background: var(--bg); }
 .app-path { opacity: .65; }
 #overview-toggle, #sidebar-toggle { background: transparent; border-color: transparent; }
 #overview-toggle:hover, #sidebar-toggle:hover { background: var(--surface-hi); }
+/* Workspace actions share one rhythm, separate from the native window buttons. */
+.app-toolbar { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; --wails-draggable: no-drag; }
+#appbar .toolbar-control {
+  position: relative; display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 7px;
+  height: 30px; min-width: 30px; margin: 0; padding: 0 9px; appearance: none;
+  border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink-quiet);
+  box-shadow: none; font: 500 12px var(--ui); line-height: 1; cursor: pointer;
+  --wails-draggable: no-drag; transition: background 110ms ease-out, color 110ms ease-out, border-color 110ms ease-out;
+}
+#appbar .toolbar-control svg { display: block; width: 16px; height: 16px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; }
+#appbar .toolbar-control:hover { color: var(--text); background: color-mix(in srgb, var(--surface-hi) 65%, transparent); }
+#appbar .toolbar-control[aria-expanded="true"] { color: var(--text); background: var(--surface-hi); border-color: var(--line-soft); }
+#appbar .toolbar-control[aria-expanded="true"] svg { color: var(--accent); }
+#appbar .toolbar-control:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#appbar .toolbar-control:active { transform: none; background: var(--raise); }
+#appbar .toolbar-control:disabled { opacity: .4; cursor: default; }
+#appbar .toolbar-icon { width: 32px; padding: 0; }
+.toolbar-separator { width: 1px; height: 14px; margin: 0 5px; background: var(--line-soft); }
+#appbar #voice-toggle.listening { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+#voice-toggle.listening::after { content: ""; position: absolute; top: 3px; right: 3px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+.window-controls::before { content: ""; align-self: center; width: 1px; height: 14px; margin-right: 4px; background: var(--line-soft); }
+@media (max-width: 800px) { #appbar .toolbar-control { width: 32px; padding: 0; } #appbar .toolbar-control > span { display: none; } .toolbar-separator { margin: 0 3px; } }
 #rail { background: transparent; border: 0; border-right: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; overflow: visible; }
 #rail-head { height: 42px; padding: 4px 6px; gap: 5px; justify-content: flex-start; }
 #rail-head > span { flex: 1; }
@@ -37,7 +59,8 @@ body { background: var(--bg); }
 #rail.compact .rail-count { position: absolute; bottom: 3px; right: 4px; font-size: 8px; color: var(--accent); }
 #rail.compact .rail-new { justify-content: center; padding: 0; }
 .rail-row { border-color: transparent; border-radius: 6px; box-shadow: none; }
-.rail-row.on { background: var(--surface-hi); border-color: transparent; box-shadow: none; }
+.rail-row.on { background: color-mix(in srgb, var(--accent) 10%, var(--surface-hi)); border-color: transparent; box-shadow: none; }
+.rail-row.on .rail-count { color: var(--accent); }
 .rail-rename-trigger { position: absolute; right: 32px; top: 50%; display: grid; width: 22px; height: 24px; transform: translateY(-50%); place-items: center; border-radius: 4px; opacity: 0; color: var(--muted); cursor: pointer; }
 .rail-rename-trigger svg { width: 13px; height: 13px; }
 .rail-row:hover .rail-rename-trigger, .rail-row:focus-within .rail-rename-trigger { opacity: 1; background: var(--surface-hi); }
@@ -63,13 +86,18 @@ body { background: var(--bg); }
  * ground with no fill, no rule and no box around anything in it, and focus is
  * carried by the weight of the name and the tile's number taking its colour —
  * which is one less painted thing than a bar that lights up. */
-.card .title, .card.focused .title { background: transparent; box-shadow: none; border-bottom: 0; padding: 0 5px 0 9px; gap: 8px; }
+.card .title, .card.focused .title {
+  --text: var(--terminal-caption-text); --dim: var(--terminal-caption-dim); --muted: var(--dim);
+  --ink: color-mix(in srgb, var(--text) 91%, var(--dim)); --ink-quiet: color-mix(in srgb, var(--text) 58%, var(--dim));
+  background: transparent; box-shadow: none; border-bottom: 0; padding: 0 5px 0 9px; gap: 8px;
+}
 .card .title::after { content: none; }
 .title .grip { gap: 8px; height: 100%; overflow: hidden; }
 .terminal-identity { display: none; }
 .terminal-caption { display: flex; min-width: 0; align-items: baseline; gap: 7px; }
 .title .num, .card.focused .title .num { height: auto; min-width: 9px; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--muted); font: 10px var(--font); font-variant-numeric: tabular-nums; }
 .card.focused .title .num { color: var(--card-accent); }
+.card.terminal-base-contrast.focused .title .num { color: var(--terminal-caption-text); }
 .title .name { font-size: 12px; font-weight: 500; color: var(--ink); flex-shrink: 0; max-width: 170px; }
 .card.focused .title .name { color: var(--text); font-weight: 550; }
 .title .sub { font-family: var(--ui); font-size: 10px; color: var(--muted); }
@@ -84,6 +112,12 @@ body { background: var(--bg); }
 .title .badge.live { font-size: 7px; color: var(--muted); }
 .title .badge.activity { color: var(--ok); }
 .card .term { box-shadow: none; border: 0; }
+.card .title { cursor: pointer; }
+.card .title .grip { align-self: stretch; cursor: pointer; }
+.card.marked { border-color: var(--accent); }
+.card.marked .title { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.card.marked .title .num { color: var(--accent); }
+.card .title:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
 #status { background: var(--surface); box-shadow: none; border-top: 1px solid var(--line-soft); gap: 4px; padding: 0 8px; font-size: 11px; }
 #status::before { display: none; }
 #status button { font: inherit; cursor: pointer; }
@@ -321,10 +355,10 @@ body { background: var(--bg); }
 .git-review-note.is-error { color: var(--error); }
 .git-review-file.is-open { border-bottom: 1px solid var(--line-soft); margin-bottom: 3px; }
 .git-review-empty { padding: 18px 12px; margin: 0; color: var(--muted); font: 12px/1.6 var(--ui); }
-.git-line-text .code-keyword { color: #c5adf4; }
-.git-line-text .code-string { color: #c0dca5; }
-.git-line-text .code-number { color: #edc894; }
-.git-line-text .code-comment { color: #9aa3a2; font-style: italic; }
+.git-line-text .code-keyword { color: var(--syntax-keyword); }
+.git-line-text .code-string { color: var(--syntax-string); }
+.git-line-text .code-number { color: var(--syntax-number); }
+.git-line-text .code-comment { color: var(--syntax-comment); font-style: italic; }
 .git-diff-file-heading { margin-top: 10px; color: var(--text); background: var(--surface); font-family: var(--font); }
 .git-diff-metadata { white-space: normal; }
 .git-actions { flex-wrap: wrap; }

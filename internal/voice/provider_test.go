@@ -18,6 +18,11 @@ func TestVoiceHelperProcess(t *testing.T) {
 		return
 	}
 	switch os.Getenv("FEATHER_VOICE_MODEL") {
+	case "reasoning":
+		if os.Getenv("FEATHER_VOICE_REASONING") != "deep-custom" || os.Args[len(os.Args)-1] != "deep-custom" {
+			os.Exit(4)
+		}
+		fmt.Print(`{"actions":[{"kind":"focus","pane":25}]}`)
 	case "plan":
 		b, _ := io.ReadAll(os.Stdin)
 		if !strings.Contains(string(b), Instructions) || !strings.Contains(string(b), `"active":1`) {
@@ -26,7 +31,10 @@ func TestVoiceHelperProcess(t *testing.T) {
 		fmt.Print(`{"actions":[{"kind":"focus","pane":25}]}`)
 	case "listen":
 		fmt.Println(`{"type":"ready"}`)
+		fmt.Println(`{"type":"partial","text":"select window"}`)
 		fmt.Println(`{"type":"transcript","text":"select window two"}`)
+	case "early-partial":
+		fmt.Println(`{"type":"partial","text":"too soon"}`)
 	case "bad":
 		fmt.Println("not JSON")
 	case "long":
@@ -55,15 +63,20 @@ func TestControllerProtocol(t *testing.T) {
 	}
 }
 
-func TestBuiltinCommandsBypassConfiguredController(t *testing.T) {
-	cfg := config.Voice{Controller: []string{"feather-provider-that-does-not-exist"}}
-	for _, text := range []string{"select window two", "prompt: Keep this literal!", "press enter"} {
-		if _, err := Interpret(context.Background(), cfg, text, workspace()); err != nil {
-			t.Fatalf("built-in %q called controller: %v", text, err)
-		}
+func TestCustomControllerReceivesReasoningInArgumentsAndEnvironment(t *testing.T) {
+	argv := append(helper(t), "--", "{reasoning}")
+	plan, err := Interpret(context.Background(), config.Voice{Harness: "custom", Controller: argv, Model: "reasoning", Reasoning: "deep-custom"}, "select second window", workspace())
+	if err != nil || len(plan.Actions) != 1 || plan.Actions[0].Pane != 25 {
+		t.Fatalf("custom reasoning did not reach provider: %+v %v", plan, err)
 	}
-	if _, err := Interpret(context.Background(), cfg, "a request needing a language model", workspace()); err == nil {
-		t.Fatal("unrecognized text did not reach the configured controller")
+}
+
+func TestAllCommandsReachConfiguredController(t *testing.T) {
+	cfg := config.Voice{Controller: helper(t), Model: "plan"}
+	for _, text := range []string{"select window two", "prompt: Keep this literal!", "press enter"} {
+		if plan, err := Interpret(context.Background(), cfg, text, workspace()); err != nil || plan.Actions[0].Pane != 25 {
+			t.Fatalf("%q did not reach the controller: %+v %v", text, plan, err)
+		}
 	}
 }
 
@@ -76,8 +89,16 @@ func TestSpeechRequiresReadyBeforeExit(t *testing.T) {
 func TestSpeechStream(t *testing.T) {
 	var events []SpeechEvent
 	err := Listen(context.Background(), config.Voice{SpeechCommand: helper(t), SpeechModel: "listen"}, func(e SpeechEvent) { events = append(events, e) })
-	if err != nil || len(events) != 2 || events[1].Text != "select window two" {
+	if err != nil || len(events) != 3 || events[1].Type != "partial" || events[2].Text != "select window two" {
 		t.Fatalf("%+v %v", events, err)
+	}
+}
+
+func TestSpeechRejectsPartialBeforeReady(t *testing.T) {
+	count := 0
+	err := Listen(context.Background(), config.Voice{SpeechCommand: helper(t), SpeechModel: "early-partial"}, func(SpeechEvent) { count++ })
+	if err == nil || !strings.Contains(err.Error(), "ready before transcripts") || count != 0 {
+		t.Fatalf("early partial accepted: %d %v", count, err)
 	}
 }
 func TestProviderCancellationAndOutputBounds(t *testing.T) {

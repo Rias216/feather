@@ -58,14 +58,19 @@ go build -o bin/feather ./cmd/feather
 Window mode uses the system webview (WebView2 on Windows, WebKit on macOS and
 Linux), so there is no bundled browser to ship.
 
-In window mode, the **Settings** gear opens **General visuals** (interface
-theme, accent, font, corners, contrast and motion) and **Terminal backgrounds**.
-The **Background** shortcut opens the background tab directly. Choose a built-in
-image or import your own, then use **Reference** for ordered dithering and a
-dark fade, or customize the texture, strength, colors, fit and position.
+In window mode, the **Settings** gear opens **Appearance**, combining interface
+theme, accent, font, corners, contrast, motion and terminal backgrounds in one tab.
+**Voice controller** configures the microphone agent's harness, model and speech provider.
+Carbon, Slate, Paper and Paper dark apply complete palettes to the interface
+and terminals.
+Paper dark uses neutral black surfaces, clear white text and gray highlights.
+Set a terminal **Base color** with the picker or a hex value, with workspace,
+session or terminal scope; **Use theme** resets the color.
+Choose a built-in image or import your own, then use **Reference** for ordered
+dithering and a dark fade, or customize the texture, strength, colors, fit and position.
 Backgrounds can apply to the workspace, a session, or one terminal. Terminals
 using the same image share one continuous wallpaper across their boundaries.
-**Plain** restores the solid terminal theme. See [visual settings](docs/visual-settings.md).
+**Plain** uses the solid base color. See [visual settings](docs/visual-settings.md).
 
 ## Use
 
@@ -145,11 +150,17 @@ The mouse works too, and in window mode it does the whole of the tiling:
   it to even everything out.
 - Click to focus, wheel to scroll back. A program that has asked for the mouse
   gets it; hold shift to reach past one that has.
+- **Click anywhere on a terminal header** to select it. **Ctrl-click** (Cmd-click
+  on macOS) adds or removes terminals from a shared selection, starting with the
+  previously focused terminal. Plain header clicks return to a single selection.
+  Selected terminals are marked for shared prompts and “prompt marked” voice commands.
 
 ## Voice
 
-In window mode, click **Voice** or press **Ctrl+Shift+M** (Cmd+Shift+M on macOS).
-Click **Start listening**; wait for **Listening** before speaking. The same shortcut
+In window mode, click the **microphone** or press **Ctrl+Shift+M** (Cmd+Shift+M on macOS).
+A compact panel slides out and starts the microphone. Wait for **Listening** before
+speaking; live words appear while recognition is in progress. Only completed
+utterances can run commands. The same shortcut
 toggles the microphone while the panel is open. Nothing listens at startup.
 Closing the panel, pressing Escape, clicking Cancel, or saying **stop listening**
 stops capture and cancels any pending interpretation.
@@ -169,7 +180,7 @@ Speech arriving while a command is running is rejected with a repeat instruction
 commands are not silently queued against a changing workspace. Typed commands in
 the transcript work even without a microphone or speech provider.
 
-Built-in commands work without an LLM:
+The chosen agent interprets natural-language requests, including multi-step requests:
 
 | Say | Result |
 |---|---|
@@ -188,19 +199,51 @@ Built-in commands work without an LLM:
 | “Close window” / “Restart agent” / “Close session” / “Quit feather” | Manage running panes and sessions |
 
 “Window” here means a feather tile, not a window belonging to another application.
-Built-in commands accept one action per utterance. Text after **prompt** or
-**dictate** remains literal, including words that look like commands.
+The controller can compose several actions in one request. Prompt and dictation
+content remains literal, including words that look like workspace commands.
 
-### Choose any harness and model
+### Choose any harness, model and reasoning
+
+Open **Settings → Voice controller**. **OpenCode** is the default harness, using
+the explicit free model `opencode/nemotron-3.5-lightning-free` when the model field
+is blank. **Controller model** lists models for the selected harness, and
+**Reasoning** lists effort levels or variants for the selected model. OpenCode
+reads its installed catalog with **Free models only** enabled initially; turn it
+off to see other models. **Refresh models** reloads the catalog. You can also
+choose **Custom model ID…** and enter an exact ID. OpenCode's free-tier quota errors are shown
+in the voice panel and never trigger a switch to a paid model or another harness.
+**Automatic** also selects OpenCode. **Codex**, **Claude Code**, and a custom CLI
+remain explicit alternatives. Codex choices and per-model effort levels come from
+its local model cache; open Codex once if that cache is missing. Claude offers
+stable model aliases and effort levels, subject to its model and account limits.
+The current harness, model and chosen reasoning are displayed. There is no keyword-parser controller or native speech recognizer.
+The controller belongs to the Feather window, outside all terminal processes;
+switching, closing or restarting a terminal does not replace it.
+
+Choose **Custom CLI harness** to enter the executable's JSON argument array and
+model ID. Its reasoning selector also accepts a custom value. **Model default**
+leaves effort to the model; Feather passes explicit choices as a Codex config
+override, Claude's effort option, or an OpenCode model variant. Models without an
+adjustable level show a disabled reasoning selector. Each harness keeps its draft
+model and reasoning while you switch between them in the open Settings window.
+Speech recognition has its own optional adapter and model. Valid settings apply
+automatically; **Save now** also applies them immediately. Voice commands wait for
+pending settings to finish saving, and a failed save never runs the previous
+harness. The voice panel shows the actual harness and model used for each request.
+Applying a different controller stops previous capture or interpretation.
+Settings persist beside the config in `config.toml.voice.json`, taking precedence
+over `[voice]` while preserving the original TOML and its comments. Remove that
+settings file to use `[voice]` again.
 
 Speech recognition and command interpretation are separate providers. No LLM or
-model weights are bundled, and feather does not select a model for you. Add this
-section to the config (its path is shown under **Commands & providers**):
+model weights are bundled. You can also configure providers in TOML:
 
 ```toml
 [voice]
-controller = ["your-harness", "--model", "{model}"]
+harness = "custom"
+controller = ["your-harness", "--model", "{model}", "--effort", "{reasoning}"]
 model = "your-model-id"
+reasoning = "high"
 speech_command = []
 speech_model = ""
 language = "en-US"
@@ -209,12 +252,40 @@ language = "en-US"
 Replace the executable and arguments with your CLI's actual invocation. A
 controller receives instructions plus JSON containing the utterance and workspace
 on **stdin**. For a CLI that takes the prompt as an argument, include **{prompt}**
-in its argument array. **{model}** and **{language}** also expand within individual
-arguments. The same values are available as `FEATHER_VOICE_MODEL` and
-`FEATHER_VOICE_LANGUAGE`. Arguments are passed directly, without a shell.
-Restart feather after changing providers.
+in its argument array. **{model}**, **{reasoning}** and **{language}** also expand within individual
+arguments. The same values are available as `FEATHER_VOICE_MODEL`,
+`FEATHER_VOICE_REASONING` and `FEATHER_VOICE_LANGUAGE`. Arguments are passed directly, without a shell.
+Changes saved in Settings apply immediately. Restart Feather after editing TOML directly.
 
-Any harness can be connected directly if it prints its final JSON response to
+The voice agent receives dedicated instructions through Codex's developer
+instructions, Claude's system prompt, or OpenCode's managed agent system prompt.
+Every interpretation also gets a short-lived, authenticated Feather MCP
+connection. The tools expose live workspace state, terminal text, validated
+workspace actions, and remaining UI controls. Browser, App Lab and Git tools
+reuse their existing managers and operations; they do not start a separate
+control system. The agent can return a short `message` with an observed result.
+
+`feather mcp` serves this interface over stdio using inherited
+`FEATHER_CONTROL_URL` and `FEATHER_CONTROL_TOKEN`. Custom adapters can use the same
+loopback API: `GET /tools` discovers tools, and `POST /call` accepts
+`{"name":"feather_state","arguments":{}}` with a Bearer authorization header.
+The connection expires when the voice request finishes or is cancelled. The
+controller's browser and App Lab instances remain attached to their Feather
+session, so later commands can continue interacting with them.
+
+The presets use noninteractive output with terminal tools disabled. OpenCode runs
+its dedicated voice agent in a private standalone process, with a disposable
+configuration and an explicit model; Feather reads JSON events and validates the
+returned plan before applying it. On first use, Feather registers a hidden,
+versioned `feather-voice-*.md` role in OpenCode's `agents` configuration directory
+so standalone runs can find it reliably. Your default agent, models, providers,
+and main OpenCode configuration file are preserved.
+See [OpenCode CLI](https://opencode.ai/v2/docs/cli/commands/) and
+[free models](https://opencode.ai/v2/docs/models/#free-models).
+Reasoning controls follow [OpenCode variants](https://opencode.ai/v2/docs/models/#variants),
+[Codex run settings](https://learn.chatgpt.com/docs/developer-settings#change-settings-for-one-run),
+and [Claude effort settings](https://code.claude.com/docs/en/model-config#adjust-effort-level).
+Custom harnesses can be connected directly if they print their final JSON response to
 stdout, or through a small adapter if it emits events or other output. Keep logs
 on stderr. The controller is a configured, trusted executable with the same local
 permissions as feather; use its planning mode or disable its own tools if you want
@@ -235,7 +306,9 @@ ask it to implement the health endpoint.” Agent names come from your configure
 agent list. Session numbers are one-based; pane IDs come from the supplied
 workspace. Omit `pane` to use the focused pane, including the one just launched.
 Provider instructions include the complete action vocabulary, also defined in
-`internal/voice/plan.go`. Empty actions report an unrecognized command.
+`internal/voice/plan.go`. A controller that already executed tools returns empty
+actions to prevent duplicate execution. A read-only answer can return empty
+actions with a short `message`; an empty plan without a result is unrecognized.
 
 Plans have a 60-second timeout, a 16-action limit, bounded output, and strict JSON
 validation. Feather checks all action kinds and simulated targets before applying
@@ -247,12 +320,21 @@ startup prompts and permissions still apply.
 
 ### Lightweight speech to text
 
-With an empty `speech_command`, Windows uses its installed **System.Speech** engine
-and default microphone. This path runs locally, keeps one hidden recognition
-process while listening, and does not save or upload audio. It needs an installed
-speech recognizer for the chosen language and microphone access. An empty language
-uses the first installed recognizer. See Microsoft's
-[SpeechRecognitionEngine documentation](https://learn.microsoft.com/en-us/dotnet/api/system.speech.recognition.speechrecognitionengine?view=netframework-4.8.1).
+With an empty `speech_command`, Windows x64 uses **Moonshine Small Streaming**
+on the CPU. The first microphone click automatically downloads a pinned, verified
+runtime (about 16 MB) and model (about 142 MB), showing progress in the panel.
+Later starts work offline from the local cache. No Python installation, GPU,
+speech pack, or speech API key is required. Audio remains in the hidden speech
+worker and is not uploaded or saved; only text reaches the controller harness.
+
+**Tiny** reduces the model download to about 45 MB with lower accuracy;
+**Medium** trades more memory and CPU time for higher accuracy. English is the
+default language. Select a supported language/model pair or use a custom adapter
+for another language or platform. **Names & vocabulary** adds optional recognition
+hints; agent, terminal and session names are included automatically. Hints help
+with product names such as Codex and Claude without replacing arbitrary spoken words.
+See the [voice benchmark](docs/voice-benchmark.md) for the tested voices, accents,
+model comparisons, misses and limitations.
 
 On another platform, or for a different STT model, set `speech_command` to your
 adapter's argument array. The adapter owns microphone capture and recognition,
@@ -260,15 +342,19 @@ and streams UTF-8 newline-delimited JSON to stdout, flushing after each event:
 
 ```json
 {"type":"ready"}
+{"type":"partial","text":"select window"}
 {"type":"transcript","text":"select window two"}
 ```
 
-Emit `ready` within 20 seconds, then only final utterances. Keep diagnostics on stderr and stop when the process
+Emit `ready` within 20 seconds, then optional `partial` hypotheses and final
+`transcript` utterances. Partial text is display-only and never executes. Keep diagnostics on stderr and stop when the process
 is terminated. The speech command's `{model}` / `FEATHER_VOICE_MODEL` comes from
 `speech_model`, independently of the controller model. This contract can wrap a
 local Whisper/Vosk recognizer or a service of your choosing. Custom providers
 determine their own audio handling; a configured controller receives transcripts
 and session/pane metadata, not terminal output or microphone audio.
+Adapters doing first-use setup may emit `preparing` events with progress text
+before `ready`; setup has a bounded ten-minute deadline and remains cancellable.
 
 ## Sessions
 

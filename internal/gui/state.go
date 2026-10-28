@@ -55,10 +55,12 @@ type stateOut struct {
 }
 
 type voiceInfoOut struct {
-	Controller string `json:"controller"`
-	Speech     string `json:"speech"`
-	Model      string `json:"model"`
-	Config     string `json:"config"`
+	Controller string       `json:"controller"`
+	Speech     string       `json:"speech"`
+	Model      string       `json:"model"`
+	Reasoning  string       `json:"reasoning"`
+	Config     string       `json:"config"`
+	Settings   config.Voice `json:"settings"`
 }
 
 type rectOut struct {

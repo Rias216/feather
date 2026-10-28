@@ -23,6 +23,7 @@ import (
 
 	"github.com/Rias216/feather/internal/apphost"
 	"github.com/Rias216/feather/internal/browse"
+	"github.com/Rias216/feather/internal/config"
 	"github.com/Rias216/feather/internal/core"
 	"github.com/Rias216/feather/internal/tiling"
 )
@@ -237,6 +238,8 @@ type inbound struct {
 	Confirm          bool            `json:"confirm"`
 	ConfirmationID   string          `json:"confirmationId"`
 	RequestID        string          `json:"requestId"`
+	VoiceSettings    *config.Voice   `json:"voiceSettings"`
+	Harness          string          `json:"harness"`
 	Action           string          `json:"action"`
 	Root             string          `json:"root"`
 	Session          string          `json:"session"`
@@ -392,6 +395,8 @@ func (b *bridge) apply(msg inbound) {
 		b.session().OnPaste(msg.Text)
 	case "focus":
 		b.session().SetFocus(tiling.ID(msg.ID))
+	case "select":
+		b.selectPane(msg)
 	case "overviewSelect":
 		id := tiling.ID(msg.ID)
 		owner := b.sessions.Owner(id)

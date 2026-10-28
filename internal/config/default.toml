@@ -156,16 +156,24 @@ layout = "columns"
 panes = ["claude", "browser"]
 
 [voice]
-# No model is bundled or selected for you. Empty controller uses built-in
-# commands. Set any CLI's argv below; it receives instructions + workspace JSON
-# on stdin and must print only {"actions":[...]} on stdout. See README: Voice.
+# Settings > Voice controller saves providers immediately, outside terminals.
+# OpenCode uses an explicit free model by default. Choose from its current
+# free catalog in Settings. Quota errors do not switch to paid providers.
+# Other options: "codex", "claude", or "custom".
+# A custom controller receives instructions + workspace JSON on stdin and returns
+# {"actions":[...]} on stdout. See README: Voice.
+harness = "opencode"
 controller = []
 model = ""
-# {model}, {language}, and {prompt} are literal argument placeholders.
+  # Blank reasoning uses the model default. Settings lists supported efforts/variants.
+  reasoning = ""
+  # {model}, {reasoning}, {language}, and {prompt} are literal argument placeholders.
 # Example shape: controller = ["my-harness", "--model", "{model}"]
-# Empty speech_command uses Windows' installed, local System.Speech recognizer.
+# Empty speech_command sets up local Moonshine neural speech on Windows x64.
 # Other platforms need an adapter. It owns microphone capture and streams NDJSON:
-# {"type":"ready"} then {"type":"transcript","text":"select window two"}.
+# {"type":"ready"}, optional {"type":"partial","text":"select window"},
+# then {"type":"transcript","text":"select window two"}.
 speech_command = []
-speech_model = ""
-language = ""
+speech_model = "moonshine-small"
+language = "en"
+vocabulary = []

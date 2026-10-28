@@ -7,13 +7,14 @@ const pictures = [
   { id: "carina", name: "Carina nebula", image: "/backgrounds/carina.webp", credit: "ESO · CC BY 4.0 · Cropped, darkened & textured", source: "https://www.eso.org/public/images/eso1208dc/" },
 ];
 const storageKey = "feather.terminalBackground.v2";
-const defaults = { picture: "tokyo", strength: 34, halftone: true, texture: "dither", amount: 75, size: 1, fade: 82, vignette: 38, saturation: 85, contrast: 112, position: "center", fit: "cover" };
+const defaults = { picture: "tokyo", baseColor: "", strength: 34, halftone: true, texture: "dither", amount: 75, size: 1, fade: 82, vignette: 38, saturation: 85, contrast: 112, position: "center", fit: "cover" };
 const ranges = { strength: [0, 80], amount: [0, 100], size: [1, 6], fade: [0, 100], vignette: [0, 100], saturation: [0, 150], contrast: [50, 180] };
 const escape = value => String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 function profile(value = {}) {
   if (!value || typeof value !== "object") value = {};
   const clean = { ...defaults };
+  if (/^#[\da-f]{6}$/i.test(value.baseColor)) clean.baseColor = value.baseColor.toLowerCase();
   if (["none", ...pictures.map(p => p.id)].includes(value.picture) || /^user:[\w-]+$/.test(value.picture)) clean.picture = value.picture;
   for (const [name, [min, max]] of Object.entries(ranges)) if (Number.isFinite(value[name])) clean[name] = Math.max(min, Math.min(max, value[name]));
   clean.halftone = value.halftone !== false;
@@ -59,12 +60,12 @@ function imageLibrary() {
 }
 
 export function createBackgroundPicker({ onChange, showSettings, hideSettings }) {
-  const panel = document.getElementById("background-panel"), toggle = document.getElementById("background-toggle");
+  const panel = document.getElementById("background-panel");
   panel.hidden = true;
   const custom = new Map(), owners = new Map(), sessions = new Map(), geometry = new Map(), regions = new Map(), library = imageLibrary();
   const effects = createBackgroundEffects(() => onChange());
   let preferences = { version: 2, workspace: { ...defaults }, sessions: {}, terminals: {} };
-  let snapshot = null, scope = "workspace", returnFocus = null, importVersion = 0, panelSignature = "", legacyImage = "", canRecover = true;
+  let snapshot = null, themeBackground = "#1b1c1e", scope = "workspace", returnFocus = null, importVersion = 0, panelSignature = "", legacyImage = "", canRecover = true;
   function restore(saved) {
     if (saved?.version !== 2) return false;
     preferences = { version: 2, workspace: profile(saved.workspace), sessions: {}, terminals: {} };
@@ -83,9 +84,10 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
 
   const slider = (name, label, suffix = "%") => `<label class="background-strength-label" for="background-${name}"><span>${label}</span><output id="background-${name}-value" for="background-${name}" data-suffix="${suffix}"></output></label><input id="background-${name}" type="range" min="${ranges[name][0]}" max="${ranges[name][1]}" step="1">`;
   panel.innerHTML = `
-    <header class="background-header"><div><h2 id="background-heading">Terminal background</h2><p>Choose an image and tune the effect.</p></div><button id="background-close" type="button" aria-label="Close background settings">×</button></header>
+    <header class="background-header"><div><h2 id="background-heading">Terminal background</h2><p>Set a base color, add an image, and tune the effect.</p></div><button id="background-close" type="button" aria-label="Close background settings">×</button></header>
     <label class="background-scope-label" for="background-scope">Apply to</label><select id="background-scope"><option value="workspace">Workspace default</option><option value="session">This session</option><option value="terminal">This terminal</option></select>
     <div class="background-target-row"><span id="background-target"></span><button id="background-inherit" type="button" hidden>Use inherited</button></div>
+    <div class="background-base"><label for="background-base-color"><b>Base color</b><span>Solid background and the color beneath images</span></label><div class="background-base-controls"><input id="background-base-color" type="color" aria-label="Terminal base color"><input id="background-base-hex" type="text" aria-label="Terminal base hex color" maxlength="7" spellcheck="false" autocomplete="off"><button id="background-base-reset" type="button">Use theme</button></div></div>
     <div id="background-grid" class="background-grid" role="group" aria-label="Background picture"></div>
     <div class="background-custom"><button id="background-upload" type="button">Choose your own…</button><input id="background-file" type="file" accept="image/jpeg,image/png,image/webp,image/avif" multiple hidden></div>
     <div class="background-presets" role="group" aria-label="Effect presets"><span>Look</span><button type="button" data-background-look="reference">Reference</button><button type="button" data-background-look="subtle">Subtle</button><button type="button" data-background-look="clean">Clean</button></div>
@@ -145,6 +147,12 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
   }
   function render() {
     const p = selected(), active = p.picture !== "none";
+    const base = p.baseColor || themeBackground;
+    el("base-color").value = base; el("base-hex").value = base;
+    el("base-hex").removeAttribute("aria-invalid");
+    for (const name of ["base-color", "base-hex", "base-reset"]) el(name).disabled = scope === "terminal" && !focused();
+    el("base-reset").disabled ||= !p.baseColor;
+    el("grid").style.setProperty("--terminal-bg", base);
     el("scope").value = scope;
     const sessionName = sessions.get(activeSession()) || snapshot?.sidebar?.space?.name || "Current session";
     const pane = focused();
@@ -162,10 +170,10 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
     const item = picture(p), credit = el("credit"); credit.textContent = "";
     if (item?.source) {
       const link = document.createElement("a"); link.href = item.source; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = item.credit; credit.appendChild(link);
-    } else credit.textContent = item ? `${item.name} · ${item.saved ? "saved on this device" : "this window only"}` : p.picture === "none" ? "Solid background, in your terminal’s theme." : "Loading your saved image…";
+    } else credit.textContent = item ? `${item.name} · ${item.saved ? "saved on this device" : "this window only"}` : p.picture === "none" ? "Solid background, using your base color." : "Loading your saved image…";
     panelSignature = contextSignature();
   }
-  function contextSignature() { return JSON.stringify([scope, targetKey(), focused()?.id, focused()?.name, focused()?.label, sessions.get(activeSession()), selected()]); }
+  function contextSignature() { return JSON.stringify([scope, targetKey(), focused()?.id, focused()?.name, focused()?.label, sessions.get(activeSession()), themeBackground, selected()]); }
   function change(values) {
     if (scope === "terminal" && !focused()) return;
     const next = profile({ ...selected(), ...values });
@@ -175,19 +183,27 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
   }
   function close(restore = true) {
     if (panel.hidden) return;
-    panel.hidden = true; toggle.setAttribute("aria-expanded", "false");
+    panel.hidden = true;
     if (hideSettings) hideSettings();
     else if (restore) returnFocus?.focus?.();
   }
   function open(nextScope = scope) {
     scope = nextScope; returnFocus = document.activeElement;
     showSettings?.();
-    panel.hidden = false; toggle.setAttribute("aria-expanded", "true"); render(); el("scope").focus();
+    panel.hidden = false; render(); el("scope").focus();
   }
-  toggle.addEventListener("click", () => panel.hidden ? open() : close());
   el("close").addEventListener("click", () => close());
-  document.addEventListener("pointerdown", e => { if (!panel.hidden && !e.target.closest("#background-panel,#background-toggle,#settings-overlay")) close(false); }, true);
+  document.addEventListener("pointerdown", e => { if (!panel.hidden && !e.target.closest("#background-panel,#settings-overlay")) close(false); }, true);
   el("scope").addEventListener("change", () => { importVersion++; scope = el("scope").value; message(); render(); });
+  el("base-color").addEventListener("input", () => { message(); change({ baseColor: el("base-color").value }); });
+  function editBaseColor(commit = false) {
+    const value = el("base-hex").value.trim();
+    if (/^#?[\da-f]{6}$/i.test(value)) { message(); change({ baseColor: "#" + value.replace(/^#/, "") }); }
+    else if (commit) { el("base-hex").setAttribute("aria-invalid", "true"); message("Use a hex color such as #18181b."); }
+  }
+  el("base-hex").addEventListener("input", () => editBaseColor());
+  el("base-hex").addEventListener("change", () => editBaseColor(true));
+  el("base-reset").addEventListener("click", () => { message(); change({ baseColor: "" }); });
   el("inherit").addEventListener("click", () => {
     importVersion++; delete preferences[scope === "session" ? "sessions" : "terminals"][targetKey()];
     message(); save(); render(); notify();
@@ -276,8 +292,8 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
     if (removed) save();
   }
   return {
-    update(s) {
-      snapshot = s; owners.clear(); sessions.clear();
+    update(s, background = s.theme.terminal.background) {
+      snapshot = s; themeBackground = background; owners.clear(); sessions.clear();
       for (const group of s.overview || []) {
         const id = group.id || s.rail?.items?.[group.index]?.id || "session-" + group.index;
         sessions.set(id, group.name); for (const pane of group.panes || []) owners.set(pane.id, id);
@@ -291,8 +307,10 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
       pruneOverrides();
     },
     enabled(id) { return !!picture(effective(id))?.image; },
+    baseColor(id) { return effective(id).baseColor || themeBackground; },
     decorate(pane) {
       const p = effective(pane.id), item = picture(p), active = !!item?.image;
+      const base = p.baseColor || themeBackground;
       const effect = active ? effects.get(item.image, p, pane.id) : (effects.release(pane.id), { source: "", processed: false });
       const region = regions.get(pane.id), tile = geometry.get(pane.id);
       const cellW = snapshot?.cellW || 8, cellH = snapshot?.cellH || 17;
@@ -300,10 +318,13 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
         x: (region.left - tile.x) * cellW + "px", y: (region.top - tile.iy) * cellH + "px",
         width: region.width * cellW + "px", height: region.height * cellH + "px",
       } : { x: "0px", y: "0px", width: "100%", height: "100%" };
-      const signature = JSON.stringify([p, effect.source, effect.processed, position]);
+      const signature = JSON.stringify([p, base, effect.source, effect.processed, position, tile?.iy, tile?.y]);
       if (pane.backgroundSignature !== signature) {
         pane.backgroundSignature = signature;
         const card = pane.card;
+        card.style.setProperty("--terminal-bg", base);
+        let hex = base.replace(/^#/, ""); if (hex.length === 3) hex = [...hex].map(c => c + c).join("");
+        card.style.setProperty("--terminal-shade-rgb", [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16)).join(" "));
         card.classList.toggle("terminal-background-enabled", active);
         card.classList.toggle("terminal-halftone", p.halftone && !effect.processed);
         card.style.setProperty("--terminal-wallpaper", active ? `url(${JSON.stringify(effect.source)})` : "none");
@@ -315,9 +336,9 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
     },
     open, refresh: render, release: id => effects.release(id),
     key(e) {
-      if (panel.hidden) return e.target?.closest?.("#background-toggle") != null;
+      if (panel.hidden) return false;
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return true; }
-      return e.target?.closest?.("#background-panel,#background-toggle") != null;
+      return e.target?.closest?.("#background-panel") != null;
     },
   };
 }

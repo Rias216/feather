@@ -604,15 +604,16 @@ test("background preferences preserve the terminal and keep settings keys out of
   const storage = new Map();
   const app = runtime({ storage }); app.apply(state());
   const term = app.panes.get(1).term;
-  assert.equal(term.options.theme.background, "#00000000");
+  assert.equal(term.options.theme.background, "#11111100");
   const panel = byID(app, "background-panel");
-  app.dispatch(byID(app, "background-toggle"), "click");
+  app.dispatch(byID(app, "settings-toggle"), "click");
+  byID(app, "settings-tab-appearance").click();
   assert.equal(panel.hidden, false);
   const choose = id => app.dispatch(panel, "click", { target: panel.querySelectorAll("[data-background]").find(option => option.dataset.background === id) });
   choose("none");
   assert.equal(term.options.theme.background, state().theme.terminal.background);
   choose("carina");
-  assert.equal(term.options.theme.background, "#00000000");
+  assert.equal(term.options.theme.background, "#11111100");
   const strength = byID(app, "background-strength"); strength.value = "42";
   app.dispatch(strength, "input");
   app.sent.length = 0;
@@ -694,29 +695,114 @@ test("matching backgrounds share coordinates through tiling, resizing and image 
   assert.equal(css(a, "--terminal-wallpaper-height"), css(b, "--terminal-wallpaper-height"));
 });
 
-test("general visual settings are separate, persist and never change terminal content or fonts", () => {
+test("complete visual themes recolor existing terminals and interface surfaces without replacing buffers or fonts", () => {
   const storage = new Map(), app = runtime({ storage }); app.apply(state());
-  const term = app.panes.get(1).term, font = term.options.fontFamily, colors = term.options.theme;
+  const term = app.panes.get(1).term, font = term.options.fontFamily, writes = term.writes.length;
   app.dispatch(byID(app, "settings-toggle"), "click");
   const host = byID(app, "settings-overlay"); assert.equal(host.hidden, false);
-  app.dispatch(host, "click", { target: host.querySelectorAll("[data-visual-theme]").find(option => option.dataset.visualTheme === "midnight") });
-  assert.equal(css(app.document.documentElement, "--bg"), "#0e1420");
+  app.dispatch(host, "click", { target: host.querySelectorAll("[data-visual-theme]").find(option => option.dataset.visualTheme === "slate") });
+  const root = app.document.documentElement, colors = term.options.theme;
+  assert.equal(css(root, "--bg"), "#1a1f27");
+  assert.equal(css(root, "--accent"), "#a3bddb");
+  assert.equal(css(root, "--ok"), "#a4c2ad");
+  assert.equal(css(root, "--warn"), "#d5bc91");
+  assert.equal(css(root, "--error"), "#d89b9e");
+  assert.equal(css(root, "--syntax-keyword"), colors.magenta);
+  assert.equal(css(root, "--identity-blue"), colors.blue);
+  assert.equal(colors.foreground, "#dce3ed");
+  assert.equal(colors.cursor, "#a3bddb");
+  assert.equal(colors.selectionBackground, "#3a4a5e");
+  assert.equal(css(app.panes.get(1).card, "--terminal-bg"), "#1d232c");
   const fontChoice = byID(app, "visual-font"); fontChoice.value = "system"; app.dispatch(fontChoice, "change");
   const motion = byID(app, "visual-motion"); motion.value = "reduce"; app.dispatch(motion, "change");
   assert.equal(term.options.cursorBlink, false); assert.equal(term.options.fontFamily, font); assert.equal(term.options.theme, colors);
   app.sent.length = 0; app.dispatch(app.document, "keydown", { target: motion, key: "a" }); assert.equal(app.sent.length, 0);
-  app.dispatch(host, "click", { target: byID(app, "settings-tab-backgrounds") });
-  assert.equal(byID(app, "background-panel").hidden, false); assert.equal(byID(app, "settings-general").hidden, true);
+  app.dispatch(host, "click", { target: byID(app, "settings-tab-appearance") });
+  assert.equal(byID(app, "background-panel").hidden, false); assert.equal(byID(app, "settings-appearance").hidden, false);
   const restored = runtime({ storage }); restored.apply(state());
-  assert.equal(css(restored.document.documentElement, "--bg"), "#0e1420"); assert.equal(restored.panes.get(1).term.options.cursorBlink, false);
-  app.dispatch(byID(app, "visual-reset"), "click"); assert.equal(css(app.document.documentElement, "--bg"), state().theme.background);
+  assert.equal(css(restored.document.documentElement, "--bg"), "#1a1f27"); assert.equal(restored.panes.get(1).term.options.cursorBlink, false);
+  assert.equal(app.panes.get(1).term, term); assert.equal(term.writes.length, writes);
+  app.dispatch(byID(app, "visual-reset"), "click"); assert.equal(css(root, "--bg"), state().theme.background);
+  assert.equal(term.options.theme.foreground, state().theme.terminal.foreground);
+  assert.equal(css(root, "--identity-blue"), "");
+});
+
+test("light themes, accent overrides and configured terminal palette changes reach hidden sessions", () => {
+  const app = runtime(), snapshot = overviewState(); app.apply(snapshot);
+  const host = byID(app, "settings-overlay"), hidden = app.panes.get(2).term;
+  const choose = id => app.dispatch(host, "click", { target: host.querySelectorAll("[data-visual-theme]").find(option => option.dataset.visualTheme === id) });
+  choose("paper");
+  const root = app.document.documentElement;
+  assert.equal(css(root, "color-scheme"), "light");
+  assert.equal(hidden.options.theme.foreground, "#303238");
+  assert.equal(css(app.panes.get(2).card, "--terminal-bg"), "#f6f5f1");
+  const accent = byID(app, "visual-accent"); accent.value = "#417299"; app.dispatch(accent, "input");
+  assert.equal(hidden.options.theme.cursor, "#417299");
+  app.dispatch(byID(app, "visual-accent-reset"), "click");
+  assert.equal(hidden.options.theme.cursor, "#466887");
+  const contrast = byID(app, "visual-contrast"); contrast.checked = true; app.dispatch(contrast, "change");
+  assert.equal(css(root, "--line-weight"), "50%");
+  assert.notEqual(css(root, "--dim"), "#b1b9c2");
+  app.dispatch(byID(app, "visual-reset"), "click");
+  snapshot.theme.terminal.foreground = "#fedcba"; snapshot.theme.ansi = ["#123456", "#abcdef"]; app.apply(snapshot);
+  assert.equal(hidden.options.theme.foreground, "#fedcba"); assert.equal(hidden.options.theme.red, "#abcdef");
+  assert.equal(app.panes.get(2).term, hidden);
+});
+
+test("terminal base colors persist, inherit by scope and recolor solid and image backgrounds immediately", () => {
+  const storage = new Map(), app = runtime({ storage }), first = pane(1), second = pane(2);
+  const snapshot = state([first, second]); snapshot.sessionID = "session-a"; app.apply(snapshot);
+  const panel = byID(app, "background-panel"), scope = byID(app, "background-scope"), picker = byID(app, "background-base-color"), hex = byID(app, "background-base-hex");
+  const choose = id => app.dispatch(panel, "click", { target: panel.querySelectorAll("[data-background]").find(option => option.dataset.background === id) });
+  const setScope = value => { scope.value = value; app.dispatch(scope, "change"); };
+  const setColor = value => { picker.value = value; app.dispatch(picker, "input"); };
+  const term = app.panes.get(1).term;
+  setColor("#252329");
+  assert.equal(term.options.theme.background, "#25232900");
+  assert.equal(css(app.panes.get(1).card, "--terminal-bg"), "#252329");
+  assert.equal(css(app.panes.get(1).card, "--terminal-shade-rgb"), "37 35 41");
+  choose("none"); assert.equal(term.options.theme.background, "#252329");
+  const visuals = byID(app, "settings-overlay"), themes = visuals.querySelectorAll("[data-visual-theme]");
+  app.dispatch(visuals, "click", { target: themes.find(option => option.dataset.visualTheme === "paper") });
+  assert.equal(term.options.theme.background, "#252329"); assert.equal(term.options.theme.foreground, "#303238");
+  assert.notEqual(css(app.panes.get(1).card, "--terminal-caption-text"), "#303238");
+  assert.equal(app.panes.get(1).card.classList.contains("terminal-base-contrast"), true);
+  app.dispatch(visuals, "click", { target: themes.find(option => option.dataset.visualTheme === "config") });
+  assert.equal(term.options.theme.background, "#252329");
+  setScope("session"); setColor("#181a20");
+  assert.equal(app.panes.get(2).term.options.theme.background, "#181a20");
+  setScope("terminal"); hex.value = "324056"; app.dispatch(hex, "input");
+  assert.equal(term.options.theme.background, "#324056");
+  assert.equal(app.panes.get(2).term.options.theme.background, "#181a20");
+  hex.value = "invalid"; app.dispatch(hex, "change");
+  assert.equal(hex.getAttribute("aria-invalid"), "true"); assert.equal(term.options.theme.background, "#324056");
+  const restored = runtime({ storage }); restored.apply(snapshot);
+  assert.equal(restored.panes.get(1).term.options.theme.background, "#324056");
+  assert.equal(restored.panes.get(2).term.options.theme.background, "#181a20");
+  app.dispatch(byID(app, "background-inherit"), "click"); assert.equal(term.options.theme.background, "#181a20");
+  setScope("session"); app.dispatch(byID(app, "background-inherit"), "click"); assert.equal(term.options.theme.background, "#252329");
+  setScope("workspace"); app.dispatch(byID(app, "background-base-reset"), "click");
+  assert.equal(term.options.theme.background, snapshot.theme.terminal.background);
+  assert.equal(term.options.theme.cursorAccent, snapshot.theme.terminal.background);
+  assert.equal(app.panes.get(1).term, term); assert.equal(term.disposed, false);
+});
+
+test("legacy visual preferences migrate and malformed base colors fall back to the selected theme", () => {
+  const storage = new Map([
+    ["feather.visuals", JSON.stringify({ theme: "midnight" })],
+    ["feather.terminalBackground.v2", JSON.stringify({ version: 2, workspace: { picture: "none", baseColor: "red; background: url(bad)" } })],
+  ]);
+  const app = runtime({ storage }); app.apply(state());
+  assert.equal(css(app.document.documentElement, "--bg"), "#1a1f27");
+  assert.equal(app.panes.get(1).term.options.theme.background, "#1d232c");
+  app.dispatch(byID(app, "settings-toggle"), "click"); byID(app, "settings-tab-appearance").click();
+  assert.equal(byID(app, "background-base-hex").value, "#1d232c");
 });
 
 test("voice reviews speech by default and executes only on Run", () => {
   const app = runtime(); app.apply(state());
   app.dispatch(byID(app, "voice-toggle"), "click");
   assert.equal(byID(app, "voice-panel").hidden, false);
-  app.dispatch(byID(app, "voice-listen"), "click");
   const listen = app.sent.find((m) => m.t === "voice" && m.do === "listen");
   app.emit("feather:voice", { requestId: listen.requestId, type: "ready" });
   app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "select window two" });
@@ -734,7 +820,6 @@ test("voice hands-free stop discards late transcripts and commands", () => {
   const app = runtime(); app.apply(state());
   app.dispatch(byID(app, "voice-toggle"), "click");
   byID(app, "voice-auto").checked = true;
-  app.dispatch(byID(app, "voice-listen"), "click");
   const listen = app.sent.find((m) => m.do === "listen");
   app.emit("feather:voice", { requestId: listen.requestId, type: "ready" });
   app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "layout grid" });
@@ -764,7 +849,6 @@ test("voice switches modes by speech without reopening the microphone", () => {
   const app = runtime(); app.apply(state());
   app.dispatch(byID(app, "voice-toggle"), "click");
   byID(app, "voice-auto").checked = true;
-  app.dispatch(byID(app, "voice-listen"), "click");
   const listen = app.sent.find((m) => m.do === "listen");
   app.emit("feather:voice", { requestId: listen.requestId, type: "ready" });
   app.emit("feather:voice", { requestId: listen.requestId, type: "transcript", text: "Dictation mode." });
@@ -4102,7 +4186,7 @@ async function typographyChecks() {
     assert.equal(app.panes.get(1).term.options.fontFamily, app.terminals[0].options.fontFamily);
     assert.equal(app.panes.get(1).term.options.fontSize, app.terminals[0].options.fontSize);
     assert.equal(app.panes.get(1).term.options.customGlyphs, true);
-    assert.equal(app.panes.get(1).term.options.theme.background, "#00000000");
+    assert.equal(app.panes.get(1).term.options.theme.background, "#11111100");
     assert.ok(app.terminals.every((terminal) => terminal.disposed || terminal.canvasRenderer));
     console.log("PASS startup metrics and terminals share the loaded font and line height");
   }

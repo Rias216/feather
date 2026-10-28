@@ -289,10 +289,8 @@ func Path() string {
 	return filepath.Join(dir, "feather", "config.toml")
 }
 
-// Load never fails: a broken config yields the defaults plus a warning to show
-// in the status bar, because losing your whole session to a typo is worse than
-// running with the wrong colours.
-func Load() (*Config, string) {
+// loadBase preserves the defaults when TOML cannot be read or decoded.
+func loadBase() (*Config, string) {
 	cfg := Defaults()
 	path := Path()
 	if path == "" {
@@ -576,7 +574,6 @@ func resolveDefaultShell() []string {
 	return []string{"/bin/sh"}
 }
 
-
 func isWindows() bool { return os.PathSeparator == '\\' }
 
 // whichTTL bounds how long a PATH lookup is trusted. See Which.
@@ -781,7 +778,6 @@ func Hex(c color.Color) string {
 	buf[5], buf[6] = digits[b>>12&0xf], digits[b>>8&0xf]
 	return string(buf[:])
 }
-
 
 func rgb(r, g, b uint8) color.RGBA { return color.RGBA{R: r, G: g, B: b, A: 0xff} }
 

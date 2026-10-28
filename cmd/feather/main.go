@@ -11,10 +11,12 @@ import (
 	"github.com/Rias216/feather/internal/apphost"
 	"github.com/Rias216/feather/internal/browse"
 	"github.com/Rias216/feather/internal/config"
+	"github.com/Rias216/feather/internal/control"
 	"github.com/Rias216/feather/internal/core"
 	"github.com/Rias216/feather/internal/gui"
 	"github.com/Rias216/feather/internal/tiling"
 	"github.com/Rias216/feather/internal/tui"
+	"github.com/Rias216/feather/internal/voice"
 )
 
 // version is stamped at build time with -ldflags "-X main.version=...".
@@ -30,6 +32,7 @@ USAGE
   feather init                      write a starter config
   feather browser --help            agent browser control
   feather app --help                agent desktop app control
+  feather mcp                       workspace, browser and app MCP (stdio)
 
 OPTIONS
   -l, --layout LAYOUT   columns | rows | grid | main-stack
@@ -80,6 +83,12 @@ type options struct {
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		return control.MCP(os.Stdin, os.Stdout)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "voice-worker" {
+		return voice.Worker(os.Args[2:])
+	}
 	if len(os.Args) > 1 && os.Args[1] == "browser" {
 		return browse.CLI(os.Args[2:])
 	}
