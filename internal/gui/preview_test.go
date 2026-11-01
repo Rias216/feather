@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rias216/feather/internal/apphost"
 	"github.com/Rias216/feather/internal/config"
 	"github.com/Rias216/feather/internal/core"
 	"github.com/Rias216/feather/internal/tiling"
@@ -89,7 +91,7 @@ func TestBrowserPreview(t *testing.T) {
 		}
 		notifier := core.NewNotifier()
 		sessions := core.NewSessions(cfg, notifier)
-		defer sessions.Shutdown()
+		defer func() { sessions.Shutdown(); t.Log("preview session closed") }()
 		s := sessions.Active()
 		if err := s.SetDirectory(workspace); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -133,6 +135,14 @@ func TestBrowserPreview(t *testing.T) {
 				if _, err := s.OpenAgent(name, &axis); err != nil {
 					return err
 				}
+			}
+			if fixture := os.Getenv("FEATHER_PREVIEW_APP"); fixture != "" {
+				// Opt-in live preview fixture, always launched in its own isolation.
+				s.App.Register("preview-fixture", "Preview fixture")
+				if _, err := s.App.Do(context.Background(), "preview-fixture", apphost.Request{Action: "launch", Path: fixture, Args: strings.Fields(os.Getenv("FEATHER_PREVIEW_APP_ARGS"))}); err != nil {
+					return err
+				}
+				s.SideTab = core.SideApp
 			}
 			return nil
 		}
@@ -237,6 +247,13 @@ window.Terminal = class extends BaseTerminal {
 const stream = new EventSource('/__events');
 const ready = new Promise(resolve => stream.addEventListener('open', resolve, {once:true}));
 const samples = [];
+window.previewAppMetrics = { replies:0, paints:0, bytes:0, patches:0, unchanged:0, errors:0, captureMs:0, workMs:0 };
+const canvasDraw = CanvasRenderingContext2D.prototype.drawImage;
+CanvasRenderingContext2D.prototype.drawImage = function(...args) {
+  const result = canvasDraw.apply(this, args);
+  if (this.canvas.id === 'app-canvas') window.previewAppMetrics.paints++;
+  return result;
+};
 let mutations = 0;
 let slowFrames = 0;
 const metrics = document.createElement('output');
@@ -263,6 +280,18 @@ try {
 } catch {}
 stream.onmessage = message => {
   const event = JSON.parse(message.data);
+  if (event.name === 'feather:app' && event.data.action === 'frame') {
+    const metrics = window.previewAppMetrics, value = event.data.value || {};
+    metrics.replies++; metrics.bytes += value.data?.length || 0;
+    metrics.patches += value.patch ? 1 : 0; metrics.unchanged += value.unchanged ? 1 : 0;
+    metrics.errors += event.data.error ? 1 : 0;
+    if (event.data.error) window.previewAppError = event.data.error;
+    if (value.data) {
+      window.previewLastAppFrame = value;
+      if (!value.patch) window.previewLastFullAppFrame = value;
+    }
+    metrics.captureMs += value.captureMs || 0; metrics.workMs += value.workMs || 0;
+  }
   if (event.name === 'feather:state') lastState = event.data;
   const start = performance.now();
   for (const handler of listeners.get(event.name) || []) handler({data:event.data});

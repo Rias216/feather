@@ -137,9 +137,9 @@ func (m *Manager) keepInstanceWindow(inst *instanceInternal) bool {
 	} else {
 		// After launch, only follow the process family. A matching executable
 		// name is insufficient: it could belong to another user's app instance.
-		hwnd, title, err = findLaunchedWindow(inst.PID, "", inst.beforeWindows)
+		hwnd, title, err = findLaunchedWindow(inst.PID, inst.beforeWindows)
 		if err != nil && inst.launchPID != inst.PID {
-			hwnd, title, err = findLaunchedWindow(inst.launchPID, "", inst.beforeWindows)
+			hwnd, title, err = findLaunchedWindow(inst.launchPID, inst.beforeWindows)
 		}
 	}
 	if err == nil {
@@ -192,12 +192,24 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 	if mode == "" {
 		mode = "isolated"
 	}
-	if mode != "isolated" && mode != "compatibility" {
-		return nil, fmt.Errorf("launch mode must be isolated or compatibility")
+	if mode != "isolated" {
+		return nil, fmt.Errorf("App Lab supports isolated launches only")
+	}
+	ctx, cancel := context.WithTimeout(ctx, launchTimeout(req))
+	defer cancel()
+	if req.Package != "" {
+		var err error
+		req.Package, err = filepath.Abs(req.Package)
+		if err != nil {
+			return nil, err
+		}
+		if !filepath.IsAbs(req.Path) {
+			req.Path = filepath.Join(req.Package, req.Path)
+		}
 	}
 	req.Path = nativeLaunchPath(req.Path, mode)
 	before := windowHandles()
-	cmd, desktop, pid, err := startHostedApp(req.Path, nativeLaunchArgs(req.Path, req.Args), mode)
+	cmd, desktop, pid, err := startHostedAppWithPackage(ctx, req.Path, nativeLaunchArgs(req.Path, req.Args), mode, req.Package)
 	if err != nil {
 		return nil, fmt.Errorf("launch %q: %w", req.Path, err)
 	}
@@ -210,12 +222,6 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 			desktop.close()
 		}
 	}()
-	timeout := 15 * time.Second
-	if req.TimeoutMs > 0 {
-		timeout = time.Duration(req.TimeoutMs) * time.Millisecond
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	var hwnd nativeHandle
@@ -227,10 +233,10 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		if desktop != nil {
 			hwnd, title, _ = desktop.findWindow()
 			if hwnd == 0 && !desktop.hasProcesses() {
-				return nil, fmt.Errorf("launched process exited without an App Lab window; it may have handed off to an existing instance. Reuse an app from list, attach the intended visible window, or supply a separate --user-data-dir for a disposable Chromium/Electron instance; do not kill unrelated processes")
+				return nil, fmt.Errorf("launched process exited without a private App Lab window%s. Existing desktop apps were not attached", desktop.startupDetails(ctx))
 			}
 		} else {
-			hwnd, title, _ = findLaunchedWindow(pid, req.Path, before)
+			hwnd, title, _ = findLaunchedWindow(pid, before)
 		}
 		if hwnd != 0 {
 			break
@@ -249,8 +255,13 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 	}, cmd: cmd, desktop: desktop, targetHWND: hwnd, capCtx: newCaptureContext(), launchPID: pid, beforeWindows: before}
 	if desktop != nil {
 		inst.Desktop = desktop.name
-		inst.TemporaryProfile = desktop.profile != ""
+		inst.TemporaryProfile = true
 		registerWorkerDesktop(uintptr(hwnd), desktop)
+	}
+	inst.Isolation = desktopIsolation(desktop)
+	inst.DataDir = desktopDataDir(desktop)
+	if mode == "isolated" {
+		inst.TemporaryProfile = true
 	}
 	o.mu.Lock()
 	if err := o.ctx.Err(); err != nil {
@@ -289,7 +300,7 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		observeCtx, observeCancel := context.WithTimeout(ctx, 5*time.Second)
 		defer observeCancel()
 		for {
-			value, inspectErr := m.Do(observeCtx, ownerID, Request{Action: "snapshot", App: inst.ID, Overview: req.Overview, MaxElements: req.MaxElements})
+			value, inspectErr := m.Do(observeCtx, ownerID, Request{Action: "snapshot", App: inst.ID, Overview: req.Overview, Compact: req.Compact, MaxElements: req.MaxElements})
 			if inspectErr != nil {
 				result["observationError"] = inspectErr.Error()
 				break
@@ -297,7 +308,7 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 			result["observation"] = value
 			if value.(map[string]any)["matched"].(int) > 1 {
 				if req.Ready == "" {
-					settled, settleErr := m.observeSettled(observeCtx, ownerID, Request{Action: "snapshot", App: inst.ID, Overview: req.Overview, MaxElements: req.MaxElements})
+					settled, settleErr := m.observeSettled(observeCtx, ownerID, Request{Action: "snapshot", App: inst.ID, Overview: req.Overview, Compact: req.Compact, MaxElements: req.MaxElements})
 					if settleErr != nil {
 						result["observationError"] = settleErr.Error()
 					} else {

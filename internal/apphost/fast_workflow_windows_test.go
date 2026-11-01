@@ -22,7 +22,7 @@ func TestPrivateExitedLauncherFailsPromptly(t *testing.T) {
 	m.Register("exited-launch-test", "launcher test")
 	started := time.Now()
 	_, err := m.Do(t.Context(), "exited-launch-test", Request{Action: "launch", Path: fixture, Args: []string{"--no-window"}})
-	if err == nil || !strings.Contains(err.Error(), "exited without an App Lab window") {
+	if err == nil || !strings.Contains(err.Error(), "exited without a private App Lab window") {
 		t.Fatalf("missing actionable launch failure: %v", err)
 	}
 	if elapsed := time.Since(started); elapsed > 3*time.Second {
@@ -49,7 +49,8 @@ func TestPrivateLaunchReadyPreservesAppOnFailedGuard(t *testing.T) {
 	if result["ready"].(map[string]any)["matched"] != true || result["readyError"] != nil {
 		t.Fatalf("launch readiness failed: %+v", result)
 	}
-	launch, err = m.Do(t.Context(), "launch-ready-test", Request{Action: "launch", Path: fixture, Ready: "id:missing", Overview: true, TimeoutMs: 1000})
+	// The budget includes staging and Windows startup before the failed guard.
+	launch, err = m.Do(t.Context(), "launch-ready-test", Request{Action: "launch", Path: fixture, Ready: "id:missing", Overview: true, TimeoutMs: 5000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +68,11 @@ func TestPrivateCloseLetsApplicationFlush(t *testing.T) {
 	m := NewManager()
 	defer m.Close()
 	m.Register("close-flush-test", "close test")
-	proof := filepath.Join(t.TempDir(), "closed.txt")
-	launch, err := m.Do(t.Context(), "close-flush-test", Request{Action: "launch", Path: fixture, Args: []string{"--close-proof=" + proof}})
+	launch, err := m.Do(t.Context(), "close-flush-test", Request{Action: "launch", Path: fixture, Args: []string{`--close-proof=%FEATHER_APP_DATA%\closed.txt`}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	proof := filepath.Join(launch.(Instance).DataDir, "closed.txt")
 	if _, err := m.Do(t.Context(), "close-flush-test", Request{Action: "close", App: launch.(Instance).ID}); err != nil {
 		t.Fatal(err)
 	}

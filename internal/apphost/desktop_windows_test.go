@@ -18,6 +18,7 @@ func TestPrivateDesktopLab(t *testing.T) {
 	if path == "" {
 		t.Skip("set FEATHER_LAB_FIXTURE to the compiled scripts/fixtures/app-lab.cpp")
 	}
+	pointerObserver := observeSystemPointer(t)
 	m := NewManager()
 	defer m.Close()
 	m.Register("lab", "C++ tester")
@@ -33,7 +34,7 @@ func TestPrivateDesktopLab(t *testing.T) {
 		return value
 	}
 	first := action(Request{Action: "launch", Path: path}).(Instance)
-	second := action(Request{Action: "launch", Path: "notepad.exe"}).(Instance)
+	second := action(Request{Action: "launch", Path: path}).(Instance)
 	if first.Mode != "isolated" || first.Desktop == "" || first.Desktop == second.Desktop {
 		t.Fatal("apps don't have independent desktops", first, second)
 	}
@@ -91,15 +92,29 @@ func TestPrivateDesktopLab(t *testing.T) {
 	if got := find(first.ID, "104").Name; got != "Applied 1: "+text {
 		t.Fatal("button invoked incorrectly", got)
 	}
-	procGetCursorPos := modUser32.NewProc("GetCursorPos")
+	procGetCursorPos := modUser32.NewProc("GetPhysicalCursorPos")
 	var before, after point
+	type inputInfo struct{ Size, Tick uint32 }
+	beforeInput, afterInput := inputInfo{Size: 8}, inputInfo{Size: 8}
+	inputInfoProc := modUser32.NewProc("GetLastInputInfo")
+	pointerObserver.flush(t)
+	physicalBefore, injectedBefore := pointerObserver.physical.Load(), pointerObserver.injected.Load()
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&before)))
+	inputInfoProc.Call(uintptr(unsafe.Pointer(&beforeInput)))
 	action(Request{Action: "move", App: first.ID, X: 230, Y: 190})
 	if _, err := m.Do(ctx, "lab", Request{Action: "move", App: first.ID, X: -1, Y: 0}); err == nil {
 		t.Fatal("out-of-bounds pointer input accepted")
 	}
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&after)))
+	pointerObserver.flush(t)
 	if before != after {
+		pointerObserver.awaitInput(t, physicalBefore, injectedBefore)
+	}
+	inputInfoProc.Call(uintptr(unsafe.Pointer(&afterInput)))
+	if pointerObserver.injected.Load() != injectedBefore {
+		t.Fatal("global input was injected during app pointer actions")
+	}
+	if before != after && beforeInput.Tick == afterInput.Tick && pointerObserver.physical.Load() == physicalBefore {
 		t.Fatal("virtual pointer moved the system cursor", before, after)
 	}
 	list := action(Request{Action: "list"}).([]Instance)
@@ -151,15 +166,11 @@ func TestPrivateDesktopLab(t *testing.T) {
 	if _, err := m.Do(ctx, "lab", Request{Action: "launch", Path: path, Args: []string{"--no-window"}, TimeoutMs: 250}); err == nil {
 		t.Fatal("windowless launch did not fail")
 	}
-	legacy := action(Request{Action: "launch", Path: path, Mode: "compatibility"}).(Instance)
-	if legacy.Mode != "compatibility" || legacy.Desktop != "" || !windowHandles()[nativeHandle(legacy.HWND)] {
-		t.Fatal("compatibility launch did not use the interactive desktop")
+	for _, mode := range []string{"desktop", "compatibility"} {
+		if _, err := m.Do(ctx, "lab", Request{Action: "launch", Path: path, Mode: mode}); err == nil {
+			t.Fatal("non-isolated launch succeeded", mode)
+		}
 	}
-	style, _, _ := procGetWindowLongW.Call(legacy.HWND, uintptr(gwlExStyle))
-	if style&wsExToolWindow == 0 || style&wsExAppWindow != 0 {
-		t.Fatal("compatibility taskbar suppression missing")
-	}
-	action(Request{Action: "close", App: legacy.ID})
 	t.Log("PASS: private desktops, no interactive/taskbar windows, owner boundaries, C++ Unicode edit/apply, pointer independence, modal capture, job cleanup")
 }
 

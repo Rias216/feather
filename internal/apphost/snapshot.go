@@ -48,6 +48,16 @@ func (m *Manager) doSnapshot(ctx context.Context, o *owner, req Request) (any, e
 		elements := tree["elements"].([]UIElement)
 		filtered := filterSnapshot(elements, req)
 		result["text"] = snapshotText(filtered)
+		if req.Compact {
+			result["text"] = compactSnapshotText(filtered, elements)
+			if req.Geometry {
+				lines := strings.Split(strings.TrimSuffix(result["text"].(string), "\n"), "\n")
+				for i, e := range filtered {
+					lines[i] += fmt.Sprintf(" bounds=%d,%d,%d,%d", e.X, e.Y, e.Width, e.Height)
+				}
+				result["text"] = strings.Join(lines, "\n") + "\n"
+			}
+		}
 		result["matched"] = len(filtered)
 		result["scanned"] = len(elements)
 		// UIA refs/marks are discovery handles, not semantic UI changes. A
@@ -146,8 +156,11 @@ func snapshotText(elements []UIElement) string {
 		if e.ID != "" {
 			fmt.Fprintf(&b, " id=%q", e.ID)
 		}
-		if e.Value != "" {
+		if e.ValueKnown || e.Value != "" {
 			fmt.Fprintf(&b, " value=%q", e.Value)
+		}
+		if e.ReadOnly {
+			b.WriteString(" read-only")
 		}
 		if len(e.Patterns) > 0 {
 			fmt.Fprintf(&b, " (%s)", strings.Join(e.Patterns, ","))
@@ -161,4 +174,44 @@ func snapshotText(elements []UIElement) string {
 		fmt.Fprintf(&b, " bounds=%d,%d,%d,%d\n", e.X, e.Y, e.Width, e.Height)
 	}
 	return b.String()
+}
+
+func compactSnapshotText(elements, all []UIElement) string {
+	ids, roles := map[string]int{}, map[string]int{}
+	for _, e := range all {
+		if e.ID != "" {
+			ids[e.ID]++
+		}
+		roles[e.Type+":"+e.Name]++
+	}
+	var text strings.Builder
+	for _, e := range elements {
+		target := e.Ref
+		if e.ID != "" && ids[e.ID] == 1 {
+			target = "id:" + e.ID
+		} else if e.Name != "" && roles[e.Type+":"+e.Name] == 1 {
+			target = "role:" + e.Type + ":" + e.Name
+		}
+		if target == "" {
+			target = fmt.Sprint(e.Mark)
+		}
+		fmt.Fprintf(&text, "%s %q target=%q", e.Type, e.Name, target)
+		if e.ValueKnown || e.Value != "" {
+			fmt.Fprintf(&text, " value=%q", e.Value)
+		}
+		if e.ReadOnly {
+			text.WriteString(" read-only")
+		}
+		if !e.Enabled {
+			text.WriteString(" disabled")
+		}
+		if e.Offscreen {
+			text.WriteString(" offscreen")
+		}
+		if len(e.Patterns) > 0 {
+			fmt.Fprintf(&text, " (%s)", strings.Join(e.Patterns, ","))
+		}
+		text.WriteByte('\n')
+	}
+	return text.String()
 }

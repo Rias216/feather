@@ -16,10 +16,10 @@ Five things it does that a terminal multiplexer does not:
 - **Give agents a sidebar browser.** `ctrl+b b` opens the focused agent's
   isolated tab. Agents can navigate, inspect, click, type, evaluate JavaScript
   and capture screenshots through the bundled helper.
-- **Give agents native desktop apps in the sidebar.** Agents can launch or
-  attach to any desktop application (IDA Pro, Ghidra, debuggers, tools) in an
-  App Lab tab. Launches run on a private Windows desktop with no taskbar window
-  and an independent pointer. Agents inspect controls, click, type, and run headless
+- **Give agents native desktop apps in the sidebar.** Launch supported Windows
+  applications in an App Lab tab with regular Windows permissions, private data,
+  a private desktop and an independent pointer. App Lab shows their live
+  previews while the agent works. Agents inspect controls, click, type, and run headless
   scripts via native UI Automation without fragile vision or coordinate guessing.
 - **Say which one needs you.** The panel down the right leads with whichever
   tile has stopped and is waiting on a person, then what each one is doing and
@@ -545,18 +545,27 @@ sandbox between coding agents sharing the same user account.
 ## The app host
 
 Native desktop applications live in the sidebar under the **App** tab. Agents
-can launch programs directly or attach to running windows (such as IDA Pro,
-Ghidra, system utilities, or debuggers) without relying on fragile
+launch and control isolated instances while App Lab displays a read-only live
+preview of their work, without relying on fragile
 vision-based "computer use" or coordinate guesswork.
 
 Feather connects to the Windows UI Automation tree, enabling agents to inspect
 control hierarchies, click buttons, activate menus, fill inputs, and execute
 headless scripts directly from their terminal session.
 
+**MCP is the default agent interface.** New Codex, AGY and OpenCode panes connect the
+`feather_app` server automatically. Its single typed `app` tool launches apps,
+returns native controls, runs checked action batches and supplies screenshots
+as images. Agents can continue from returned controls without shell commands
+or a separate guide. Codex and OpenCode run with their own servers so each pane keeps its
+own app connection. Existing model choices and permission settings are preserved.
+See [App Lab MCP](docs/app-lab-mcp.md) for other clients and the action contract.
+
+The CLI remains available for scripts and clients without MCP:
+
 ```sh
 feather app launch --overview --text "C:\path\to\app.exe" [args...] # app ID + readable controls
-feather app attach "IDA: "          # or attach by PID
-feather app list
+feather app list                   # this agent's isolated apps
 feather app --app a1 snapshot --overview # buttons/inputs/navigation, including disabled controls
 feather app --app a1 snapshot        # full bounded text, including document/list rows
 feather app --app a1 snapshot --find "Search" --interactive
@@ -581,23 +590,24 @@ feather app key "F5"
 feather app scroll down 5
 feather app exec --shell cmd "analyzeHeadless.exe ..."
 feather app screenshot app.png
-feather app dock true 800 600         # compatibility mode only
-feather app detach a1               # restore the window without closing it
 feather app close a1
 ```
-Launch defaults to a private Windows desktop per app. Windows and dialogs stay
-off the user's desktop and taskbar; each app has its own pointer. UIA and capture
-workers join that desktop, and a Windows job owns the app's child processes.
-Recognized Chromium/Electron apps, including GitHub Desktop, get a fresh profile
-per isolated launch so their single-instance lock does not block your desktop
-app or another Lab instance. Sign-ins and settings in that temporary profile are
-removed when the app/session closes; files you save outside it remain. Supply
-`--user-data-dir=PATH` explicitly to keep a Lab profile across launches. Use a
-dedicated directory: sharing your desktop app's profile can restore the conflict.
-This isolates UI only: files, network, clipboard and user permissions remain
-shared. Use `feather app launch --mode compatibility PATH [ARGS...]` for apps
-that require the normal desktop. Attach uses compatibility mode. Private apps
-cannot detach or dock into a native Feather window.
+Launch starts a separate process on a private Windows desktop with a fresh
+profile and normal file/network permissions. App focus and agent input stay on
+that desktop. Chromium apps share the Windows clipboard so their renderer sandbox
+can initialize; other apps block clipboard access. Launch metadata reports the
+actual `isolation.clipboard` value. No VM or isolation service
+is started. This separates agent interaction from your workspace while retaining
+ordinary Windows user permissions.
+
+Agents use `app import HOST [APP]`, `app files [DIR]`, and `app export APP HOST`
+for explicit copies without overwriting. Export before closing: private data,
+settings and sign-ins are discarded. `launch --package DIR PATH` copies adjacent
+DLLs/resources into a disposable installation; standalone executables are staged
+automatically. Standard Windows and Program Files runtimes use their existing
+installation without changing source files or ACLs. Isolated is the only mode;
+existing desktop windows cannot be attached, detached or docked onto the host.
+See [private workspace and validation](docs/app-lab-isolation.md).
 
 `launch --overview` waits briefly for startup controls and returns a compact
 snapshot with the instance; ordinary `launch` still returns just the instance.
@@ -605,9 +615,8 @@ Add `--ready "role:Button:Known label"` before the executable to wait for that
 control to be enabled before discovery, avoiding transient startup views.
 Isolated launches resolve Squirrel updater stubs to a complete installed Electron
 runtime so accessibility/rendering flags reach the app. A launcher that exits
-without an owned window fails promptly with handoff guidance. Reuse/attach the
-intended existing instance for apps that still enforce a shared single-instance
-lock. Compatibility launches and attached apps keep their existing profiles.
+without an owned window fails promptly with package/permission guidance.
+Chromium always uses its private disposable profile; host profile overrides are rejected.
 Private app close gives the app up to two seconds to handle its close message
 before job cleanup.
 `--text` gives launch and flow the same readable controls as snapshots; omit it
@@ -616,19 +625,17 @@ briefly poll for stable controls. Final verification still uses the task's actua
 outcome. CLI `list` keeps inventory compact; use `list --full` when cached control
 trees are explicitly needed.
 
-Commands without `--app` target the agent's current instance. App Lab
-includes Launch/Attach, a live preview and a searchable native controls panel.
-Read, Invoke, Select, Expand, Toggle and Set operate on exact UIA references,
-including controls with no window handle or usable screen bounds. Targeted text
-writes replace and verify the value. Explicit clicks and untargeted typing in
-the preview use window messages and require reading back state to verify them.
+Commands without `--app` target the agent's current instance. App Lab is a
+read-only viewer with app tabs, the live preview, the agent's cursor and a
+pause/resume control. Preview selection stays local and does not change the
+agent's active app. Agents handle launching, native controls, file exchange,
+save dialogs and closing through their API; the viewer never sends app input.
 
 Every app window gets a resident compiled UIA worker on an MTA thread. Cached
 properties and bounded traversal avoid full-tree scans during inspection.
 Workers and sidebar queues are isolated by app; timeout kills a stuck worker
 without replaying its action. References detect stale controls and duplicate
-names require an explicit reference. Closing a session restores attached windows
-and closes apps that session launched.
+names require an explicit reference. Closing a session closes its isolated apps and removes their private data.
 
 On Windows, build the worker with `./scripts/build-native.ps1` and ship
 the versioned native executable and `bin/feather-native.json` alongside Feather.

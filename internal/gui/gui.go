@@ -12,6 +12,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image/color"
 	"log"
 	"math"
@@ -333,9 +334,6 @@ func (b *bridge) apply(msg inbound) {
 				msg.Owner = p.Owner()
 			}
 		}
-		if msg.AppRequest.Action == "launch" || msg.AppRequest.Action == "attach" || msg.AppRequest.Action == "select" {
-			b.session().AppOwner = msg.Owner
-		}
 		timeout := 15 * time.Second
 		if msg.AppRequest.Action == "wait" && msg.AppRequest.TimeoutMs > 0 {
 			timeout = time.Duration(msg.AppRequest.TimeoutMs)*time.Millisecond + time.Second
@@ -345,26 +343,6 @@ func (b *bridge) apply(msg inbound) {
 		default:
 			b.emit("feather:app", appReply(msg, nil, "app queue is full"))
 		}
-	case "appSelect":
-		if msg.Session != b.session().App.ID {
-			return
-		}
-		if msg.Owner != "" {
-			b.session().AppOwner = msg.Owner
-		}
-		if msg.App != "" {
-			owner := msg.Owner
-			if owner == "" {
-				owner = b.session().AppOwner
-			}
-			appMgr := b.session().App
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_, _ = appMgr.Do(ctx, owner, apphost.Request{Action: "select", App: msg.App})
-				cancel()
-			}()
-		}
-		b.session().Dirty = true
 	case "sideWidth":
 		if b.session().SideTab == core.SideBrowser {
 			b.session().BrowserWidth = max(16, msg.X)
@@ -1054,7 +1032,13 @@ func (b *bridge) appLoop() {
 }
 func (b *bridge) runAppJob(job appJob) {
 	ctx, cancel := context.WithDeadline(context.Background(), job.Deadline)
-	value, err := job.Manager.Do(ctx, job.Message.Owner, job.Message.AppRequest)
+	var value any
+	var err error
+	if action := job.Message.AppRequest.Action; action != "frame" && action != "list" {
+		err = errors.New("App Lab is a read-only viewer; ask the agent to control its app")
+	} else {
+		value, err = job.Manager.Do(ctx, job.Message.Owner, job.Message.AppRequest)
+	}
 	cancel()
 	b.emit("feather:app", appReply(job.Message, value, fmtError(err)))
 	if m, ok := value.(map[string]any); ok && m["closed"] != nil {
@@ -1062,22 +1046,7 @@ func (b *bridge) runAppJob(job appJob) {
 		b.commands <- func() {
 			for _, s := range b.sessions.All() {
 				if s.App == appMgr {
-					// Keep the launcher and recents reachable after the last app closes.
-					s.Dirty = true
-					break
-				}
-			}
-			b.push()
-		}
-	} else if err == nil && (job.Message.AppRequest.Action == "launch" || job.Message.AppRequest.Action == "attach") {
-		appMgr := job.Manager
-		owner := job.Message.Owner
-		b.commands <- func() {
-			for _, s := range b.sessions.All() {
-				if s.App == appMgr {
-					s.Sidebar = true
-					s.SideTab = core.SideApp
-					s.AppOwner = owner
+					// Keep the viewer open after the last app closes.
 					s.Dirty = true
 					break
 				}

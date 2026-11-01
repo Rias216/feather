@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -17,6 +18,12 @@ func validateFlow(req Request) error {
 	for i, step := range req.Steps {
 		alias := step.Action
 		step = normalizeRequest(step)
+		if err := validateInput(step); err != nil {
+			return fmt.Errorf("step %d: %w", i+1, err)
+		}
+		if err := validateAppFileInput(step); err != nil {
+			return fmt.Errorf("step %d: %w", i+1, err)
+		}
 		if err := validateInputRoute(step); err != nil {
 			return fmt.Errorf("step %d: %w", i+1, err)
 		}
@@ -41,6 +48,10 @@ func validateFlow(req Request) error {
 				return fmt.Errorf("step %d: key requires a key name", i+1)
 			}
 		case "scroll", "move":
+		case "stroke":
+			if err := validateStroke(step); err != nil {
+				return fmt.Errorf("step %d: %w", i+1, err)
+			}
 		default:
 			return fmt.Errorf("step %d: unsupported flow action %q", i+1, step.Action)
 		}
@@ -50,6 +61,24 @@ func validateFlow(req Request) error {
 		if err := validateExpectation(step); err != nil {
 			return fmt.Errorf("step %d: %w", i+1, err)
 		}
+	}
+	return nil
+}
+
+func validateAppFileInput(req Request) error {
+	if req.Commit != "" {
+		if req.Action != "type" || !hasTarget(req) || req.Commit != "Enter" && req.Commit != "Tab" {
+			return errors.New("commit requires a targeted fill and Enter or Tab")
+		}
+	}
+	if req.AppFile == "" {
+		return nil
+	}
+	if req.Action != "type" || !hasTarget(req) || req.Text != "" {
+		return errors.New("appFile requires a targeted fill with no text")
+	}
+	if !filepath.IsLocal(req.AppFile) {
+		return errors.New("appFile must be a relative path inside private app data")
 	}
 	return nil
 }
@@ -129,10 +158,13 @@ func (m *Manager) doFlow(ctx context.Context, o *owner, req Request) (any, error
 	// never a replay, and uses the current window if a handoff occurred.
 	if status != "complete" || req.Observe || req.Query != "" || req.Path != "" {
 		observe := m.Do
-		if status == "complete" && req.Observe && req.Path == "" {
+		// An explicit final expectation already waited for the intended state.
+		// Return one fresh tree, without an extra one-second quiet-period poll.
+		checked := normalizeRequest(req.Steps[len(req.Steps)-1]).Action == "expect"
+		if status == "complete" && req.Observe && req.Path == "" && !checked {
 			observe = m.observeSettled
 		}
-		observation, err := observe(ctx, o.id, Request{Action: "snapshot", App: id, Query: req.Query, MaxElements: req.MaxElements, Interactive: req.Interactive, Overview: req.Overview, Path: req.Path})
+		observation, err := observe(ctx, o.id, Request{Action: "snapshot", App: id, Query: req.Query, MaxElements: req.MaxElements, Interactive: req.Interactive, Overview: req.Overview, Compact: req.Compact, Geometry: req.Geometry, Path: req.Path})
 		if err != nil {
 			result["observationError"] = err.Error()
 		} else {

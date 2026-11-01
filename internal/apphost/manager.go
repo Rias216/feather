@@ -28,6 +28,13 @@ import (
 
 const Guide = `# Feather native app controls
 
+MCP clients: run feather app mcp (stdio) with the inherited FEATHER_APP_URL and
+FEATHER_APP_TOKEN. Its app tool has typed actions for list/launch,
+snapshot/flow, input and close; launch/flow return controls and screenshots
+return MCP images directly. Prefer this tool when
+available. The owner-scoped Streamable HTTP endpoint is FEATHER_APP_URL/mcp,
+with the same Bearer token. Never put tokens in prompts or committed config.
+
 Checked flows reduce agent round trips: app --app ID flow FILE (or JSON stdin).
 Use flow --text for compact action evidence and readable returned controls.
 Supply an array of steps, or {"steps":[...],"query":"result text"}.
@@ -57,14 +64,22 @@ startup discovery. readyError preserves the launched instance; do not relaunch i
 CLI list omits cached trees; list --full explicitly includes them. Successful
 observe:true flows and ordinary launch discovery poll stable control state for
 up to two seconds between provider reads. Stability is not task completion proof.
-Isolated launches resolve Squirrel updater stubs to an installed Electron runtime.
-Recognized Chromium/Electron apps get a fresh temporary profile per isolated
-launch, keeping their singleton lock separate from your desktop app. Profile
-sign-ins/settings are removed on app/session close; saved files outside it remain.
-Pass --user-data-dir=PATH to retain a dedicated Lab profile. Explicit directories
-are never deleted; sharing a desktop profile can restore single-instance handoff.
-Other single-instance apps can still hand off: reuse/attach the intended existing
-window in compatibility mode. Never kill unrelated apps.
+Isolated launches use separate Windows processes on private desktops with fresh
+profiles, regular file/network permissions and a clean environment without
+inherited agent credentials. Windows shares its kernel; no VM or background isolation service
+is started. The app has ordinary user file access. Chromium apps share the Windows
+clipboard so their renderer sandbox jobs can initialize; other apps block host
+clipboard access. Launch metadata reports isolation.clipboard for the actual app.
+Use import HOST [APP], files [DIR], and export APP HOST to exchange files
+explicitly. Files are copied, never mounted; existing destinations are not
+overwritten. Export work before closing: app data and profiles are disposable.
+app exec uses the same private desktop, profile and owned process tree.
+Its working directory is private app data (PowerShell uses the App: drive).
+Launch accepts --package DIR to copy additional DLLs/resources into a private writable installation;
+otherwise standalone executables are staged and Windows/Program Files runtimes
+use regular Windows permissions. Chromium uses a private profile;
+host --user-data-dir overrides are rejected in isolated mode. Unsupported apps
+fail without adopting an existing desktop process. Never kill unrelated apps.
 snapshot prints compact text with actionable refs, values, patterns and bounds.
 Options: --overview (navigation/buttons/inputs, including disabled controls),
 --find TEXT, --interactive, --max N (up to 2000), --screenshot FILE,
@@ -82,7 +97,7 @@ or pipe a PowerShell object through ConvertTo-Json -Depth 6 -Compress to flow.
 Run directly in the current shell, without another pwsh -Command wrapper.
 --app supplies the default JSON app. Batch known steps and verify the result once.
 
-Use App Lab or feather app to launch/attach Windows applications. Each
+Use App Lab or feather app to launch Windows applications. Each
 window has an isolated resident MTA UI Automation worker. The shipped
 versioned native companion runs UIA operations without PowerShell or vision.
 
@@ -95,29 +110,24 @@ without credentials. Select the intended session explicitly with
 feather app --connection FILE --app ID COMMAND. Never replay a timed-out write.
 
 Lifecycle:
-  feather app launch [--mode isolated|compatibility] PATH [ARGS...]
-  feather app attach TITLE|PID
+  feather app launch [--package DIR] PATH [ARGS...]
   feather app list
   feather app select ID
   feather app close [ID]
   feather app cancel-close [ID]
   feather app force-close --confirm [ID]
-  feather app detach [ID]
 
-Launch defaults to a private Windows desktop per app: no taskbar/Alt+Tab
-window, no desktop switching, and independent app input and cursor. Descendant
-processes belong to a job and are closed with the app/session. This is UI
-isolation; apps retain your file, network, clipboard and user permissions.
-Use --mode compatibility for applications that require your normal desktop
-or reuse existing processes. Attach is always compatibility mode. Private
-desktop apps cannot be detached or natively docked. Unsupported isolated
-launches fail without silently opening a window on your desktop.
+App Lab supports isolated launches only: every app runs on a private Windows
+desktop with independent input/cursor, a fresh profile and an owning process job. Desktop/compatibility modes, attach, detach and native docking
+are unavailable. Existing desktop apps cannot be taken over.
+The sidebar is a read-only viewer: agents launch, operate and close apps,
+and exchange files through this API. People can select a preview or pause it.
 Private desktops need no administrative setup or Windows child sessions.
-Updater/splash window replacement is handled for all launched applications,
-including compatibility mode. The app ID survives; old controls/refs do not.
+Updater/splash window replacement is handled for all launched applications.
+The app ID survives; old controls/refs do not.
 During a windowless transition, capture can report that the app is changing
 windows. Wait for the next window and inspect again before targeting controls.
-wait NAME follows replacement windows. Queued App Lab viewport input includes
+wait NAME follows replacement windows. Queued agent input includes
 its expected window HWND and is rejected when that window has been replaced.
 
 Controls:
@@ -156,34 +166,27 @@ Explicit window input / app scripting:
   feather app type TEXT
   feather app exec [--shell powershell|pwsh|cmd] COMMAND
   feather app screenshot [FILE]         # JPEG preview; .png files are encoded as PNG
-  feather app dock true WIDTH HEIGHT [X Y]
-  feather app dock false
   feather app session-status            # check Windows child session status
 
 Chromium browsers, known Electron apps and executables beside resources.pak
 and icudtl.dat include rendering and accessibility flags for offscreen previews.
 For an unrecognized Chromium app, pass --disable-backgrounding-occluded-windows
 and --force-renderer-accessibility explicitly. Existing processes retain their
-original launch options: if an attached browser stops rendering, launch a new
-process with a separate --user-data-dir instead of reusing its existing session.
+original launch options. Isolated Chromium always uses a private app profile.
 Electron Set uses ValuePattern without necessarily focusing the input. For
 subsequent keys, use key KEY INPUT_REF to focus and route to that input.
 
-App Lab offers Launch/Attach and searchable Read/Invoke/Set controls that
-work even without a preview frame. Preview rendering is bounded and optional.
-The viewport supports dragging, precision scrolling, paste and IME text.
-Fit app resizes the native client to the view and follows viewport size changes;
-close modal dialogs before fitting. Apps can enforce their own minimum size.
-Preview requests use display density (2048 px cap, JPEG quality 82), keep one
-capture in flight and back off to 1 second when idle. The toolbar shows preview
-round-trip time; its tooltip separates worker capture time from transport.
-Structured pointer requests: phase down|move|up|cancel, client x/y and button.
+App Lab displays the agent's live application preview and cursor. It has no
+launcher, file manager, inspector or direct app input. Preview tab selection is
+local and does not change the agent's active app. Pausing freezes the picture
+while the agent continues working. Capture stays bounded to one in-flight frame,
+backs off for unchanged pixels and pauses for hidden tabs.
+Structured agent pointer requests: phase down|move|up|cancel, client x/y/button.
 Structured scroll accepts wheelDelta (120 units/notch; positive up/right).
 Structured resize accepts client width/height between 64 and 4096 pixels.
-Gestures release on focus loss or app switches without moving the system cursor.
-Session cleanup closes apps it launched and restores attached windows. Explicit
+Session cleanup closes isolated apps and removes their private data. Explicit
 close requests WM_CLOSE and keeps the app in App Lab while Save/Discard/Cancel
-dialogs are open. Resolve the dialog in the preview or native controls. Closing
+dialogs are open. Resolve the dialog through the app controls API. Closing
 never force-kills an app after a timeout. cancel-close clears the closing notice
 after cancelling inside the app. force-close requires --confirm and is available
 only for processes Feather launched and owns; unsaved changes can be lost.
@@ -549,8 +552,12 @@ func (m *Manager) Instances() []Instance {
 }
 
 func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" || r.URL.Path != "/action" {
+	if r.URL.Path != "/action" && r.URL.Path != "/mcp" {
 		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if r.Header.Get("Origin") != "" || "http://"+r.Host != m.URL {
+		http.Error(w, "forbidden origin or host", http.StatusForbidden)
 		return
 	}
 	auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -561,10 +568,23 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if r.URL.Path == "/mcp" {
+		appMCP(func(ctx context.Context, req Request) (any, error) { return m.Do(ctx, o.id, req) }).ServeHTTP(w, r)
+		return
+	}
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		status := http.StatusBadRequest
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 
@@ -574,14 +594,7 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	timeout := 30 * time.Second
-	if req.Action == "wait" && req.TimeoutMs > 0 {
-		timeout = time.Duration(req.TimeoutMs)*time.Millisecond + time.Second
-	}
-	if timeout > 120*time.Second {
-		timeout = 120 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	ctx, cancel := context.WithTimeout(r.Context(), appRequestTimeout(req))
 	defer cancel()
 	res, err := m.Do(ctx, o.id, req)
 	if err != nil {
@@ -593,14 +606,26 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(res)
 }
 
-// Do runs one app action. It is split into three tiers so the sidebar stays
+// Action execution is split into three tiers so the sidebar stays
 // responsive: registry mutations (launch/attach/close/select) hold the owner
 // lock briefly; slow app-facing work (inspect/click/type/exec/wait) runs
 // outside it, serialized only per-instance; fast paths (frame/key/coordinate
 // input) never wait on either.
 func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result any, err error) {
 	req = normalizeRequest(req)
+	if err := validateInput(req); err != nil {
+		return nil, err
+	}
+	if req.Action == "attach" || req.Action == "detach" || req.Action == "dock" || req.Action == "sync" {
+		return nil, errors.New("App Lab supports isolated apps only; desktop windows cannot be attached, detached or docked")
+	}
+	if req.Action == "launch" && req.Mode != "" && req.Mode != "isolated" {
+		return nil, errors.New("App Lab supports isolated launches only")
+	}
 	if err := validateInputRoute(req); err != nil {
+		return nil, err
+	}
+	if err := validateAppFileInput(req); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -613,6 +638,17 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 	if o == nil {
 		return nil, fmt.Errorf("unknown owner %q", ownerID)
 	}
+	if req.AppFile != "" {
+		if err := validateAppFileInput(req); err != nil {
+			return nil, err
+		}
+		inst, _ := m.instanceFor(o, req.App)
+		if inst == nil || inst.DataDir == "" {
+			return nil, errors.New("no private app file location; launch the app first")
+		}
+		req.Text = filepath.Join(inst.DataDir, req.AppFile)
+		req.AppFile = ""
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -624,7 +660,7 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 	// Keep each action on one window even if a launcher replaces its splash.
 	// Registry actions manage their own lifetime and do not acquire this lock.
 	switch req.Action {
-	case "resize", "pointer", "move", "click", "inspect", "annotate", "snapshot", "type", "get", "focus", "frame", "screenshot", "key", "scroll":
+	case "resize", "pointer", "stroke", "move", "click", "inspect", "annotate", "snapshot", "type", "get", "focus", "frame", "screenshot", "key", "scroll":
 		if inst, id := m.instanceFor(o, req.App); inst != nil {
 			req.App = id
 			inst.targetMu.RLock()
@@ -634,8 +670,12 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 			}
 		}
 	}
-	if req.Action == "move" || req.Action == "click" {
+	if req.Action == "move" || req.Action == "click" || req.Action == "stroke" || req.Action == "pointer" && req.Phase != "cancel" {
 		pointerApp, _ := m.instanceFor(o, req.App)
+		var pointerSurface uintptr
+		if pointerApp != nil {
+			pointerSurface = uintptr(activeWindow(pointerApp.targetHWND))
+		}
 		defer func() {
 			if err != nil || pointerApp == nil || pointerApp.retired.Load() {
 				return
@@ -649,7 +689,7 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 				return
 			}
 			o.mu.Lock()
-			pointerApp.Cursor = &AppPointer{X: cursor[0], Y: cursor[1], Sequence: m.nextPointer.Add(1), Action: req.Action}
+			pointerApp.Cursor = &AppPointer{X: cursor[0], Y: cursor[1], Sequence: m.nextPointer.Add(1), Action: req.Action, Surface: pointerSurface}
 			o.publishSnapshot()
 			o.mu.Unlock()
 			if m.OnChange != nil {
@@ -672,7 +712,22 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 		if inst == nil || inst.retired.Load() {
 			return nil, errors.New("app instance is closed")
 		}
-		return map[string]any{"phase": req.Phase}, inst.pointer.send(inst.targetHWND, req)
+		return map[string]any{"phase": req.Phase, "cursor": []float64{req.X, req.Y}}, inst.pointer.send(inst.targetHWND, req)
+	}
+	if req.Action == "stroke" {
+		inst, _ := m.instanceFor(o, req.App)
+		if inst == nil || inst.retired.Load() {
+			return nil, errors.New("app instance is closed")
+		}
+		if err := validateStroke(req); err != nil {
+			return nil, err
+		}
+		last := req.Points[len(req.Points)-1]
+		delivery := "processed"
+		if req.Stamp {
+			delivery = "brush-stamps"
+		}
+		return map[string]any{"points": len(req.Points), "cursor": last, "delivery": delivery}, inst.pointer.stroke(ctx, inst.targetHWND, req)
 	}
 	if req.Action == "resize" {
 		inst, _ := m.instanceFor(o, req.App)
@@ -698,6 +753,8 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 	switch req.Action {
 	case "flow":
 		return m.doFlow(ctx, o, req)
+	case "import", "export", "files":
+		return m.doFiles(ctx, o, req)
 	case "expect":
 		return m.expectValue(ctx, o.id, req)
 	case "snapshot":
@@ -706,9 +763,9 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 		return GetChildSessionStatus(), nil
 	case "session-enable":
 		return nil, errors.New("App Lab private desktops need no child-session setup; machine-wide provisioning is unavailable through an app connection")
-	case "list", "select", "launch", "attach", "close", "cancel-close", "force-close", "detach", "unannotate", "dock", "sync":
+	case "list", "select", "launch", "close", "cancel-close", "force-close", "unannotate":
 		return m.doRegistry(ctx, o, ownerID, req)
-	case "inspect", "annotate", "click", "type", "get", "wait", "exec", "focus":
+	case "diagnostics", "inspect", "annotate", "click", "type", "get", "wait", "exec", "focus":
 		if req.Action == "wait" {
 			return m.waitForControl(ctx, o, req)
 		}
@@ -747,11 +804,7 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		o.publishSnapshot()
 		o.mu.Unlock()
 		if retiring != nil {
-			if req.Action == "detach" {
-				detachInstance(retiring)
-			} else {
-				disposeInstance(retiring, true)
-			}
+			disposeInstance(retiring, true)
 		}
 		if changed != "" && m.OnChange != nil {
 			m.OnChange(ownerID, changed)
@@ -790,44 +843,6 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		}
 		return map[string]any{"marks": 0}, nil
 
-	case "attach":
-		if req.Target == "" {
-			return nil, fmt.Errorf("attach requires target window title or PID")
-		}
-		pid, _ := strconv.Atoi(req.Target)
-		titleQuery := req.Target
-		if pid > 0 {
-			titleQuery = ""
-		}
-		hwnd, title, err := findWindow(pid, titleQuery)
-		if err != nil {
-			return nil, err
-		}
-		pid = windowPID(hwnd)
-		for _, existing := range o.instances {
-			if existing.targetHWND == hwnd {
-				return nil, fmt.Errorf("window already attached as %s", existing.ID)
-			}
-		}
-		id := "a" + strconv.Itoa(int(m.nextInst.Add(1)))
-		inst := &instanceInternal{
-			Instance: Instance{
-				Mode: "compatibility",
-				ID:   id, Owner: ownerID, Label: o.label, Name: title, Title: title,
-				PID: pid, HWND: uintptr(hwnd), Active: true, StartedAt: time.Now(),
-			},
-			targetHWND: hwnd,
-			capCtx:     newCaptureContext(),
-		}
-		if err := claimWindow(inst); err != nil {
-			return nil, err
-		}
-		isolateWindow(hwnd, m.parentHWND)
-		o.instances[id] = inst
-		o.order = append(o.order, id)
-		o.active = id
-		changed = "attach"
-		return inst.Instance, nil
 	case "close":
 		inst := o.instances[activeID]
 		if inst == nil {
@@ -855,7 +870,7 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		inst.Closing = false
 		changed = "close-cancelled"
 		return map[string]any{"closing": false, "active": o.active}, nil
-	case "force-close", "detach":
+	case "force-close":
 		inst := o.instances[activeID]
 		if req.Action == "force-close" {
 			if !req.Confirm {
@@ -864,9 +879,6 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 			if inst != nil && !inst.canForceClose() {
 				return nil, errors.New("force close is only available for app processes Feather launched and owns; close or detach this window instead")
 			}
-		}
-		if inst != nil && req.Action == "detach" && inst.desktop != nil {
-			return nil, errors.New("private desktop apps cannot be detached; close them or launch with --mode compatibility")
 		}
 		if inst != nil {
 			retiring = inst
@@ -889,48 +901,6 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		changed = "close"
 		return map[string]any{"closed": activeID, "active": o.active}, nil
 
-	case "dock":
-		inst := o.instances[activeID]
-		if inst == nil {
-			return nil, fmt.Errorf("no active app instance")
-		}
-		if inst.desktop != nil {
-			return nil, errors.New("private desktop apps use the App Lab viewport; native docking requires --mode compatibility")
-		}
-		shouldDock := true
-		if req.Docked != nil {
-			shouldDock = *req.Docked
-		} else {
-			shouldDock = !inst.Docked
-		}
-		if shouldDock {
-			if req.Width <= 0 || req.Height <= 0 {
-				return nil, errors.New("dock requires positive width and height; use app request with width and height")
-			}
-			if m.parentHWND == 0 || inst.targetHWND == 0 {
-				return nil, errors.New("dock requires live Feather and app windows")
-			}
-			if m.parentHWND != 0 && inst.targetHWND != 0 {
-				if err := dockWindow(inst.targetHWND, m.parentHWND, int(req.X), int(req.Y), req.Width, req.Height); err != nil {
-					return nil, err
-				}
-				inst.Docked = true
-			}
-		} else {
-			if inst.Docked && inst.targetHWND != 0 {
-				_ = undockWindow(inst.targetHWND)
-				inst.Docked = false
-			}
-		}
-		return map[string]any{"docked": inst.Docked}, nil
-
-	case "sync":
-		inst := o.instances[activeID]
-		if inst != nil && inst.Docked && inst.targetHWND != 0 {
-			visible := req.Width > 0 && req.Height > 0
-			_ = syncWindowPos(inst.targetHWND, int(req.X), int(req.Y), req.Width, req.Height, visible)
-		}
-		return map[string]any{"ok": true}, nil
 	}
 	return nil, fmt.Errorf("unknown registry action %q", req.Action)
 }
@@ -996,17 +966,32 @@ func (m *Manager) doFrame(o *owner, req Request) (any, error) {
 		inst.capCtx = newCaptureContext()
 	}
 	revision := req.Revision
-	if req.Action == "screenshot" {
+	if req.Action == "screenshot" || req.Landmarks {
 		revision = ""
 	}
 	window := uintptr(activeWindow(inst.targetHWND))
 	registerWorkerDesktop(window, inst.desktop)
-	frame, err := inst.capCtx.captureFrame(window, quality, maxWidth, revision)
+	frame, err := inst.capCtx.captureFrameDelta(window, quality, maxWidth, revision, req.Action == "frame" && req.Patches)
 	if err != nil {
 		return nil, err
 	}
+	copyFrame := *frame
+	frame = &copyFrame
+	frame.Surface = window
+	frame.Cursor = nil
+	frame.Regions = nil
+	if req.Landmarks {
+		frame.Regions, err = frameRegions(frame)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	o.mu.Lock()
+	if inst.Cursor != nil && inst.Cursor.Surface == window {
+		cursor := *inst.Cursor
+		frame.Cursor = &cursor
+	}
 	if inst.Width != frame.NativeWidth || inst.Height != frame.NativeHeight {
 		inst.Width, inst.Height = frame.NativeWidth, frame.NativeHeight
 		o.publishSnapshot()
@@ -1091,6 +1076,9 @@ func (m *Manager) doScoped(ctx context.Context, o *owner, req Request) (any, err
 	// exec does not need the instance lock: it is a standalone shell command.
 	if req.Action == "exec" {
 		return m.doExec(ctx, o, req)
+	}
+	if req.Action == "diagnostics" {
+		return inst.desktop.startupSnapshot(), nil
 	}
 
 	if req.Action == "type" && !hasTarget(req) {
@@ -1256,7 +1244,20 @@ func (m *Manager) scopedType(ctx context.Context, inst *instanceInternal, req Re
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"typed": req.Text, "verified": true}, typeElement(ctx, inst.targetHWND, inst.PID, e, req.Text)
+	if err = typeElement(ctx, inst.targetHWND, inst.PID, e, req.Text); err != nil {
+		return nil, err
+	}
+	result := map[string]any{"typed": req.Text, "verified": true}
+	if req.Commit != "" {
+		if err = uiaFocus(ctx, uintptr(inst.targetHWND), e); err != nil {
+			return result, fmt.Errorf("text written; commit focus failed: %w", err)
+		}
+		if err = sendWindowKey(inst.targetHWND, req.Commit); err != nil {
+			return result, fmt.Errorf("text written; commit key failed: %w", err)
+		}
+		result["commit"], result["commitDelivery"] = req.Commit, "posted to field"
+	}
+	return result, nil
 }
 func (m *Manager) scopedGet(ctx context.Context, inst *instanceInternal, req Request) (any, error) {
 	e, err := resolveElement(inst, req, false)
@@ -1336,6 +1337,13 @@ func (m *Manager) waitForControl(ctx context.Context, o *owner, req Request) (an
 func (m *Manager) doExec(ctx context.Context, o *owner, req Request) (any, error) {
 	if req.Text == "" {
 		return nil, fmt.Errorf("exec requires command or script text")
+	}
+	inst, _ := m.instanceFor(o, req.App)
+	if inst == nil || inst.retired.Load() {
+		return nil, errors.New("no active app instance")
+	}
+	if value, handled, err := isolatedExec(ctx, inst.desktop, req); handled {
+		return value, err
 	}
 	shell := strings.ToLower(req.Shell)
 	var cmd *exec.Cmd

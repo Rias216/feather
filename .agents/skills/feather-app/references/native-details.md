@@ -4,15 +4,20 @@ Read only for lifecycle recovery, provider behavior, viewport gestures or script
 
 ## Target and verify
 
-Launch defaults to a private Windows desktop per instance: no taskbar window,
-no input-desktop switch, and a cursor independent of the system pointer.
-This isolates UI only; files, network, clipboard and user permissions remain
-shared. Use `launch --mode compatibility PATH [ARGS...]` for apps that require
-the normal desktop or reuse an existing process. Attach is compatibility mode.
-Private-desktop apps cannot be detached or natively docked. Use their viewport.
+Launch starts a separate process on a private desktop with a fresh profile,
+regular Windows file/network permissions. Chromium apps share the Windows
+clipboard for renderer sandbox compatibility; other apps block host clipboard
+access. The returned `isolation.clipboard` flag describes the actual app.
+Children and app exec remain owned by the private session. No VM is started.
+Use import/files/export for explicit file exchange; export before closing.
+--package DIR copies dependencies into a private writable installation. Chromium
+uses a fresh profile. Isolated is the only launch mode.
+Existing desktop windows cannot be attached; detach and native docking are
+unavailable. App Lab is a read-only viewer: people select previews or pause them,
+while the agent handles all application input, files, dialogs and lifecycle.
 Private desktops need no admin setup or Windows child sessions.
 Launched apps keep their instance ID through updater/splash window replacement
-in both modes. During a windowless transition, capture may report "changing
+inside isolation. During a windowless transition, capture may report "changing
 windows"; wait for controls and inspect again. Old refs, marks and HWNDs expire.
 `wait NAME` follows window replacement while waiting for the named control.
 If a preview shrinks to a title-bar-sized frame, inspect for an exposed Restore
@@ -20,7 +25,7 @@ or Maximize control and invoke it, then inspect again; minimized windows can
 report unusable control bounds. Controls may be ready before the first painted
 frame, so check a fresh capture before treating startup pixels as a failure.
 
-1. Launch or attach, then inspect. Always use `--app ID` when several apps exist.
+1. Launch, or list the agent's isolated apps, then inspect. Always use `--app ID` when several apps exist.
 2. Prefer stable `id:ID` or exact `role:TYPE:NAME` across actions that replace
    controls. Use the fresh `ref:WORKER:ELEMENT` for ambiguous controls.
    Virtual controls may have no HWND, or many controls may share one. References
@@ -41,12 +46,10 @@ frame, so check a fresh capture before treating startup pixels as a failure.
 ## Commands
 
 ```text
-feather app launch [--mode isolated|compatibility] [--overview] [--ready TARGET] PATH [ARGS...]
-feather app attach TITLE|PID
+feather app launch [--package DIR] [--overview] [--ready TARGET] PATH [ARGS...]
 feather app list
 feather app select ID
 feather app close [ID]
-feather app detach [ID]
 feather app --app ID inspect [--max N]
 feather app --app ID annotate
 feather app --app ID click TARGET

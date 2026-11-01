@@ -2,12 +2,34 @@ package apphost
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestFlowRejectsMalformedInputBeforeEarlierWrites(t *testing.T) {
+	for _, step := range []Request{
+		{Action: "type", Text: "before\x00after"},
+		{Action: "fill", Target: "id:101", Text: "before\x00after"},
+		{Action: "press", Key: "Typo+Delete"},
+		{Action: "press", Key: "Ctrl++S"},
+		{Action: "click", Coordinates: true, Button: "typo"},
+		{Action: "click", Coordinates: true, Clicks: 1000000000},
+		{Action: "move", X: math.NaN()},
+		{Action: "move", X: math.Inf(1)},
+		{Action: "move", X: -1},
+		{Action: "scroll", Delta: 1000000000},
+		{Action: "scroll", WheelDelta: 32768},
+	} {
+		req := Request{Steps: []Request{{Action: "fill", Target: "id:101", Text: "must not write"}, step}}
+		if err := validateFlow(req); err == nil {
+			t.Errorf("invalid trailing input accepted: %+v", step)
+		}
+	}
+}
 
 func TestFlowValidatesAllSteps(t *testing.T) {
 	for _, req := range []Request{{Action: "type", Via: "input"}, {Action: "click", Target: "Apply", Via: "guess"}, {Action: "click", Via: "input"}} {

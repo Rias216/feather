@@ -3,6 +3,7 @@
 package apphost
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -28,14 +28,17 @@ var (
 
 var workerDesktops sync.Map // HWND -> desktop name
 
-// A private desktop isolates UI, not filesystem/network permissions. A job
-// owns the entire process tree, including launchers and secondary windows.
+// Every hosted app runs on a private desktop. A job owns its entire process
+// tree, including launchers and secondary windows.
 type privateDesktop struct {
-	name    string
-	handle  uintptr
-	job     windows.Handle
-	profile string // only the temporary profile generated for this launch
-	once    sync.Once
+	name      string
+	handle    uintptr
+	job       windows.Handle
+	isolation *privateWorkspace
+	trace     *appStartupTrace
+	accessMu  sync.Mutex // protects process creation against resource disposal
+	closed    bool
+	once      sync.Once
 }
 
 func (d *privateDesktop) close() {
@@ -43,6 +46,9 @@ func (d *privateDesktop) close() {
 		return
 	}
 	d.once.Do(func() {
+		d.accessMu.Lock()
+		defer d.accessMu.Unlock()
+		d.closed = true
 		workerDesktops.Range(func(key, value any) bool {
 			if value == d.name {
 				workerDesktops.Delete(key)
@@ -59,9 +65,10 @@ func (d *privateDesktop) close() {
 			windows.CloseHandle(d.job) // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 		}
 		procCloseDesktop.Call(d.handle)
-		if d.profile != "" {
-			_ = os.RemoveAll(d.profile)
+		if d.trace != nil {
+			_ = d.trace.reader.Close()
 		}
+		d.isolation.close()
 	})
 }
 
@@ -78,13 +85,15 @@ func (d *privateDesktop) hasProcesses() bool {
 }
 
 func startHostedApp(path string, args []string, mode string) (*exec.Cmd, *privateDesktop, int, error) {
-	if mode == "compatibility" {
-		cmd := exec.Command(path, args...)
-		if err := cmd.Start(); err != nil {
-			return nil, nil, 0, err
-		}
-		go func() { _ = cmd.Wait() }()
-		return cmd, nil, cmd.Process.Pid, nil
+	return startHostedAppWithPackage(context.Background(), path, args, mode, "")
+}
+
+func startHostedAppWithPackage(ctx context.Context, path string, args []string, mode, packageDir string) (*exec.Cmd, *privateDesktop, int, error) {
+	if mode == "" {
+		mode = "isolated"
+	}
+	if mode != "isolated" {
+		return nil, nil, 0, fmt.Errorf("App Lab supports isolated launches only")
 	}
 	resolved, err := exec.LookPath(path)
 	if err != nil {
@@ -99,8 +108,22 @@ func startHostedApp(path string, args []string, mode string) (*exec.Cmd, *privat
 		return nil, nil, 0, err
 	}
 	d := &privateDesktop{name: "Feather-" + hex.EncodeToString(nonce[:])}
-	args, d.profile, err = privateLaunchArgs(resolved, args, mode)
+	original := resolved
+	d.isolation, err = createPrivateWorkspace()
+	if err == nil {
+		// Every app gets its own mutable installation copy. Regular Windows
+		// permissions must not let one app update another app's cached binary.
+		resolved, err = d.isolation.executable(ctx, resolved, packageDir)
+	}
+	if err == nil && isChromiumApp(original) {
+		err = d.isolation.prepareDiscordRuntime(resolved)
+	}
+	if err == nil {
+		args, err = d.isolation.launchArgs(original, args)
+	}
+	// Use the caller's normal desktop security for regular Windows processes.
 	if err != nil {
+		d.close()
 		return nil, nil, 0, err
 	}
 	name, _ := windows.UTF16PtrFromString(d.name)
@@ -120,37 +143,32 @@ func startHostedApp(path string, args []string, mode string) (*exec.Cmd, *privat
 		d.close()
 		return nil, nil, 0, err
 	}
-	commandLine := syscall.EscapeArg(resolved)
-	for _, arg := range args {
-		commandLine += " " + syscall.EscapeArg(arg)
+	// Job UI limits prevent Chromium from nesting its renderer sandbox jobs.
+	// Keep its sandbox and owning job; expose the shared clipboard accurately
+	// in isolation metadata. Native apps retain the clipboard restrictions.
+	if !d.isolation.chromium {
+		clipboardLimits := uint32(0x00000002 | 0x00000004)
+		if _, err = windows.SetInformationJobObject(d.job, windows.JobObjectBasicUIRestrictions, uintptr(unsafe.Pointer(&clipboardLimits)), uint32(unsafe.Sizeof(clipboardLimits))); err != nil {
+			d.close()
+			return nil, nil, 0, fmt.Errorf("protect desktop clipboard: %w", err)
+		}
 	}
-	line, err := windows.UTF16PtrFromString(commandLine)
+	var output *os.File
+	var input windows.Handle
+	d.trace, output, input, err = newAppStartupTrace()
+	if err != nil {
+		d.close()
+		return nil, nil, 0, fmt.Errorf("capture app startup: %w", err)
+	}
+	process, err := d.isolation.startProcess(resolved, args, "WinSta0\\"+d.name, []windows.Handle{d.job}, windows.Handle(output.Fd()), input)
+	_ = output.Close()
+	_ = windows.CloseHandle(input)
 	if err != nil {
 		d.close()
 		return nil, nil, 0, err
 	}
-	exe, _ := windows.UTF16PtrFromString(resolved)
-	desktop, _ := windows.UTF16PtrFromString("WinSta0\\" + d.name)
-	startup := windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{})), Desktop: desktop}
-	var process windows.ProcessInformation
-	if err = windows.CreateProcess(exe, line, nil, nil, false, windows.CREATE_SUSPENDED, nil, nil, &startup, &process); err != nil {
-		d.close()
-		return nil, nil, 0, err
-	}
-	defer windows.CloseHandle(process.Thread)
-	if err = windows.AssignProcessToJobObject(d.job, process.Process); err == nil {
-		_, err = windows.ResumeThread(process.Thread)
-	}
-	if err != nil {
-		windows.TerminateProcess(process.Process, 1)
-		windows.CloseHandle(process.Process)
-		d.close()
-		return nil, nil, 0, err
-	}
-	go func() {
-		windows.WaitForSingleObject(process.Process, windows.INFINITE)
-		windows.CloseHandle(process.Process)
-	}()
+	windows.CloseHandle(process.Thread)
+	d.trace.watch(process.Process)
 	return nil, d, int(process.ProcessId), nil
 }
 

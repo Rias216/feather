@@ -1,4 +1,99 @@
-# Shared App Lab agent validation — 6 October 2026
+# App Lab agent validation
+
+The [31 October evaluation](app-lab-model-evaluation.md) records real AGY
+sessions, explicit file exchange, independent UI/byte verification and OpenCode
+quota failures under the former AppContainer policy. Current App Lab uses a
+private desktop and fresh profiles with normal Windows file/network permissions.
+See [private workspace validation](app-lab-isolation.md) for current behavior.
+The historical runs below demonstrate MCP interaction under earlier policies.
+
+## MCP rework — 29 October 2026
+
+The agent interface now uses a single typed MCP `app` tool. New AGY/OpenCode
+panes connect automatically. Launch/flow return compact native controls;
+screenshots return MCP images; stopped flows preserve partial evidence and
+fresh state. Stdio and authenticated Streamable HTTP use the same owner-scoped
+backend. The CLI, private desktops and manual preview controls remain available.
+See [the interface and connection details](app-lab-mcp.md).
+
+Fresh conversations controlled GitHub Desktop using disposable profiles and
+repositories with local bare origins. Only UI operations were allowed to change
+the repository; read-only Git checks were allowed. Setup was outside timing.
+The harness independently checked a new commit with the requested subject,
+a clean working tree, and equality of local HEAD with the **actual bare origin's**
+`refs/heads/main`. Transcript review confirmed commit/push used native MCP flows.
+
+| Run | Model | Seconds | All tool calls | Result |
+| --- | --- | ---: | ---: | --- |
+| Current CLI baseline, AGY | Gemini 3.8 Flash High | 75.07 | 6 | Verified |
+| Initial 8-tool MCP interface, AGY | Gemini 3.8 Flash High | 133.21 | 18 | Verified; six schema-file reads |
+| Initial MCP, OpenCode | Nemotron 3.5 Lightning Free | 309.98 | 57 | Failed; repeated Python in JavaScript runner, deadline reached |
+| Initial 8-tool MCP interface, OpenCode | Beam Free | 42.73 | 15 | Verified |
+| Consolidated MCP, AGY | Gemini 3.8 Flash High | 87.96 | 14 | Verified |
+| Consolidated MCP, OpenCode | Beam Free | 31.31 | 9 | Verified |
+| Final interface, AGY | Gemini 3.8 Flash High | **72.53** | **11** | Verified; 3 MCP calls |
+| Final interface, OpenCode | Beam Free | **41.23** | **10** | Verified; 5 MCP calls, zero tool errors |
+
+The final pair ran concurrently with separate owners/profiles/repositories.
+Both evaluated MCP manifest SHA-256
+`cc38358d1f967930d5ac25803bf36f2b62cd44ea5d018eb48ebe2c06fe013050`.
+The public interface and instructions are saved as `evaluated-mcp.json` beside
+each final transcript. AGY conversation `ac6209e2-e074-4a1d-a46a-a120df9338ec`
+produced local/remote head `9365e1679c60573790e039e84f8260d4122b4c02`.
+OpenCode session `ses_e78e80082ffePqWr34ME6IhmOe` produced
+`e9d0bd99985182be51cb968d62366da52defbdf3`.
+
+Consolidating the interface removed four separate AGY schema reads. MCP also
+removes CLI discovery/JSON piping from UI actions. These small samples do not
+establish a general speedup: AGY timing still overlaps the CLI baseline and
+reasoning/read-only verification dominate many runs. Beam succeeded on the
+installed OpenCode 2.1.0; Nemotron's JavaScript-runner failure is retained rather
+than counted as a runtime success. Feather does not change the user's model or
+automatically switch providers. Initial OpenCode failure metrics predated the
+parser fix for errors nested inside a completed `execute` result; its original
+`failedTools:0` is not evidence of an error-free run.
+
+Raw evidence is under ignored `.qa/app-lab-redesign/`, including all failed
+and superseded runs. The evaluation now owns its Windows process tree so a
+timed-out CLI shim cannot leave private servers, test windows or MCP helpers
+running after it exits.
+
+Current runtime validation includes HTTP authentication/Host/Origin checks,
+protocol negotiation, concurrent stdio calls and cancellation, whole-flow
+validation, partial-error evidence, native Unicode fill/read-back, delayed
+readiness, direct JPEG image decoding, cross-owner rejection, window handoff,
+app coexistence, close/profile persistence and viewport gestures. The live
+Windows suite passed with the GitHub Desktop checks enabled. An earlier gesture
+run observed a global-pointer change; three focused repeats and the full native
+rerun passed unchanged. No tests were weakened or disabled.
+
+Final checks passed: `go test -count=1 -p 1 ./...`, the live Windows suite with
+GitHub Desktop enabled, and `git diff --check`. The release binary was rebuilt
+and its stdio initialize/tools-list handshake verified. The installed AGY entry
+was restored to `bin/feather.exe app mcp`, without credential environment values.
+
+Reproduce with fresh output directories (PowerShell, repository root):
+
+```powershell
+& scripts/build-native.ps1
+go build -o .qa/feather-app-agent.exe ./scripts/app-lab-agent
+& .qa/feather-app-agent.exe -out .qa/NEW-agy -agent agy -transport mcp `
+  -github "$env:LOCALAPPDATA/GitHubDesktop/GitHubDesktop.exe"
+& .qa/feather-app-agent.exe -out .qa/NEW-opencode -agent opencode -transport mcp `
+  -model opencode/beam-free `
+  -github "$env:LOCALAPPDATA/GitHubDesktop/GitHubDesktop.exe"
+```
+
+`-transport cli` retains the previous baseline workflow. Installed AGY and
+OpenCode credentials/providers are used; app profiles and Git identities are
+disposable, and no real remote is pushed. AGY's managed MCP entry points at the
+evaluation helper while testing; launching a new AGY pane in Feather restores
+its entry to the installed helper. Local origins exclude authentication,
+network and signing delays. These tests do not prove every inaccessible canvas
+or every agent/model will work; native semantics still depend on the app's
+accessibility provider.
+
+## Shared validation — 6 October 2026
 
 ## Follow-up review: remaining agent round trips
 

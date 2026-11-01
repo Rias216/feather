@@ -2,6 +2,7 @@ package apphost
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,14 +18,14 @@ import (
 const AppHelp = `feather app [--connection FILE] [--app ID] <command>
 
   Apps
-    launch [--mode isolated|compatibility] [--overview] [--ready TARGET] [--text] PATH [ARGS...]
+    mcp                    serve native App Lab tools over MCP stdio
+    launch [--package DIR] [--overview] [--ready TARGET] [--text] PATH [ARGS...]
                           start in App Lab; --overview waits for compact controls
-    attach TITLE|PID       attach to an existing window by title substring or PID
     list [--full]          list apps; --full includes cached control trees
     connections            list saved endpoint paths without credentials
+    diagnostics            read bounded app output and process status
     select ID              make an instance active
     close [ID]             close an app instance
-    detach [ID]            restore an attached window without closing it
     cancel-close [ID]      clear the closing notice after cancelling in the app
     force-close --confirm [ID] terminate an owned app, discarding unsaved work
 
@@ -55,17 +56,19 @@ const AppHelp = `feather app [--connection FILE] [--app ID] <command>
 
   Scripting & headless bridge
     exec [--shell SH] CMD  run a script (sh = powershell|pwsh|cmd)
+    files [DIR]           list private app files (relative to app data)
+    import HOST [APP]     copy a file into private app data; no overwrite
+    export APP HOST       save one app file to an explicit host path; no overwrite
     screenshot [FILE]      capture the application window frame to a file
-
-  Docking
-    dock true W H [X Y]    dock into a positive-size native rectangle
-    dock false            restore the isolated window's original placement
 
   Child sessions (Windows isolation)
     session-status         check Windows child session status
     session-enable         legacy standalone admin command (no app connection)
 
   guide                    display the complete guide
+
+  App Lab is an isolated-only workspace. The sidebar is a read-only live viewer;
+  agents open apps, control them and exchange files through these commands.
 `
 
 // parseTarget converts a positional target token into a handle, mark, or
@@ -136,6 +139,9 @@ func parseClickFlags(req *Request, flags []string) {
 	}
 }
 func CLI(args []string) error {
+	if len(args) == 1 && args[0] == "mcp" {
+		return MCP(os.Stdin, os.Stdout)
+	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		fmt.Print(AppHelp)
 		return nil
@@ -185,6 +191,25 @@ func CLI(args []string) error {
 	}
 
 	switch req.Action {
+	case "files":
+		if len(args) > 2 {
+			return fmt.Errorf("files accepts one relative app directory")
+		}
+		req.Path = arg(1)
+	case "import", "export":
+		if len(args) < 2 || len(args) > 3 || req.Action == "export" && len(args) != 3 {
+			return fmt.Errorf("use import HOST [APP], or export APP HOST")
+		}
+		req.Path, req.Destination = args[1], arg(2)
+		var err error
+		if req.Action == "import" {
+			req.Path, err = filepath.Abs(req.Path)
+		} else {
+			req.Destination, err = filepath.Abs(req.Destination)
+		}
+		if err != nil {
+			return err
+		}
 	case "flow":
 		if len(args) > 1 && args[1] == "--text" {
 			textResponse = true
@@ -264,9 +289,19 @@ func CLI(args []string) error {
 			switch args[1] {
 			case "--mode":
 				if len(args) < 3 {
-					return fmt.Errorf("launch --mode requires isolated or compatibility")
+					return fmt.Errorf("launch --mode accepts isolated only")
 				}
 				req.Mode = args[2]
+				args = append([]string{args[0]}, args[3:]...)
+			case "--package":
+				if len(args) < 3 || args[2] == "" {
+					return fmt.Errorf("launch --package requires an application directory")
+				}
+				folder, err := filepath.Abs(args[2])
+				if err != nil {
+					return err
+				}
+				req.Package = folder
 				args = append([]string{args[0]}, args[3:]...)
 			case "--overview":
 				req.Observe, req.Overview = true, true
@@ -287,10 +322,17 @@ func CLI(args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("launch requires executable path")
 		}
-		if req.Mode != "" && req.Mode != "isolated" && req.Mode != "compatibility" {
-			return fmt.Errorf("launch mode must be isolated or compatibility")
+		if req.Mode != "" && req.Mode != "isolated" {
+			return fmt.Errorf("App Lab supports isolated launches only")
 		}
 		req.Path = args[1]
+		if req.Package == "" && strings.ContainsAny(req.Path, `/\`) {
+			path, err := filepath.Abs(req.Path)
+			if err != nil {
+				return err
+			}
+			req.Path = path
+		}
 		if len(args) > 2 {
 			req.Args = args[2:]
 		}
@@ -304,6 +346,10 @@ func CLI(args []string) error {
 			fullList = true
 		} else if len(args) != 1 {
 			return fmt.Errorf("list accepts --full to include cached control trees")
+		}
+	case "diagnostics":
+		if len(args) != 1 {
+			return fmt.Errorf("diagnostics accepts no positional arguments; select an app with --app")
 		}
 	case "unannotate", "guide":
 	case "select":
@@ -682,6 +728,10 @@ func printSnapshot(raw []byte) error {
 
 // postAction sends one request to an apphost endpoint.
 func postAction(endpoint, token string, body []byte) (*http.Response, []byte, error) {
+	return postActionContext(context.Background(), endpoint, token, body)
+}
+
+func postActionContext(ctx context.Context, endpoint, token string, body []byte) (*http.Response, []byte, error) {
 	if endpoint == "" || token == "" {
 		return nil, nil, fmt.Errorf("no agent app connection; run this helper inside a Feather terminal")
 	}
@@ -691,7 +741,7 @@ func postAction(endpoint, token string, body []byte) (*http.Response, []byte, er
 		return nil, nil, fmt.Errorf("invalid local app connection")
 	}
 
-	r, err := http.NewRequest("POST", endpoint+"/action", bytes.NewReader(body))
+	r, err := http.NewRequestWithContext(ctx, "POST", endpoint+"/action", bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -700,13 +750,14 @@ func postAction(endpoint, token string, body []byte) (*http.Response, []byte, er
 
 	timeout := 30 * time.Second
 	var request Request
-	if json.Unmarshal(body, &request) == nil && request.Action == "wait" && request.TimeoutMs > 0 {
-		timeout = time.Duration(request.TimeoutMs)*time.Millisecond + 2*time.Second
+	if json.Unmarshal(body, &request) == nil {
+		timeout = appRequestTimeout(request) + time.Second
 	}
 	if timeout > 125*time.Second {
 		timeout = 125 * time.Second
 	}
-	client := &http.Client{Timeout: timeout}
+	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
 	resp, err := client.Do(r)
 	if err != nil {
 		return nil, nil, err

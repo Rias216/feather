@@ -3,6 +3,7 @@
 package apphost
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -87,10 +88,11 @@ func (p *pointerContext) send(root nativeHandle, req Request) error {
 		if req.Clicks >= 2 {
 			down = double
 		}
+		p.root, p.target, p.button, p.pt = hwnd, target, req.Button, pt
 		if err := postPointer(target, down, mask, pt); err != nil {
+			_ = p.release()
 			return err
 		}
-		p.root, p.target, p.button, p.pt = hwnd, target, req.Button, pt
 		return nil
 	}
 	if p.target == 0 {
@@ -106,6 +108,38 @@ func (p *pointerContext) send(root nativeHandle, req Request) error {
 	return postPointer(p.target, wmMouseMove, mask, pt)
 }
 
+// A private worker processes the complete path, optionally as brush stamps.
+// Keep a release target so a deadline-killed worker cannot leave a drag held.
+func (p *pointerContext) stroke(ctx context.Context, root nativeHandle, req Request) error {
+	if err := validateStroke(req); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.target != 0 {
+		return errors.New("pointer gesture already active")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	hwnd := uintptr(activeWindow(root))
+	for _, pt := range req.Points {
+		if err := validateMousePoint(hwnd, pt[0], pt[1]); err != nil {
+			return err
+		}
+	}
+	first := req.Points[0]
+	p.root = hwnd
+	p.target, p.pt = childAtPoint(hwnd, first[0], first[1])
+	p.button = req.Button
+	_, err := uiaCall(ctx, "stroke", map[string]any{"hwnd": hwnd, "points": req.Points, "button": req.Button, "stamp": req.Stamp, "spacing": req.Spacing})
+	if err != nil {
+		_ = p.release()
+	} else {
+		p.root, p.target, p.button = 0, 0, ""
+	}
+	return err
+}
 func sendWindowWheel(root nativeHandle, x, y float64, amount int, horizontal bool) error {
 	hwnd := uintptr(activeWindow(root))
 	if err := validateMousePoint(hwnd, x, y); err != nil {

@@ -107,7 +107,7 @@ func TestNativeReferencesUnicodeAndOwnership(t *testing.T) {
 	t.Log("verified Unicode, bounded inspection, timeout, stale refs and foreign HWND rejection")
 }
 
-func TestNativeAttachedWindowSurvivesCleanup(t *testing.T) {
+func TestNativeDesktopWindowCannotBeAttached(t *testing.T) {
 	if os.Getenv("FEATHER_SMOKE") != "1" {
 		t.Skip("set FEATHER_SMOKE=1")
 	}
@@ -123,7 +123,7 @@ func TestNativeAttachedWindowSurvivesCleanup(t *testing.T) {
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for hwnd == 0 {
-		hwnd, _, _ = findLaunchedWindow(cmd.Process.Pid, "notepad.exe", before)
+		hwnd, _, _ = findLaunchedWindow(cmd.Process.Pid, before)
 		if hwnd != 0 {
 			break
 		}
@@ -138,7 +138,7 @@ func TestNativeAttachedWindowSurvivesCleanup(t *testing.T) {
 	m := NewManager()
 	defer m.Close()
 	m.Register("attached-lifecycle", "tester")
-	if _, err := m.Do(ctx, "attached-lifecycle", Request{Action: "attach", Target: fmt.Sprint(windowPID(hwnd))}); err != nil {
+	if _, err := m.Do(ctx, "attached-lifecycle", Request{Action: "attach", Target: fmt.Sprint(windowPID(hwnd))}); err == nil {
 		t.Fatal(err)
 	}
 	m.Revoke("attached-lifecycle")

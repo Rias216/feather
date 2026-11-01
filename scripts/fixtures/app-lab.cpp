@@ -11,6 +11,7 @@ static int frame;
 static bool handoff;
 static bool handoffChild;
 static bool delayedEnable;
+static bool sizeBoundaries;
 static std::wstring closeProof;
 static bool dragging;
 static int wheelTotal, horizontalTotal;
@@ -44,6 +45,14 @@ static bool SpawnChild(const wchar_t* arguments) {
 }
 static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w, LPARAM l) {
     switch (message) {
+    case WM_GETMINMAXINFO:
+        if (sizeBoundaries) {
+            auto limits = reinterpret_cast<MINMAXINFO*>(l);
+            limits->ptMinTrackSize = {1, 1};
+            limits->ptMaxTrackSize = {8192, 8192};
+            return 0;
+        }
+        break;
     case WM_CREATE:
         CreateWindowW(L"STATIC", L"App Lab C++ fixture", WS_CHILD|WS_VISIBLE, 24, 20, 440, 26, window, nullptr, nullptr, nullptr);
         input = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL, 24, 64, 430, 30, window, (HMENU)101, nullptr, nullptr);
@@ -111,8 +120,26 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM w, LPARAM l
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
-    if (std::wstring(args).find(L"--close-proof=") == 0) closeProof = std::wstring(args).substr(14);
+    bool preview=std::wstring(args)==L"--preview";
+    HMODULE timerLibrary=preview ? LoadLibraryW(L"winmm.dll") : nullptr;
+    using TimerResolution=UINT(WINAPI*)(UINT);
+    if(timerLibrary) reinterpret_cast<TimerResolution>(GetProcAddress(timerLibrary,"timeBeginPeriod"))(1);
+    if (std::wstring(args).find(L"--delayed-proof=")==0) {
+        Sleep(1500);
+        wchar_t data[32768];DWORD length=GetEnvironmentVariableW(L"FEATHER_APP_DATA",data,32768);
+        if(length>0 && length<32768) {
+            auto path=std::wstring(data)+L"\\"+std::wstring(args).substr(16);
+            HANDLE file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+            if(file!=INVALID_HANDLE_VALUE){DWORD written;WriteFile(file,"late",4,&written,nullptr);CloseHandle(file);}
+        }
+        return 0;
+    }
+    if (std::wstring(args).find(L"--close-proof=") == 0) {
+        wchar_t expanded[32768];auto path=std::wstring(args).substr(14);
+        ExpandEnvironmentStringsW(path.c_str(),expanded,32768);closeProof=expanded;
+    }
     if (std::wstring(args)==L"--no-window") return 0;
+    sizeBoundaries=std::wstring(args)==L"--size-boundaries";
     if (std::wstring(args)==L"--spawn-child") {
         return SpawnChild(L"--child") ? 0 : 2;
     }
@@ -121,8 +148,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     cls.lpszClassName = L"FeatherAppLabFixture"; cls.hbrBackground = (HBRUSH)(COLOR_WINDOW+1);
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW); RegisterClassW(&cls);
     WNDCLASSW canvas=cls;canvas.lpfnWndProc=CanvasProc;canvas.lpszClassName=L"FeatherGestureCanvas";RegisterClassW(&canvas);
-    HWND window = CreateWindowW(cls.lpszClassName, std::wstring(args)==L"--delayed-child" ? L"App Lab replacement" : L"App Lab C++ fixture", WS_OVERLAPPEDWINDOW,
-        40, 40, 510, 310, nullptr, nullptr, instance, nullptr);
+    // Caption buttons enforce a minimum width even with custom tracking limits.
+    // Keep boundary tests undecorated so they exercise exact client dimensions.
+    DWORD style = sizeBoundaries ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+    HWND window = CreateWindowW(cls.lpszClassName, std::wstring(args)==L"--delayed-child" ? L"App Lab replacement" : L"App Lab C++ fixture", style,
+        40, 40, preview ? 1280 : 510, preview ? 720 : 310, nullptr, nullptr, instance, nullptr);
     if (!window) return 1;
     if (std::wstring(args)==L"--delayed-enable") {
         delayedEnable=true;
@@ -134,5 +164,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
         handoff=true; handoffChild=std::wstring(args)==L"--handoff-child"; SetTimer(window, 2, 1500, nullptr);
     }
     MSG msg; while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    if(timerLibrary) { reinterpret_cast<TimerResolution>(GetProcAddress(timerLibrary,"timeEndPeriod"))(1); FreeLibrary(timerLibrary); }
     return 0;
 }

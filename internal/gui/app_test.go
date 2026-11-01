@@ -2,6 +2,7 @@ package gui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Rias216/feather/internal/apphost"
 	"github.com/Rias216/feather/internal/config"
@@ -14,14 +15,9 @@ func TestAppSelectionAndWidth(t *testing.T) {
 	s := sessions.Active()
 	b := &bridge{sessions: sessions, appQueue: make(chan appJob, 8)}
 
-	b.apply(inbound{T: "appSelect", Session: s.App.ID, Owner: "AgentAlpha"})
-	if s.AppOwner != "AgentAlpha" {
-		t.Fatalf("expected AppOwner to be AgentAlpha, got %q", s.AppOwner)
-	}
-
-	b.apply(inbound{T: "appSelect", Session: s.App.ID, Owner: "AgentBeta", App: "a1"})
-	if s.AppOwner != "AgentBeta" {
-		t.Fatalf("expected AppOwner to be AgentBeta, got %q", s.AppOwner)
+	b.apply(inbound{T: "appSelect", Session: s.App.ID, Owner: "AgentAlpha", App: "a1"})
+	if s.AppOwner != "" {
+		t.Fatal("preview selection changed agent ownership")
 	}
 
 	width := s.Cfg.Sidebar.Width
@@ -102,5 +98,21 @@ func TestAppSidebarClosesWhenAgentExits(t *testing.T) {
 	}
 	if s.Sidebar {
 		t.Fatalf("expected Sidebar to close when agent exits, but it stayed open")
+	}
+}
+
+func TestAppViewerRejectsControlActions(t *testing.T) {
+	sessions := core.NewSessions(config.Defaults(), core.NewNotifier())
+	defer sessions.Shutdown()
+	s := sessions.Active()
+	s.App.Register("agent", "agent")
+	b := &bridge{sessions: sessions, notifier: core.NewNotifier(), commands: make(chan func(), 8)}
+	var result map[string]any
+	b.emitEvent = func(_ string, value any) { result = value.(map[string]any) }
+	for _, action := range []string{"launch", "attach", "close", "force-close", "select", "pointer", "key", "type", "click", "resize", "inspect", "import", "export"} {
+		b.runAppJob(appJob{Manager: s.App, Message: inbound{T: "appAction", Session: s.App.ID, Owner: "agent", RequestID: "viewer", AppRequest: apphost.Request{Action: action}}, Deadline: time.Now().Add(time.Second)})
+		if result == nil || result["error"] == "" {
+			t.Fatal("viewer allowed control action", action, result)
+		}
 	}
 }

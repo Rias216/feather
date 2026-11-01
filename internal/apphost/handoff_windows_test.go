@@ -9,12 +9,12 @@ import (
 	"time"
 )
 
-func TestPrivateAndCompatibilityWindowHandoff(t *testing.T) {
+func TestPrivateWindowHandoff(t *testing.T) {
 	path := os.Getenv("FEATHER_LAB_FIXTURE")
 	if path == "" {
 		t.Skip("set FEATHER_LAB_FIXTURE")
 	}
-	for _, mode := range []string{"isolated", "compatibility"} {
+	for _, mode := range []string{"isolated"} {
 		for _, arg := range []string{"--handoff", "--handoff-child"} {
 			t.Run(mode+"/"+arg, func(t *testing.T) {
 				m := NewManager()

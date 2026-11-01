@@ -4,9 +4,11 @@
 
 | Category | Idea | Result and tradeoff |
 | --- | --- | --- |
-| Latency | Move first, refine after a pause | Input uses quality 70 previews up to 1280 px; after 2.5 seconds, quality 82 and up to 2048 px restore detail. Native coordinates stay accurate. |
-| Latency | Capture follows paint | One capture or decode at a time prevents an image queue and skipped paints when decoding is slow. Keyboard and pointer input keep their own lane. A failed/stalled decode requests fresh pixels. |
-| Performance | Let static apps rest | Idle unchanged frames settle at 1 Hz instead of 4 Hz: 75% fewer capture requests at the settled limit. Input wakes the preview immediately; autonomous changes can take up to a second to be noticed. Hidden views stop polling. |
+| Quality | Preserve displayed detail | Match the viewport's physical pixel width, up to 4096 px and the app's native width. Text-heavy frames and small updates use lossless PNG; high-color full frames use quality 90 JPEG, with size limits. Native cursor coordinates stay accurate. |
+| Latency | Capture follows paint | One capture or decode at a time prevents an image queue. Changing content targets up to 60 FPS, with processing headroom and natural backpressure from render/transport/decode time. Failed/stalled decodes request fresh pixels. Agent input keeps its own lane. |
+| Performance | Let static apps rest | Idle unchanged frames settle at 1 Hz instead of 4 Hz: 75% fewer capture requests at the settled limit. Agent cursor activity wakes the preview immediately; autonomous changes can take up to a second to be noticed. Hidden and paused views stop polling. |
+| Performance | Send only changed regions | Reusable pixel buffers find a changed rectangle. Lossless patches require the exact painted base revision; otherwise the worker sends a complete image. Dimensions, options, worker restart, decode failures and tab changes recover without retaining patch chains. |
+| Performance | Reuse native capture buffers | Persistent top-down DIBs avoid GDI+ staging copies. Crop and high-quality reduction share one native copy; idle frames skip encoding. GDI alpha bytes are normalized before PNG encoding so controls remain opaque. |
 | Performance | Keep the payload once | Removed the Go JSON encode/decode round trip over an already-decoded preview. A 256 KiB conversion benchmark dropped from 591,468 B/op to 80 B/op, and about 2.046 ms to 196 ns. Capture, JPEG encoding and final delivery still have their own costs. |
 | Performance | Search the snapshot, render a batch | Cache unchanged control-list renders; show 80 rows at a time while searching the entire returned snapshot. Additional rows are available on demand. |
 | Ease of use | App launch shelf | Remember six successful launches and their modes. One click reopens an app. New users can try Notepad. Failed launches retain the entered path. Closing the last app keeps the Lab open. |
@@ -55,11 +57,10 @@ These are design proposals, not implemented features or measured gains.
    Coalesce event bursts, keep a polling fallback, and bind notifications to the
    current window generation. Microsoft documents these event types and notes
    that callbacks can arrive after unsubscribe. [UIA events](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-eventsforclients).
-2. **Performance: send only changed regions.** Compare reusable pixel tiles and
-   transmit small changed rectangles against a known frame revision. Refresh the
-   whole frame when dimensions or the base revision differ. This is inspired by
-   the dirty/move rectangle strategy documented for DXGI; adopting DXGI itself
-   requires proving the App Lab's private and offscreen hosting behavior first.
+2. **Performance: evaluate GPU capture.** Changed rectangles now ship over the
+   existing window capture path. Adopting DXGI itself still requires proving the
+   App Lab's private desktop and offscreen behavior first; desktop-wide capture
+   cannot replace isolated window capture without that evidence.
    [Desktop Duplication API](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api).
 3. **Ease of use: reusable app workflows.** Save an app path, mode, fit setting
    and named native actions as a small workflow: "open editor, find project,
@@ -67,6 +68,63 @@ These are design proposals, not implemented features or measured gains.
    launch. Give users editable steps and a visible result for every action.
 
 ## Research and validation
+
+### Preview pipeline — 1 November 2026
+
+A real private-desktop C++ app (1264 × 681 client pixels), the Go preview bridge,
+and headless Chrome 156 painted a 639 × 344 canvas. Ten-second samples on an
+AMD Ryzen 5 2600 measured:
+
+| Measurement | Legacy preview settings | Current preview |
+| --- | ---: | ---: |
+| Canvas updates/second | 7.29 | 30.49 |
+| Image data, KiB/second | 73.89 | 25.47 |
+| Patch fraction of replies | 0% | 92.4% |
+| Renderer task time, ms/second | 30.45 | 99.01 |
+| Capture errors | 0 | 0 |
+| Requests/paints during settled pause | 0 / 0 | 0 / 0 |
+
+The baseline recreates the former 125 ms minimum interval, full-frame JPEG at
+quality 82, and 2048 px limit **on the current native capture code**. It is a
+controlled settings comparison, not a historical binary comparison. The current
+result is about 4.2 times as many canvas updates with 66% less image data. Native
+processing improved further in isolated experiments; those are not added to the
+settings comparison. Timing varies with source paint rate, app dimensions,
+content, CPU load and provider behavior. The 60 FPS target is a ceiling, not a
+guarantee. Canvas updates count successful draws, not physical monitor refreshes.
+Renderer task time covers the entire browser page and excludes the Go process,
+native worker, source app and GPU. Image byte counts exclude transport metadata.
+
+An additional run in the actual Wails/WebView2 window (Edge 156, fresh profile,
+487 × 262 canvas) measured 30.47 canvas updates/second through the desktop bridge.
+The button pixel check passed, the rendered app was visually inspected, and a
+settled pause produced zero further paints. The release executable and versioned
+native worker were rebuilt after verification. The full Go suite and race checks
+for `internal/apphost` and `internal/gui` passed.
+
+The stream has one outstanding frame, bounded full/patch payloads, and no patch
+history. Native tests reconstruct PNG patches pixel-for-pixel, verify opaque PNG
+pixels and JPEG fallback, and check that repeated resizes do not grow GDI object
+counts. Browser validation checks a visible button region so empty/transparent
+images cannot pass solely on frame counts. Frontend checks cover base revisions,
+identical patch bytes at different positions, tab/session/window replacement,
+hidden replies, failed/stalled decode, frame pacing and idle backoff.
+
+Reproduce from PowerShell (the benchmark launches only disposable apps/profiles):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-native.ps1 -OutputDirectory .qa/preview-native
+g++ -std=c++17 -municode -mwindows -static -o .qa/preview-fixture.exe scripts/fixtures/app-lab.cpp
+go test -c -o .qa/preview-server.exe ./internal/gui
+node scripts/benchmark-app-preview.cjs --server .qa/preview-server.exe --fixture .qa/preview-fixture.exe --native .qa/preview-native --seconds 10 --variant legacy --output .qa/app-preview-legacy.json
+node scripts/benchmark-app-preview.cjs --server .qa/preview-server.exe --fixture .qa/preview-fixture.exe --native .qa/preview-native --seconds 10 --output .qa/app-preview-performance.json
+```
+
+JSON results reference saved screenshots; original full/patch image payloads and
+server logs are saved beside them. Generated browser profiles are removed.
+Scaling uses [GDI HALFTONE](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-setstretchbltmode)
+with an explicit brush origin. Capturing remains in a separate disposable worker
+because [PrintWindow is synchronous](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-printwindow).
 
 The native inspector already uses cached UIA properties. Keep that existing
 batch retrieval approach rather than adding individual live property reads.

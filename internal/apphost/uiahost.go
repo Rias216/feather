@@ -203,7 +203,11 @@ func (u *uiaHost) call(ctx context.Context, line []byte) (map[string]any, error)
 	}
 }
 func uiaCall(ctx context.Context, method string, payload map[string]any) (map[string]any, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	budget := 10 * time.Second
+	if method == "stroke" {
+		budget = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	hwnd := uintptr(num(payload["hwnd"]))
 	if hwnd == 0 {
@@ -212,6 +216,9 @@ func uiaCall(ctx context.Context, method string, payload map[string]any) (map[st
 	purpose := "controls"
 	if method == "capture" {
 		purpose = "capture"
+	}
+	if method == "stroke" {
+		purpose = "input"
 	}
 	u := hostFor(hwnd, purpose)
 	select {
@@ -273,7 +280,7 @@ func boolValue(v any) bool {
 // The worker response is already decoded. Copy only its metadata and retain
 // the image string; encoding and decoding it again copies the entire preview.
 func nativeFrameResult(res map[string]any) *FrameResult {
-	return &FrameResult{
+	frame := &FrameResult{
 		Data:         str(res["data"]),
 		Width:        int(num(res["width"])),
 		Height:       int(num(res["height"])),
@@ -282,7 +289,12 @@ func nativeFrameResult(res map[string]any) *FrameResult {
 		Revision:     str(res["revision"]),
 		Unchanged:    boolValue(res["unchanged"]),
 		CaptureMs:    num(res["captureMs"]),
+		WorkMs:       num(res["workMs"]),
 	}
+	if patch, ok := res["patch"].(map[string]any); ok {
+		frame.Patch = &FramePatch{X: int(num(patch["x"])), Y: int(num(patch["y"])), Width: int(num(patch["width"])), Height: int(num(patch["height"])), BaseRevision: str(patch["baseRevision"])}
+	}
+	return frame
 }
 
 func stringList(v any) []string {
@@ -317,23 +329,25 @@ func uiaInspectDetailed(ctx context.Context, hwnd uintptr, pid, maxElements int)
 			continue
 		}
 		out = append(out, UIElement{
-			Ref:       str(m["ref"]),
-			ParentRef: str(m["parentRef"]),
-			Depth:     int(num(m["depth"])),
-			Offscreen: boolValue(m["offscreen"]),
-			Patterns:  stringList(m["patterns"]),
-			Mark:      int(num(m["mark"])),
-			ID:        str(m["id"]),
-			Name:      str(m["name"]),
-			Type:      str(m["type"]),
-			Value:     str(m["value"]),
-			X:         int(num(m["x"])),
-			Y:         int(num(m["y"])),
-			Width:     int(num(m["width"])),
-			Height:    int(num(m["height"])),
-			Enabled:   boolValue(m["enabled"]),
-			Handle:    uintptr(num(m["handle"])),
-			Class:     str(m["class"]),
+			Ref:        str(m["ref"]),
+			ParentRef:  str(m["parentRef"]),
+			Depth:      int(num(m["depth"])),
+			Offscreen:  boolValue(m["offscreen"]),
+			Patterns:   stringList(m["patterns"]),
+			Mark:       int(num(m["mark"])),
+			ID:         str(m["id"]),
+			Name:       str(m["name"]),
+			Type:       str(m["type"]),
+			Value:      str(m["value"]),
+			ValueKnown: m["valueKnown"] == true,
+			ReadOnly:   m["readOnly"] == true,
+			X:          int(num(m["x"])),
+			Y:          int(num(m["y"])),
+			Width:      int(num(m["width"])),
+			Height:     int(num(m["height"])),
+			Enabled:    boolValue(m["enabled"]),
+			Handle:     uintptr(num(m["handle"])),
+			Class:      str(m["class"]),
 		})
 	}
 	return out, boolValue(res["truncated"]), stringList(res["warnings"]), nil

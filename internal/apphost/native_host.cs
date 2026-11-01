@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
-using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -33,9 +32,12 @@ public static class FeatherNativeHost {
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr w, string text, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", SetLastError=true)] static extern IntPtr SendPointerTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr process);
     [DllImport("user32.dll", SetLastError=true)] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr parent, Point pt, uint flags);
+    [DllImport("user32.dll")] static extern int MapWindowPoints(IntPtr from, IntPtr to, ref Point point, uint count);
     [DllImport("user32.dll")] static extern IntPtr GetFocus();
     [DllImport("user32.dll", SetLastError=true)] static extern IntPtr SetFocus(IntPtr window);
     [DllImport("user32.dll", SetLastError=true)] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
@@ -45,6 +47,22 @@ public static class FeatherNativeHost {
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
     [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, uint operation);
+    [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, int sourceWidth, int sourceHeight, uint operation);
+    [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr dc, int mode);
+    [DllImport("gdi32.dll")] static extern bool SetBrushOrgEx(IntPtr dc, int x, int y, IntPtr previous);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr value);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr value);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool PatBlt(IntPtr dc, int x, int y, int width, int height, uint operation);
+    [DllImport("gdi32.dll")] static extern bool GdiFlush();
+    [DllImport("gdi32.dll")] static extern int SaveDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool RestoreDC(IntPtr dc, int state);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapInfo info, uint usage, out IntPtr pixels, IntPtr section, uint offset);
+    [StructLayout(LayoutKind.Sequential)] struct BitmapInfo {
+        public uint Size; public int Width,Height; public ushort Planes,BitCount;
+        public uint Compression,SizeImage; public int XPels,YPels; public uint Used,Important;
+    }
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
     static string S(Dictionary<string, object> r, string key) { object v; return r.TryGetValue(key, out v) && v != null ? Convert.ToString(v) : ""; }
@@ -55,25 +73,52 @@ public static class FeatherNativeHost {
         return r;
     }
     static Dictionary<string,object> LastFrame;
-    static Bitmap CaptureOuter, CaptureClient, CaptureScaled;
-    static byte[] CapturePixels;
-    static readonly SHA256 CaptureHash = new SHA256Cng();
+    static CaptureSurface CaptureOuter, CaptureClient, CaptureScaled;
+    static int[] CapturePixels, PreviousPixels;
+    static string CaptureSettings, CaptureRevision;
+    static long CaptureSequence;
     static readonly ImageCodecInfo JpegCodec = FindJpegCodec();
     static ImageCodecInfo FindJpegCodec() {
         foreach(var codec in ImageCodecInfo.GetImageEncoders()) if(codec.MimeType=="image/jpeg") return codec;
         throw new InvalidOperationException("JPEG encoder unavailable");
     }
-    static Bitmap CaptureBitmap(ref Bitmap bitmap, int width, int height) {
-        if(bitmap==null || bitmap.Width!=width || bitmap.Height!=height) {
-            if(bitmap!=null) bitmap.Dispose();
-            bitmap=new Bitmap(width,height,PixelFormat.Format32bppRgb);
+    // Persistent top-down DIBs expose the exact GDI pixels to comparison and
+    // encoding. GDI+ GetHdc/ReleaseHdc otherwise creates/copies staging bitmaps.
+    sealed class CaptureSurface : IDisposable {
+        public IntPtr DC,Pixels;
+        IntPtr handle,previous;
+        public Bitmap Image;
+        public CaptureSurface(int width,int height) {
+            try {
+                DC=CreateCompatibleDC(IntPtr.Zero);
+                var info=new BitmapInfo { Size=(uint)Marshal.SizeOf(typeof(BitmapInfo)),Width=width,Height=-height,Planes=1,BitCount=32 };
+                handle=CreateDIBSection(DC,ref info,0,out Pixels,IntPtr.Zero,0);
+                if(DC==IntPtr.Zero || handle==IntPtr.Zero || Pixels==IntPtr.Zero) throw new InvalidOperationException("preview buffer unavailable");
+                previous=SelectObject(DC,handle);
+                if(previous==IntPtr.Zero || previous==new IntPtr(-1)) throw new InvalidOperationException("preview buffer selection failed");
+                Image=new Bitmap(width,height,width*4,PixelFormat.Format32bppRgb,Pixels);
+            } catch { Dispose();throw; }
         }
-        return bitmap;
+        public void Dispose() {
+            if(Image!=null) { Image.Dispose();Image=null; }
+            if(DC!=IntPtr.Zero && previous!=IntPtr.Zero && previous!=new IntPtr(-1)) SelectObject(DC,previous);
+            if(handle!=IntPtr.Zero) { DeleteObject(handle);handle=IntPtr.Zero; }
+            if(DC!=IntPtr.Zero) { DeleteDC(DC);DC=IntPtr.Zero; }
+        }
+    }
+    static CaptureSurface CaptureBitmap(ref CaptureSurface surface, int width, int height) {
+        if(surface==null || surface.Image.Width!=width || surface.Image.Height!=height) {
+            if(surface!=null) surface.Dispose();
+            surface=null;
+            surface=new CaptureSurface(width,height);
+        }
+        return surface;
     }
     // PrintWindow is synchronous. Capture runs in a separate disposable worker
     // process, so the harness can enforce a deadline without wedging native UIA.
     static Dictionary<string,object> Capture(Dictionary<string,object> r) {
         var clock=Stopwatch.StartNew();
+        double renderMs=0;
         IntPtr window=new IntPtr(N(r,"hwnd")); Rect client;
         if (!GetClientRect(window,out client)) throw new InvalidOperationException("window unavailable for preview");
         int width=client.Right-client.Left,height=client.Bottom-client.Top;
@@ -82,52 +127,97 @@ public static class FeatherNativeHost {
         if(!GetWindowRect(window,out bounds) || !ClientToScreen(window,ref origin)) throw new InvalidOperationException("window bounds unavailable");
         int outerWidth=bounds.Right-bounds.Left,outerHeight=bounds.Bottom-bounds.Top;
         if(outerWidth<=0 || outerHeight<=0 || outerWidth>4096 || outerHeight>4096) throw new InvalidOperationException("invalid outer preview dimensions");
+        int quality=(int)N(r,"quality");if(quality<=0 || quality>100)quality=60;
+        int outWidth=(int)N(r,"maxWidth"); if(outWidth<=0 || outWidth>width)outWidth=width;
+        int outHeight=Math.Max(1,height*outWidth/width);
+        bool delta=S(r,"delta").Equals("True",StringComparison.OrdinalIgnoreCase);
         var full=CaptureBitmap(ref CaptureOuter,outerWidth,outerHeight);
-        var image=CaptureBitmap(ref CaptureClient,width,height);
-            using(var graphics=Graphics.FromImage(full)) {
-                graphics.Clear(Color.Black);
-                IntPtr dc=graphics.GetHdc();
+        var outputSurface=outWidth==width ? CaptureBitmap(ref CaptureClient,width,height) : CaptureBitmap(ref CaptureScaled,outWidth,outHeight);
+        var resized=outputSurface.Image;
+        PatBlt(full.DC,0,0,outerWidth,outerHeight,0x00000042); // BLACKNESS
+        var renderClock=Stopwatch.StartNew();
+        int saved=SaveDC(full.DC);
+        if(saved==0) throw new InvalidOperationException("preview DC state unavailable");
+        try { if(!PrintWindow(window,full.DC,2)) throw new InvalidOperationException("app cannot render preview"); }
+        finally { RestoreDC(full.DC,saved); }
+        renderMs=renderClock.Elapsed.TotalMilliseconds;
+        // PrintWindow can reset its DC origin. Crop explicitly, and perform
+        // high-quality area reduction in the same native copy when needed.
+        if(outWidth==width) {
+            if(!BitBlt(outputSurface.DC,0,0,width,height,full.DC,origin.X-bounds.Left,origin.Y-bounds.Top,0x00CC0020)) throw new InvalidOperationException("preview crop failed");
+        } else {
+            SetStretchBltMode(outputSurface.DC,4);SetBrushOrgEx(outputSurface.DC,0,0,IntPtr.Zero);
+            if(!StretchBlt(outputSurface.DC,0,0,outWidth,outHeight,full.DC,origin.X-bounds.Left,origin.Y-bounds.Top,width,height,0x00CC0020)) throw new InvalidOperationException("preview resize failed");
+        }
+        GdiFlush(); // Complete writes before reading the DIB's backing memory.
+            // Compare displayed RGB pixels directly. Reusable integer buffers avoid
+            // hashing/copying native-size pixels that never reach the viewer.
+            int pixelCount=outWidth*outHeight;
+            if(CapturePixels==null || CapturePixels.Length!=pixelCount) {
+                CapturePixels=new int[pixelCount];PreviousPixels=new int[pixelCount];CaptureSettings=null;
+            }
+            Marshal.Copy(outputSurface.Pixels,CapturePixels,0,pixelCount);
+            string settings=window+":"+width+":"+height+":"+quality+":"+outWidth+":"+delta;
+            bool sameSettings=CaptureSettings==settings;
+            int left=outWidth,top=outHeight,right=0,bottom=0;
+            if(sameSettings) {
+                for(int y=0,i=0;y<outHeight;y++) for(int x=0;x<outWidth;x++,i++) {
+                    // GDI does not define the reserved alpha byte.
+                    if(((CapturePixels[i]^PreviousPixels[i])&0x00ffffff)==0) continue;
+                    if(x<left)left=x;if(x>=right)right=x+1;
+                    if(y<top)top=y;if(y>=bottom)bottom=y+1;
+                }
+            } else { left=top=0;right=outWidth;bottom=outHeight; }
+            string baseRevision=CaptureRevision;
+            bool changed=right>left;
+            if(changed) CaptureRevision=Session+"-frame-"+(++CaptureSequence);
+            bool patch=delta && changed && sameSettings && S(r,"revision")==baseRevision &&
+                (long)(right-left)*(bottom-top)<(long)outWidth*outHeight/2 &&
+                (long)(right-left)*(bottom-top)<=262144;
+            if(changed || LastFrame==null || (S(r,"revision")!=CaptureRevision && LastFrame.ContainsKey("patch"))) {
+                // GDI leaves the fourth byte undefined. Normalize the backing
+                // pixels too, so PNG clones cannot interpret controls as transparent.
+                if(delta) {
+                    for(int i=0;i<pixelCount;i++) CapturePixels[i]|=unchecked((int)0xff000000);
+                    Marshal.Copy(CapturePixels,0,outputSurface.Pixels,pixelCount);
+                }
+                var region=new Rectangle(left,top,right-left,bottom-top);
+                Bitmap encoded=resized;
+                if(patch) encoded=resized.Clone(region,PixelFormat.Format32bppRgb);
                 try {
-                    if(!PrintWindow(window,dc,2)) throw new InvalidOperationException("app cannot render preview");
-                    // PrintWindow can reset a DC's viewport origin, so crop
-                    // explicitly. Reuse both buffers and use a GDI copy rather
-                    // than allocating/cloning or interpolating client pixels.
-                    using(var clientGraphics=Graphics.FromImage(image)) {
-                        IntPtr clientDC=clientGraphics.GetHdc();
-                        try { if(!BitBlt(clientDC,0,0,width,height,dc,origin.X-bounds.Left,origin.Y-bounds.Top,0x00CC0020)) throw new InvalidOperationException("preview crop failed"); }
-                        finally { clientGraphics.ReleaseHdc(clientDC); }
+                    // Lossless UI/text and small updates; high-color full frames
+                    // use JPEG to bound encoding work and transport for video/photos.
+                    var colors=new HashSet<int>();
+                    if(delta && !patch) {
+                        int step=Math.Max(1,pixelCount/2048);
+                        for(int i=0;i<pixelCount;i+=step) {
+                            colors.Add(CapturePixels[i]&0x00ffffff);
+                            if(colors.Count>1024)break;
+                        }
                     }
-                }
-                finally { graphics.ReleaseHdc(dc); }
-            }
-            var data=image.LockBits(new Rectangle(0,0,width,height),ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
-            int pixelCount=Math.Abs(data.Stride)*height;
-            if(CapturePixels==null || CapturePixels.Length!=pixelCount) CapturePixels=new byte[pixelCount];
-            byte[] pixels=CapturePixels;
-            try { Marshal.Copy(data.Scan0,pixels,0,pixels.Length); } finally { image.UnlockBits(data); }
-            for(int i=3;i<pixels.Length;i+=4) pixels[i]=255; // GDI does not define the reserved alpha byte.
-            int quality=(int)N(r,"quality");if(quality<=0 || quality>100)quality=60;
-            int outWidth=(int)N(r,"maxWidth"); if(outWidth<=0 || outWidth>width)outWidth=width;
-            int outHeight=Math.Max(1,height*outWidth/width);string revision;
-            revision=BitConverter.ToString(CaptureHash.ComputeHash(pixels)).Replace("-","")+":"+width+":"+height+":"+quality+":"+outWidth;
-            if(LastFrame==null || S(LastFrame,"revision")!=revision) {
-                Bitmap resized=image;
-                if(outWidth!=width) {
-                    resized=CaptureBitmap(ref CaptureScaled,outWidth,outHeight);
-                    using(var g=Graphics.FromImage(resized)) {
-                        g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
-                        g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-                        g.DrawImage(image,new Rectangle(0,0,outWidth,outHeight),new Rectangle(0,0,width,height),GraphicsUnit.Pixel);
-                    }
-                }
+                    bool png=delta && (patch || colors.Count<=1024);
                     using(var output=new MemoryStream()) {
-                        using(var options=new EncoderParameters(1)) { options.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)quality); resized.Save(output,JpegCodec,options); }
-                        LastFrame=Result("data","data:image/jpeg;base64,"+Convert.ToBase64String(output.ToArray()),"width",outWidth,"height",outHeight,"nativeWidth",width,"nativeHeight",height,"revision",revision);
+                        if(png) encoded.Save(output,ImageFormat.Png);
+                        if(png && !patch && output.Length>2*1024*1024) { png=false;output.SetLength(0); }
+                        if(!png) {
+                            int jpegQuality=quality;
+                            do {
+                                output.SetLength(0);
+                                using(var options=new EncoderParameters(1)) { options.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)jpegQuality); encoded.Save(output,JpegCodec,options); }
+                                jpegQuality-=15;
+                            } while(delta && output.Length>8*1024*1024 && jpegQuality>=30);
+                        }
+                        LastFrame=Result("data","data:image/"+(png?"png":"jpeg")+";base64,"+Convert.ToBase64String(output.GetBuffer(),0,(int)output.Length),"width",outWidth,"height",outHeight,"nativeWidth",width,"nativeHeight",height,"revision",CaptureRevision);
+                        if(patch) LastFrame["patch"]=Result("x",left,"y",top,"width",region.Width,"height",region.Height,"baseRevision",baseRevision);
                     }
+                } finally { if(patch)encoded.Dispose(); }
             }
+            CaptureSettings=settings;
+            var swap=PreviousPixels;PreviousPixels=CapturePixels;CapturePixels=swap;
             var reply=new Dictionary<string,object>(LastFrame);
-            if(S(r,"revision")==revision) { reply.Remove("data");reply["unchanged"]=true; }
+            if(S(r,"revision")==CaptureRevision) { reply.Remove("data");reply.Remove("patch");reply["unchanged"]=true; }
             reply["captureMs"]=Math.Round(clock.Elapsed.TotalMilliseconds,2);
+            reply["workMs"]=Math.Round(Math.Max(0,clock.Elapsed.TotalMilliseconds-renderMs),2);
             return reply;
     }
     static readonly AutomationProperty[] Availability = {
@@ -156,6 +246,7 @@ public static class FeatherNativeHost {
             AutomationElement.BoundingRectangleProperty, AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty }) c.Add(p);
         foreach (var p in Availability) c.Add(p);
         c.Add(ValuePattern.ValueProperty);
+        c.Add(ValuePattern.IsReadOnlyProperty);
         return c;
     }
     static string Remember(AutomationElement e) {
@@ -173,10 +264,6 @@ public static class FeatherNativeHost {
         for (int i=0;i<Availability.Length;i++)
             if (Object.Equals(e.GetCachedPropertyValue(Availability[i],true),true)) a.Add(PatternNames[i]);
         return a.ToArray();
-    }
-    static string CachedValue(AutomationElement e) {
-        object v=e.GetCachedPropertyValue(ValuePattern.ValueProperty,true);
-        return v as string ?? "";
     }
     static Dictionary<string, object> Inspect(Dictionary<string, object> r, AutomationElement root) {
         int max = (int)N(r,"max"); if (max<=0) max=300; max=Math.Min(max, 2000);
@@ -198,6 +285,7 @@ public static class FeatherNativeHost {
                 var bounds=Cached(e,AutomationElement.BoundingRectangleProperty);
                 var rect=bounds is System.Windows.Rect ? (System.Windows.Rect)bounds : System.Windows.Rect.Empty;
                 id=Remember(e);
+                object value=Cached(e,ValuePattern.ValueProperty);
                 items.Add(Result("ref",id,"parentRef",n.Item2,"depth",n.Item3,"mark",items.Count+1,
                     "id",Cached(e,AutomationElement.AutomationIdProperty) as string ?? "",
                     "name",Cached(e,AutomationElement.NameProperty) as string ?? "",
@@ -210,7 +298,8 @@ public static class FeatherNativeHost {
                     "y",double.IsInfinity(rect.Y)||double.IsNaN(rect.Y)?0:(int)(rect.Y-origin.Y),
                     "width",double.IsInfinity(rect.Width)||double.IsNaN(rect.Width)?0:(int)rect.Width,
                     "height",double.IsInfinity(rect.Height)||double.IsNaN(rect.Height)?0:(int)rect.Height,
-                    "value",CachedValue(e),"patterns",Capabilities(e)));
+                    "value",value as string ?? "","valueKnown",value is string,
+                    "readOnly",Object.Equals(Cached(e,ValuePattern.IsReadOnlyProperty),true),"patterns",Capabilities(e)));
             } catch(Exception ex) {
                 if(!ProviderFailure(ex)) throw;
                 if(id!="") Targets.Remove(id);
@@ -296,9 +385,82 @@ public static class FeatherNativeHost {
         var info=new GuiInfo();info.Size=(uint)Marshal.SizeOf(typeof(GuiInfo));
         if(!GetGUIThreadInfo(to,ref info) || info.Focus!=handle) throw new InvalidOperationException("private control focus did not persist after detaching input queue");
     }
+    // Complete paths without global input. Brushes that poll hardware button
+    // state need overlapping clicks, rather than a synthetic held drag.
+    static Dictionary<string,object> Stroke(Dictionary<string,object> r) {
+        if(!PrivateDesktop) throw new InvalidOperationException("stroke state requires a private desktop worker");
+        var root=new IntPtr(N(r,"hwnd"));
+        if(!IsWindowEnabled(root)) throw new InvalidOperationException("close the app dialog before drawing");
+        var points=new List<Point>();
+        foreach(object pair in (System.Collections.IEnumerable)r["points"]) {
+            var values=new List<double>();
+            foreach(object value in (System.Collections.IEnumerable)pair) values.Add(Convert.ToDouble(value));
+            if(values.Count!=2) throw new InvalidOperationException("stroke requires coordinate pairs");
+            points.Add(new Point { X=(int)values[0],Y=(int)values[1] });
+        }
+        if(points.Count<2 || points.Count>256) throw new InvalidOperationException("stroke requires 2 to 256 points");
+        Rect bounds;if(!GetClientRect(root,out bounds)) throw new InvalidOperationException("app bounds unavailable");
+        foreach(var pt in points) if(pt.X<0 || pt.Y<0 || pt.X>=bounds.Right || pt.Y>=bounds.Bottom) throw new InvalidOperationException("stroke point outside app client");
+        var first=points[0];var target=root;var local=first;
+        for(int i=0;i<32;i++) {
+            var child=ChildWindowFromPointEx(target,local,0);
+            if(child==IntPtr.Zero || child==target) break;
+            MapWindowPoints(target,child,ref local,1);target=child;
+        }
+        if(target!=root && !IsChild(root,target)) throw new InvalidOperationException("stroke target outside app");
+        bool pressed=false;Point current=first;
+        string button=S(r,"button");
+        uint down=button=="right"?0x0204u:button=="middle"?0x0207u:0x0201u;
+        uint up=down+1;
+        int mask=button=="right"?2:button=="middle"?16:1;
+        Action<uint,int,Point> post=(message,buttons,pt)=> {
+            MapWindowPoints(root,target,ref pt,1);
+            int packed=(ushort)pt.X|((ushort)pt.Y<<16);
+            UIntPtr result;
+            if(SendPointerTimeout(target,message,new IntPtr(buttons),new IntPtr(packed),2,500,out result)==IntPtr.Zero) throw new InvalidOperationException("private stroke processing timed out; inspect before retrying");
+        };
+        try {
+            FocusPrivateControl(target);
+            object stampValue;
+            bool stamp=r.TryGetValue("stamp",out stampValue) && Convert.ToBoolean(stampValue);
+            if(stamp) {
+                int spacing=(int)N(r,"spacing");if(spacing==0) spacing=2;
+                if(spacing<1 || spacing>16) throw new InvalidOperationException("invalid brush stamp spacing");
+                Action<Point> dab=pt=> {
+                    current=pt;
+                    pressed=true;post(down,mask,pt);
+                    post(up,0,pt);pressed=false;
+                };
+                dab(first);
+                for(int i=1;i<points.Count;i++) {
+                    Point a=points[i-1],b=points[i];
+                    int n=Math.Max(1,(int)Math.Ceiling(Math.Sqrt((double)(b.X-a.X)*(b.X-a.X)+(double)(b.Y-a.Y)*(b.Y-a.Y))/spacing));
+                    for(int j=1;j<=n;j++) {
+                        dab(new Point { X=a.X+(int)Math.Round((double)(b.X-a.X)*j/n),Y=a.Y+(int)Math.Round((double)(b.Y-a.Y)*j/n) });
+                    }
+                }
+                return Result("points",points.Count,"delivery","brush-stamps");
+            }
+            pressed=true;post(down,mask,first);Thread.Sleep(12);
+            for(int i=1;i<points.Count;i++) {
+                Point a=points[i-1],b=points[i];
+                int n=Math.Max(1,(int)Math.Ceiling(Math.Sqrt((double)(b.X-a.X)*(b.X-a.X)+(double)(b.Y-a.Y)*(b.Y-a.Y))/8));
+                for(int j=1;j<=n;j++) {
+                    current=new Point { X=a.X+(int)Math.Round((double)(b.X-a.X)*j/n),Y=a.Y+(int)Math.Round((double)(b.Y-a.Y)*j/n) };
+                    post(0x0200,mask,current);Thread.Sleep(4);
+                }
+            }
+            Thread.Sleep(12);
+            post(up,0,current);pressed=false;Thread.Sleep(12);
+            return Result("points",points.Count,"delivery","processed");
+        } finally {
+            if(pressed) { try { post(up,0,current); } catch {} }
+        }
+    }
     static Dictionary<string, object> Dispatch(Dictionary<string, object> r) {
         string method=S(r,"method"); if (method=="ping") return Result("pong",true);
         if(method=="capture") return Capture(r);
+        if(method=="stroke") return Stroke(r);
         RootHandle=new IntPtr(N(r,"hwnd"));
         if (!IsWindowEnabled(RootHandle)) { var popup=GetWindow(RootHandle,6); if(popup!=IntPtr.Zero) RootHandle=popup; }
         var root=AutomationElement.FromHandle(RootHandle);
@@ -370,7 +532,7 @@ public static class FeatherNativeHost {
         }
     }
     [MTAThread] public static void Main(string[] args) {
-		SetCurrentProcessExplicitAppUserModelID("Rias216.Feather");
+        SetCurrentProcessExplicitAppUserModelID("Rias216.Feather");
         if(args.Length==2 && args[0]=="--desktop") {
             PrivateDesktop=args[1].StartsWith("Feather-",StringComparison.Ordinal);
             IntPtr desktop=OpenDesktop(args[1],0,false,0x01ff);

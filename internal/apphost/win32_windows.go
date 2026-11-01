@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"golang.org/x/sys/windows"
 	"math"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -52,6 +51,16 @@ func enumerateWindows(parent uintptr, visit func(uintptr) uintptr) {
 	} else {
 		procEnumChildWindows.Call(parent, windowEnumerationCallback, key)
 	}
+}
+
+func enumerateThreadWindows(thread uintptr, visit func(uintptr) uintptr) {
+	windowEnumeration.Lock()
+	windowEnumeration.next++
+	key := windowEnumeration.next
+	windowEnumeration.visitors[key] = visit
+	windowEnumeration.Unlock()
+	defer func() { windowEnumeration.Lock(); delete(windowEnumeration.visitors, key); windowEnumeration.Unlock() }()
+	modUser32.NewProc("EnumThreadWindows").Call(thread, windowEnumerationCallback, key)
 }
 
 var (
@@ -273,9 +282,10 @@ func windowHandles() map[nativeHandle]bool {
 	return out
 }
 
-// Follow child processes and freshly created windows of the same executable.
-// Broker launchers such as calc.exe may exit before the real UI is created.
-func findLaunchedWindow(pid int, path string, before map[nativeHandle]bool) (nativeHandle, string, error) {
+// Follow only the launched process and its children. Single-instance apps can
+// hand off to a pre-existing desktop process, which may create a fresh window.
+// A new HWND or matching executable name does not make that process ours.
+func findLaunchedWindow(pid int, before map[nativeHandle]bool) (nativeHandle, string, error) {
 	if h, t, err := findWindowExcept(pid, "", before); err == nil {
 		return h, t, nil
 	}
@@ -288,11 +298,10 @@ func findLaunchedWindow(pid int, path string, before map[nativeHandle]bool) (nat
 	entry.Size = uint32(unsafe.Sizeof(entry))
 	type process struct {
 		id, parent int
-		name       string
 	}
 	var processes []process
 	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
-		processes = append(processes, process{int(entry.ProcessID), int(entry.ParentProcessID), strings.ToLower(windows.UTF16ToString(entry.ExeFile[:]))})
+		processes = append(processes, process{int(entry.ProcessID), int(entry.ParentProcessID)})
 	}
 	family := map[int]bool{pid: true}
 	for changed := true; changed; {
@@ -304,11 +313,10 @@ func findLaunchedWindow(pid int, path string, before map[nativeHandle]bool) (nat
 			}
 		}
 	}
-	name := strings.ToLower(filepath.Base(path))
 	var candidate nativeHandle
 	var title string
 	for _, p := range processes {
-		if !family[p.id] && p.name != name && !(name == "calc.exe" && (p.name == "win32calc.exe" || p.name == "calculatorapp.exe")) {
+		if !family[p.id] {
 			continue
 		}
 		if h, t, e := findWindowExcept(p.id, "", before); e == nil {
@@ -364,6 +372,10 @@ func (c *captureContext) captureOpts(hwnd uintptr, quality, maxWidth int) (*Fram
 }
 
 func (c *captureContext) captureFrame(hwnd uintptr, quality, maxWidth int, revision string) (*FrameResult, error) {
+	return c.captureFrameDelta(hwnd, quality, maxWidth, revision, false)
+}
+
+func (c *captureContext) captureFrameDelta(hwnd uintptr, quality, maxWidth int, revision string, delta bool) (*FrameResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -375,7 +387,7 @@ func (c *captureContext) captureFrame(hwnd uintptr, quality, maxWidth int, revis
 	c.handles[hwnd] = true
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	res, err := uiaCall(ctx, "capture", map[string]any{"hwnd": hwnd, "quality": quality, "maxWidth": maxWidth, "revision": revision})
+	res, err := uiaCall(ctx, "capture", map[string]any{"hwnd": hwnd, "quality": quality, "maxWidth": maxWidth, "revision": revision, "delta": delta})
 	if err != nil {
 		return nil, err
 	}
@@ -709,12 +721,16 @@ func sendTimeout(hwnd uintptr, msg uintptr, wParam uintptr, lParam uintptr, time
 }
 
 func typeDirect(h nativeHandle, text string) error {
+	chars, err := syscall.UTF16FromString(text)
+	if err != nil {
+		return fmt.Errorf("invalid app text: %w", err)
+	}
 	hwnd := uintptr(activeWindow(h))
 	if hwnd == 0 {
 		return errors.New("no window target")
 	}
 	target := keyboardTarget(hwnd)
-	for _, ch := range syscall.StringToUTF16(text)[:len(syscall.StringToUTF16(text))-1] {
+	for _, ch := range chars[:len(chars)-1] {
 		// PostMessage is non-blocking and works for queue-driven apps; fall
 		// back to a timeout-guarded SendMessage for controls (Notepad's Edit)
 		// that only handle synchronous delivery.
@@ -723,88 +739,6 @@ func typeDirect(h nativeHandle, text string) error {
 		}
 	}
 	return nil
-}
-
-func parseKeyCombo(combo string) ([]uintptr, uintptr) {
-	parts := strings.Split(strings.ToLower(combo), "+")
-	var modifiers []uintptr
-	var key uintptr
-
-	for i, part := range parts {
-		part = strings.TrimSpace(part)
-		if i < len(parts)-1 {
-			switch part {
-			case "ctrl", "control":
-				modifiers = append(modifiers, 0x11)
-			case "shift":
-				modifiers = append(modifiers, 0x10)
-			case "alt":
-				modifiers = append(modifiers, 0x12)
-			}
-		} else {
-			switch part {
-			case "enter", "return":
-				key = 0x0D
-			case "backspace":
-				key = 0x08
-			case "tab":
-				key = 0x09
-			case "escape", "esc":
-				key = 0x1B
-			case "space":
-				key = 0x20
-			case "delete":
-				key = 0x2E
-			case "left":
-				key = 0x25
-			case "up":
-				key = 0x26
-			case "right":
-				key = 0x27
-			case "down":
-				key = 0x28
-			case "home":
-				key = 0x24
-			case "end":
-				key = 0x23
-			case "pageup", "pgup":
-				key = 0x21
-			case "pagedown", "pgdn":
-				key = 0x22
-			case "insert", "ins":
-				key = 0x2D
-			case "f1":
-				key = 0x70
-			case "f2":
-				key = 0x71
-			case "f3":
-				key = 0x72
-			case "f4":
-				key = 0x73
-			case "f5":
-				key = 0x74
-			case "f6":
-				key = 0x75
-			case "f7":
-				key = 0x76
-			case "f8":
-				key = 0x77
-			case "f9":
-				key = 0x78
-			case "f10":
-				key = 0x79
-			case "f11":
-				key = 0x7A
-			case "f12":
-				key = 0x7B
-			default:
-				if len(part) == 1 {
-					key = uintptr(strings.ToUpper(part)[0])
-				}
-			}
-		}
-	}
-	return modifiers, key
 }
 
 // Modifier messages do not alter another process's keyboard state. Resolve
@@ -888,6 +822,40 @@ func activeWindow(root nativeHandle) nativeHandle {
 func childAtPoint(hwnd uintptr, x, y float64) (uintptr, point) {
 	pt := point{X: int32(x), Y: int32(y)}
 	target := hwnd
+	// WinForms menus are owned top-level windows, not child HWNDs. Route an
+	// explicit client point through this app's own popup before descending;
+	// otherwise a menu-item click can accidentally hit the canvas underneath.
+	var screen = pt
+	procMapWindowPoints.Call(hwnd, 0, uintptr(unsafe.Pointer(&screen)), 1)
+	thread, _, _ := procGetWindowThreadProcessId.Call(hwnd, 0)
+	var popup uintptr
+	enumerateThreadWindows(thread, func(candidate uintptr) uintptr {
+		if candidate == hwnd {
+			return 1
+		}
+		visible, _, _ := procIsWindowVisible.Call(candidate)
+		enabled, _, _ := procIsWindowEnabled.Call(candidate)
+		if visible == 0 || enabled == 0 || strings.EqualFold(controlClass(candidate), "tooltips_class32") {
+			return 1
+		}
+		owner, _, _ := procGetWindow.Call(candidate, 4) // GW_OWNER
+		for depth := 0; owner != 0 && owner != hwnd && depth < 32; depth++ {
+			owner, _, _ = procGetWindow.Call(owner, 4)
+		}
+		if owner != hwnd {
+			return 1
+		}
+		var bounds rect
+		if ok, _, _ := procGetWindowRect.Call(candidate, uintptr(unsafe.Pointer(&bounds))); ok != 0 && screen.X >= bounds.Left && screen.X < bounds.Right && screen.Y >= bounds.Top && screen.Y < bounds.Bottom {
+			popup = candidate
+			return 0
+		}
+		return 1
+	})
+	if popup != 0 {
+		procMapWindowPoints.Call(hwnd, popup, uintptr(unsafe.Pointer(&pt)), 1)
+		target = popup
+	}
 	for {
 		packed := uintptr(uint32(pt.X)) | (uintptr(uint32(pt.Y)) << 32)
 		child, _, _ := procChildWindowFromPointEx.Call(target, packed, 0) // CWP_ALL
@@ -992,6 +960,9 @@ func sendWindowScroll(h nativeHandle, x, y float64, delta int, horizontal bool) 
 	}
 	if delta == 0 {
 		return nil
+	}
+	if err := validateMousePoint(hwnd, x, y); err != nil {
+		return err
 	}
 	target, pt := childAtPoint(hwnd, x, y)
 	msg := uintptr(wmMouseWheel)

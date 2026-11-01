@@ -1,7 +1,7 @@
 # Native application controls
 
 Feather's App Lab tab uses Windows UI Automation patterns and explicit Win32 input.
-Agents use the bundled CLI or authenticated loopback JSON API. Control actions
+Agents use [MCP](app-lab-mcp.md), the bundled CLI or the authenticated loopback JSON API. Control actions
 do not use image recognition, global mouse/keyboard injection, or PowerShell.
 
 Each app has a resident MTA control worker. Inspection caches properties, bounds
@@ -10,9 +10,9 @@ virtual controls. Names must match exactly and ambiguous names are rejected.
 References expire when providers replace controls or workers restart. A failed
 write is never automatically replayed against another connection or old pixels.
 
-App Lab has Launch/Attach and searchable Read/Invoke/Set controls. Native
-controls work when an application's preview is unavailable. The frontend queues
-input in order and waits for acknowledgements. Backend queues separate apps,
+App Lab is a read-only live viewer. Agents launch and control isolated apps
+through their API, even when an application's preview is unavailable.
+Backend queues separate apps,
 input, capture, and scripting. Queued native actions honor caller deadlines.
 
 Capture uses a separate disposable process: PrintWindow can block indefinitely
@@ -37,31 +37,28 @@ Chromium browsers, known Electron apps and executables with adjacent
 `--disable-backgrounding-occluded-windows` and `--force-renderer-accessibility`,
 preserving caller-supplied options. The rendering option prevents Chromium from
 backgrounding occluded windows ([Chromium switch definition](https://chromium.googlesource.com/chromium/src/+/master/content/public/common/content_switches.cc)).
-Isolated launches also receive a unique temporary `--user-data-dir` unless one
-is explicitly supplied. Electron's singleton lock uses the user-data directory
+Isolated launches receive a unique private `--user-data-dir`; host overrides are
+rejected. Host profile overrides are rejected.
+Electron's singleton lock uses the user-data directory
 ([Electron implementation](https://github.com/electron/electron/blob/main/shell/browser/api/electron_api_app.cc)),
 so a private Windows desktop alone does not prevent GitHub Desktop from blocking
 or handing off to the user's desktop instance. Automatic profiles are removed
 after the owned job exits, including on failed launches and session cleanup.
-Sign-ins/settings start fresh and are temporary; saved files outside the profile
-remain. Explicit profiles are retained and compatibility launches are unchanged.
-Use a dedicated explicit profile to persist Lab settings without sharing the
-desktop app's singleton lock. Instances report `temporaryProfile` so the UI can
-explain the temporary settings lifetime.
-This applies to newly started processes. Attached or reused browser processes
-keep their original command line; use a separate `--user-data-dir` when an
-existing browser does not paint offscreen.
+Isolated sign-ins, settings and app files are disposable; export results before
+closing. Instances report `temporaryProfile` and their actual `isolation` boundary.
+Isolated is the only launch mode, and existing desktop windows cannot be attached.
 ValuePattern Set does not necessarily focus an input; target subsequent keys
 with its ref so UIA focus precedes posted key input.
 
 Launched applications retain their App Lab ID when an updater or splash window
-is replaced. Private mode follows only windows in the owned job; compatibility
-mode follows the launched process family and excludes pre-existing windows.
+is replaced. Only windows in the owned job are followed. App Lab is a read-only
+live viewer with local preview selection and pause/resume. It never sends app
+input; agents handle control, file exchange and lifecycle through their API.
 Old controls, marks, cursor and capture workers are cleared on handoff. Capture
 reports a window transition instead of disposing the app during the gap.
 This lifecycle behavior applies to any executable, independently of Electron
 runtime detection. A C++ fixture verifies a destroyed splash, windowless gap,
-replacement window and usable controls in both hosting modes.
+replacement window and usable controls inside isolation.
 The same checks cover child-process handoffs and a `wait` started before the
 replacement exists. App Lab clears cached controls, cursor, old preview and
 queued input when the HWND/PID changes. Viewport requests carry their expected
@@ -74,21 +71,29 @@ without credentials. Explicitly select the intended session using
 Inherited guide files can be old; `feather app guide` reads the bundled version.
 
 Native enumeration reuses a single Windows callback rather than allocating
-permanent callbacks on every launch poll. Docking requires positive dimensions:
-`feather app dock true WIDTH HEIGHT [X Y]`; `dock false` restores the window.
+permanent callbacks on every launch poll. Existing desktop windows cannot be
+attached, and isolated apps cannot detach or dock onto the host.
 
-Attached applications survive session cleanup with their position and styles
-restored. Explicit close sends WM_CLOSE to an attached app without force-killing
-it. Detach restores the window and releases it without closing it. Session
-cleanup closes applications launched by that session.
+## Isolation
 
-## Private desktops and compatibility mode
+`feather app launch PATH [ARGS...]` creates a separate Windows process on a
+private desktop with a fresh profile and clean environment. Apps and scripts
+have regular Windows file/network permissions. Focus and agent input remain on
+the private desktop; the process job owns the new process tree. Chromium apps
+share the Windows clipboard for renderer sandbox compatibility; other apps block
+host clipboard access. Launch metadata reports `isolation.clipboard`.
+Isolated is the only mode. No VM is started.
 
-- **Private desktop (default):** `feather app launch PATH [ARGS...]` creates a separate Windows desktop per app and starts the process there using `STARTUPINFO.lpDesktop`. It never switches the input desktop. Root windows, child windows and dialogs stay away from the user's taskbar and Alt+Tab. UIA and capture workers join the target desktop before initializing their providers. A job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` owns the process tree and cleans it up on close, session cleanup or harness exit. See [Windows desktop assignment](https://learn.microsoft.com/en-us/windows/win32/winstation/thread-connection-to-a-desktop).
-- **Compatibility:** `feather app launch --mode compatibility PATH [ARGS...]` retains the offscreen host on the interactive desktop. Attach always uses this mode. Window styles and taskbar suppression hide the root window; detach restores its original placement. Use this mode for apps that broker through existing desktop processes or cannot render on an inactive desktop. Private apps cannot detach or dock into Feather's native window.
-- **Scope:** Private desktops isolate UI, focus and input. They do not restrict file access, network, clipboard or the user's security token. No administrative setup or child-session enablement is required. Unsupported private launches fail without retrying on the interactive desktop.
-- **Dedicated sidebar cursor:** The APP viewport provides its own native virtual mouse cursor (`#app-cursor`) with click ripple animation (`#app-cursor-ripple`), position tracking, and hover coordinates. Moving or clicking via CLI (`feather app move X Y` / `feather app click X Y`) or UIA invoke updates the virtual cursor without hijacking the user's desktop mouse.
-- **Windows child sessions:** `session-status` is a legacy capability check; private-desktop hosting does not use child sessions. Administrative `session-enable` is unavailable through app connections. The standalone administrative CLI remains separate from App Lab hosting.
+Agents use `import HOST [APP]`, `files [DIR]` and `export APP HOST` for explicit
+copies without overwriting. Data and profiles are deleted on close, so export
+work first. `--package DIR` copies adjacent dependencies into a private writable
+installation. Existing desktop apps are never adopted. See
+[private workspace verification](app-lab-isolation.md).
+
+App Lab shows the agent's app previews and native cursor. Preview selection is
+local and pause/resume affects only the picture. There are no manual launch,
+file, inspector, input or lifecycle controls. Agent CLI/UIA actions update the
+cursor without moving the user's desktop pointer.
 
 ## Build and run
 
@@ -190,7 +195,7 @@ the new path and 51.01 ms for the previous worker; p95 was 79.51 vs 81.81 ms.
 These are local measurements, not a frame-rate guarantee. Win32 fixture checks
 cover client cropping, child-crossing drags, release/cancel, single button
 invocation, both wheel axes, resizing and independent system cursor position
-in both hosting modes. Frontend checks cover coalescing, fractional motion,
+inside isolation. Frontend checks cover coalescing, fractional motion,
 frame-decode coordinate alignment, fitting and bounded idle refresh.
 
 ## Antivirus findings

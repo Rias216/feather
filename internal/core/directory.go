@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"github.com/Rias216/feather/internal/apphost"
 	"github.com/Rias216/feather/internal/config"
 	"github.com/Rias216/feather/internal/tiling"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -106,6 +107,11 @@ func (s *Session) spawn(o SpawnOptions) (*Pane, error) {
 	}
 	o.Spec = spec
 	o.Spec.Env = env
+	if argv, err := apphost.ConfigureAgentMCP(spec.Argv, env); err != nil {
+		s.Say(Error, "App Lab MCP: %v", err)
+	} else {
+		o.Spec.Argv = argv
+	}
 	name := strings.TrimSuffix(strings.ToLower(filepath.Base(spec.Argv[0])), filepath.Ext(spec.Argv[0]))
 	if name == "claude" {
 		instruction := "Feather provides an isolated sidebar browser and native app runner for this agent. Read FEATHER_BROWSER_GUIDE or run FEATHER_BROWSER_HELPER with browser --help. Run FEATHER_APP_HELPER with app --help. Connection credentials are inherited; never print or share them."

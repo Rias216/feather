@@ -2,7 +2,9 @@
 
 App Lab can execute a short control program locally instead of asking an agent
 to inspect, act, and wait after every button press. Discover the controls once
-with `snapshot`, then send a sequence using `feather app --app ID flow FILE`.
+with `snapshot`, then send `app({action:"flow",app:"a1",steps:[...]})` through
+the [MCP interface](app-lab-mcp.md). Launch and flows return fresh controls by
+default. The equivalent CLI is `feather app --app ID flow FILE`.
 Piping JSON into `flow` also works. The HTTP API accepts the same object with
 `"action":"flow"`.
 

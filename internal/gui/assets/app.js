@@ -111,7 +111,6 @@ function setHidden(node, hidden) {
 const statusBar = document.getElementById("status");
 const composer = document.getElementById("composer");
 const overlay = document.getElementById("overlay");
-let forceCloseTarget = null;
 const probeHost = document.getElementById("probe");
 
 /** id -> { term, card, termEl, title, lastScroll, kind, frame, address, nav } */
@@ -994,7 +993,7 @@ function plateOutline(box, radius, steps = 10) {
 }
 
 function overviewBlocked(s) {
-  return !s || !!(s.palette || s.prompt || s.confirmation || forceCloseTarget || s.welcome || s.help?.length || directoryDialog.open || document.querySelector(".git-dialog-backdrop"));
+  return !s || !!(s.palette || s.prompt || s.confirmation || s.welcome || s.help?.length || directoryDialog.open || document.querySelector(".git-dialog-backdrop"));
 }
 
 function toggleOverview() {
@@ -3406,11 +3405,10 @@ statusBar.addEventListener("click", (e) => {
 // ---------------------------------------------------------------------------
 
 function drawOverlay(s) {
-  if (forceCloseTarget && (forceCloseTarget.session !== s.sidebar?.appSession || !(s.sidebar?.appInstances || []).some(app => app.id === forceCloseTarget.id))) forceCloseTarget = null;
-  const confirmation = forceCloseTarget ? { title: `Force close ${forceCloseTarget.name}?`, text: "This terminates the application and its child processes immediately. Unsaved changes will be lost.", confirmLabel: "Force close" } : s.confirmation;
+  const confirmation = s.confirmation;
   if (confirmation) {
     setHidden(overlay, false);
-    const action = forceCloseTarget ? "data-force-confirm" : "data-confirm";
+    const action = "data-confirm";
     if (paint(overlay, `<section class="panel confirmation" role="alertdialog" aria-modal="true" aria-labelledby="confirmation-title"><div class="panel-head"><b id="confirmation-title">${esc(confirmation.title)}</b></div><p>${esc(confirmation.text)}</p><div class="panel-foot"><button type="button" ${action}="cancel" data-confirmation-id="${esc(confirmation.id || "")}">Cancel</button><button type="button" class="confirmation-accept" ${action}="accept" data-confirmation-id="${esc(confirmation.id || "")}">${esc(confirmation.confirmLabel)}</button></div></section>`)) overlay.querySelector(`[${action}="cancel"]`)?.focus();
     return;
   }
@@ -3560,19 +3558,18 @@ function typingInChrome() {
   if (!at || at.classList?.contains("xterm-helper-textarea")) return false;
   if (at.closest?.("#browser-host") && !(state?.sidebar?.open && state.sidebar.tab === "browser")) return false;
   if (at.closest?.("#app-host") && !(state?.sidebar?.open && state.sidebar.tab === "app")) return false;
-  return !!at.closest?.("input,textarea,select,#browser-host,#app-host,#directory-dialog,#tile-menu,.tool,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,#side-tabrail button,button[data-tab],[data-window],[data-row],#rail button,#rail [data-session],[data-session-do],[data-session-close],[data-session-rename],#rail-resize,#side-resize,#status button,[data-confirm],[data-force-confirm]");
+  return !!at.closest?.("input,textarea,select,#browser-host,#app-host,#directory-dialog,#tile-menu,.tool,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,#side-tabrail button,button[data-tab],[data-window],[data-row],#rail button,#rail [data-session],[data-session-do],[data-session-close],[data-session-rename],#rail-resize,#side-resize,#status button,[data-confirm]");
 }
 
 document.addEventListener(
   "keydown",
   (e) => {
-    if ((state?.confirmation || forceCloseTarget) && e.key === "Escape") {
+    if ((state?.confirmation) && e.key === "Escape") {
       e.preventDefault(); e.stopPropagation();
-      if (forceCloseTarget) { forceCloseTarget = null; drawOverlay(state); appViewport.focus(); }
-      else send({ t: "confirm", confirm: false, confirmationId: state.confirmation.id });
+      send({ t: "confirm", confirm: false, confirmationId: state.confirmation.id });
       return;
     }
-    if ((state?.confirmation || forceCloseTarget) && e.key === "Tab") {
+    if ((state?.confirmation) && e.key === "Tab") {
       e.preventDefault(); e.stopPropagation();
       const choices = [...overlay.querySelectorAll("button")];
       const index = choices.indexOf(document.activeElement);
@@ -3594,7 +3591,7 @@ document.addEventListener(
     if (sessionRow && e.key === "F2" && !e.target.closest(".rail-rename")) {
       e.preventDefault(); e.stopPropagation(); beginSessionRename(sessionRow); return;
     }
-    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,.app-back,#side-tabrail button,button[data-tab],#side-head [data-cmd],#rail-collapse,[data-session-do],[data-session-close],[data-session-rename],#rail [data-session],.tool[data-do],#status button,[data-confirm],[data-force-confirm]");
+    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,.app-back,#side-tabrail button,button[data-tab],#side-head [data-cmd],#rail-collapse,[data-session-do],[data-session-close],[data-session-rename],#rail [data-session],.tool[data-do],#status button,[data-confirm]");
     if (navigation && (e.key === "Enter" || e.key === " ") && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       e.stopPropagation();
@@ -3633,7 +3630,6 @@ document.addEventListener(
       return;
     }
     if (MODIFIER_KEYS.has(e.key)) return;
-    if (forceCloseTarget) { e.preventDefault(); e.stopPropagation(); return; }
     if (typingInChrome()) return;
 
     // Terminal conventions: the plain chords belong to the program running in
@@ -3795,7 +3791,7 @@ cards.addEventListener(
 // An overlay is a modal thing, so it behaves like one: a row runs, the scrim
 // closes, and a click on the panel itself does neither.
 overlay.addEventListener("mousedown", (e) => {
-  if (e.target.closest("[data-confirm],[data-force-confirm]")) return;
+  if (e.target.closest("[data-confirm]")) return;
   e.preventDefault();
   const row = e.target.closest("[data-index]");
   if (row && state?.palette) {
@@ -3805,15 +3801,6 @@ overlay.addEventListener("mousedown", (e) => {
   if (!e.target.closest(".panel")) dismissOverlay();
 });
 overlay.addEventListener("click", (e) => {
-  const force = e.target.closest("[data-force-confirm]");
-  if (force) {
-    const target = forceCloseTarget;
-    forceCloseTarget = null;
-    if (target && force.dataset.forceConfirm === "accept" && target.session === appSession && appById(target.id)?.canForceClose) appSend({ action: "force-close", confirm: true }, target.id);
-    if (state) drawOverlay(state);
-    appViewport.focus();
-    return;
-  }
   const choice = e.target.closest("[data-confirm]");
   if (choice) send({ t: "confirm", confirm: choice.dataset.confirm === "accept", confirmationId: choice.dataset.confirmationId });
 });
@@ -3821,7 +3808,6 @@ overlay.addEventListener("click", (e) => {
 // Escape is what every overlay already listens for, so closing by clicking away
 // is the same gesture arriving from somewhere else.
 function dismissOverlay() {
-  if (forceCloseTarget) { forceCloseTarget = null; if (state) drawOverlay(state); return; }
   if (state?.confirmation) { send({ t: "confirm", confirm: false, confirmationId: state.confirmation.id }); return; }
   send({ t: "key", key: "Escape", ctrl: false, alt: false, shift: false, meta: false });
 }
@@ -4189,35 +4175,24 @@ Events.On("feather:browser", (event) => {
 });
 
 // ---------------------------------------------------------------------------
-// Native App Runner
+// App Lab — an isolated workspace operated by the agent, observed here.
 // ---------------------------------------------------------------------------
 
 appHost.innerHTML =
-  `<div class="app-strip">` +
-  `<button class="app-back" data-side-tab="tiles" aria-label="Back to sidebar" title="Back to sidebar — your apps stay open">${chromeIcon("back")}<span><span class="app-back-prefix">Back to </span>Sidebar</span></button>` +
-  `<button class="app-help side-icon" id="app-help-btn" aria-label="Toggle Guide" title="Toggle Guide">?</button>` +
-  `<button class="side-icon" id="app-inspect-btn" aria-label="Show app controls" title="Inspect app controls">${chromeIcon("select")}</button>` +
-  `<button id="app-fit-btn" class="app-fit" aria-pressed="false" title="Resize the app to fit this view, then follow changes to the view size">Fit app</button>` +
-  `<div class="app-tabs" id="agent-app-tabs"></div>` +
-  `<span id="app-stream-status" class="app-stream-status" title="Time to capture and receive the latest preview">Connecting</span>` +
+  `<header class="app-strip">` +
+  `<button class="app-back side-icon" data-side-tab="tiles" aria-label="Back to sidebar" title="Back to sidebar">${chromeIcon("back")}</button>` +
+  `<span class="app-heading">App Lab</span>` +
+  `<span id="app-stream-status" class="app-stream-status" role="status" hidden></span>` +
+  `<button id="app-preview-btn" class="app-preview-toggle" aria-label="Pause preview" aria-pressed="false" title="Pause preview" hidden></button>` +
+  `</header>` +
+  `<nav class="app-tabs" id="agent-app-tabs" aria-label="App previews" hidden></nav>` +
+  `<div class="app-view" id="app-viewport" tabindex="0" aria-label="Live app preview. Your agent controls this app.">` +
+  `<canvas id="app-canvas" hidden></canvas><img id="app-image" draggable="false" alt="Live view of the agent's app" hidden>` +
+  `<div class="app-blank" id="app-blank"></div>` +
+  `<div id="app-cursor" class="app-cursor" hidden aria-hidden="true"><svg class="app-cursor-arrow" viewBox="0 0 24 24" width="22" height="22"><path d="M4 2 L20 10 L12 13 L8 21 Z" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="app-cursor-badge" id="app-cursor-badge"></span></div>` +
+  `<div id="app-cursor-ripple" class="app-cursor-ripple" hidden aria-hidden="true"></div>` +
   `</div>` +
-  `<form id="app-open" class="app-open"><input id="app-open-target" placeholder="Executable, window title or PID" aria-label="Executable, window title or PID" required><select id="app-launch-mode" aria-label="App launch mode"><option value="isolated">Private desktop</option><option value="compatibility">Compatibility</option></select><button id="app-launch" type="submit">Launch</button><button id="app-attach" type="button" title="Attach an existing window in compatibility mode">Attach</button></form>` +
-  `<div id="app-recents" class="app-recents" aria-label="Recently launched apps"></div>` +
-  `<p id="app-isolation" class="app-isolation" role="status">Private desktop keeps windows, focus and input away from your desktop. Apps retain file and network access.</p>` +
-  `<div id="app-close-notice" class="app-close-notice" role="status" hidden><span>Close requested. Complete any Save or Cancel dialog in the preview.</span><button id="app-keep-open" type="button" title="Dismiss this notice after cancelling the close inside the application">Dismiss notice</button><button id="app-force-close" type="button">Force close…</button></div>` +
-  `<div class="app-view" id="app-viewport" tabindex="0" aria-label="Native application view">` +
-  `<canvas id="app-canvas" hidden></canvas>` +
-  `<img id="app-image" draggable="false" alt="App frame" hidden>` +
-  `<div id="app-pins"></div>` +
-  `<div class="app-blank" id="app-blank"></div>` + `<div id="app-cursor" class="app-cursor" hidden aria-hidden="true"><svg class="app-cursor-arrow" viewBox="0 0 24 24" width="22" height="22"><path d="M4 2 L20 10 L12 13 L8 21 Z" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="app-cursor-badge" id="app-cursor-badge"></span></div><div id="app-cursor-ripple" class="app-cursor-ripple" hidden aria-hidden="true"></div>` +
-  `</div>` +
-  `<section id="app-controls" hidden aria-label="Native controls">` +
-  `<div class="app-controls-head"><b>Controls</b><input id="app-control-search" type="search" placeholder="Find a control · Ctrl+Shift+F" aria-label="Find a native control"><button id="app-control-refresh" title="Refresh controls">Refresh</button></div>` +
-  `<p id="app-control-status" role="status" hidden></p>` +
-  `<div id="app-control-list"></div></section>` +
-  `<div class="app-feedback" id="app-feedback" role="status" hidden></div>` +
-  `<p id="app-note" hidden></p>` +
-  `<pre id="app-guide" hidden></pre>`;
+  `<footer class="app-caption"><span class="app-isolation" title="Separate apps and profiles on a private desktop, with regular Windows file and network access."><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>Private workspace</span><span id="app-agent-label"></span></footer>`;
 
 const appBack = appHost.querySelector(".app-back");
 const appViewport = appHost.querySelector("#app-viewport");
@@ -4226,248 +4201,56 @@ const appCtx = appCanvas ? appCanvas.getContext("2d") : null;
 const appImage = appHost.querySelector("#app-image");
 const appBlank = appHost.querySelector("#app-blank");
 const appTabsEl = appHost.querySelector("#agent-app-tabs");
-const appCloseNotice = appHost.querySelector("#app-close-notice");
-const appForceClose = appHost.querySelector("#app-force-close");
-appHost.querySelector("#app-keep-open").addEventListener("click", () => { if (activeApp) appSend({ action: "cancel-close" }); });
-appForceClose.addEventListener("click", () => {
-  const app = appById(activeApp);
-  if (!app?.canForceClose) return;
-  forceCloseTarget = { id: app.id, name: app.title || app.name || "application", session: appSession };
-  if (state) drawOverlay(state);
-});
-const appPins = appHost.querySelector("#app-pins");
 const appCursor = appHost.querySelector("#app-cursor");
 const appCursorBadge = appHost.querySelector("#app-cursor-badge");
 const appCursorRipple = appHost.querySelector("#app-cursor-ripple");
-const appFeedbackEl = appHost.querySelector("#app-feedback");
-const appNote = appHost.querySelector("#app-note");
-let appNoteAction = "";
-let appNoteTimer = 0;
-const appGuide = appHost.querySelector("#app-guide");
-const appHelpBtn = appHost.querySelector("#app-help-btn");
-const appInspectBtn = appHost.querySelector("#app-inspect-btn");
-const appControls = appHost.querySelector("#app-controls");
-const appControlList = appHost.querySelector("#app-control-list");
-const appControlSearch = appHost.querySelector("#app-control-search");
-const appControlStatus = appHost.querySelector("#app-control-status");
-const appControlRefresh = appHost.querySelector("#app-control-refresh");
-const appInspectionDetails = new Map();
-const appOpen = appHost.querySelector("#app-open");
-const appOpenTarget = appHost.querySelector("#app-open-target");
-const appLaunchMode = appHost.querySelector("#app-launch-mode");
-const appIsolation = appHost.querySelector("#app-isolation");
 const appStreamStatus = appHost.querySelector("#app-stream-status");
-const appFitBtn = appHost.querySelector("#app-fit-btn");
-const appFitSizes = new Map();
-let appFitTimer = 0;
-const appLaunch = appHost.querySelector("#app-launch");
-const appAttach = appHost.querySelector("#app-attach");
-const appRecentsEl = appHost.querySelector("#app-recents");
-const appRecentKey = "feather.appRecents";
-let appRecents = [];
-try {
-  const saved = JSON.parse(localStorage.getItem(appRecentKey) || "[]");
-  if (Array.isArray(saved)) appRecents = saved.filter((item) => typeof item?.path === "string" && item.path.trim() && item.path.length <= 4096 && ["isolated", "compatibility"].includes(item.mode)).slice(0, 6);
-} catch { /* Launch history is optional. */ }
-function renderAppRecents() {
-  paint(appRecentsEl, appRecents.length
-    ? `<span>Recent</span>` + appRecents.map((item, index) => `<button type="button" data-app-recent="${index}" title="${esc(item.path)} · ${item.mode === "isolated" ? "Private desktop" : "Compatibility"}"${appOpenRequest ? " disabled" : ""}>${esc(item.path.split(/[\\/]/).pop())}</button>`).join("")
-    : `<button type="button" data-app-starter${appOpenRequest ? " disabled" : ""}>Try Notepad</button><span>Or enter an app above</span>`);
-}
-function rememberAppLaunch(job) {
-  if (job?.action !== "launch") return;
-  appRecents = [job, ...appRecents.filter((item) => item.path !== job.path || item.mode !== job.mode)].slice(0, 6);
-  try { localStorage.setItem(appRecentKey, JSON.stringify(appRecents.map(({ path, mode }) => ({ path, mode })))); } catch { /* Optional history. */ }
-  renderAppRecents();
-}
-
-if (appHelpBtn) {
-  appHelpBtn.addEventListener("click", () => {
-    if (appGuide.hidden && !appGuide.textContent && state?.sidebar?.appGuide) {
-      appGuide.textContent = state.sidebar.appGuide;
-    }
-    setHidden(appGuide, !appGuide.hidden);
-  });
-}
-
-let activeApp = "";
-let previousApp = "";
-let appSession = "";
-let appSequence = 0;
-let appOwner = "";
-let appRequestedSelection = "";
-let appFrameTimer = 0;
-let appFrameTab = "";
-let appFrameRequest = "";
-let appFrameWatchdog = 0;
-let lastAppFrame = 0;
-let appShown = "";
-let appMarksShown = null;
-let appMarksGeometry = "";
-let appActivityTimer = 0;
-const appFrames = new Map();
-const appElements = new Map();
-const appFrameInfo = new Map();
-const appPaintedInfo = new Map();
-const appObservedActive = new Map();
-const appWindowIdentities = new Map();
-const appRequestWindows = new Map();
-const appInputQueue = [];
-let appInputRequest = "";
-let appInputWatchdog = 0;
-let appInputBlocked = false;
-let appGesture = null;
-let appHeldPointer = null;
-let appWheelRemainder = { x: 0, y: 0 };
-const appPointerSequences = new Map();
-let appCursorBadgeTimer = 0;
-let appDecodeJob = null;
-const appControlDrafts = new Map();
-const appControlPages = new Map();
-const appInspectRequests = new Map();
-
-function updateAppCursor(nativeX, nativeY, label = "", triggerRipple = false) {
-  if (!activeApp || appHost.hidden || !appCursor) return;
-  const target = (appCanvas && !appCanvas.hidden) ? appCanvas : appImage;
-  const rect = target.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return;
-  const info = appPaintedInfo.get(activeApp);
-  const imgW = info?.nativeWidth || target.width || target.naturalWidth || 800;
-  const imgH = info?.nativeHeight || target.height || target.naturalHeight || 600;
-  if (!imgW || !imgH) return;
-
-  const scaleX = rect.width / imgW;
-  const scaleY = rect.height / imgH;
-  const vpRect = appViewport.getBoundingClientRect();
-  const screenX = (rect.left - vpRect.left) + nativeX * scaleX;
-  const screenY = (rect.top - vpRect.top) + nativeY * scaleY;
-
-  appCursor.style.transform = `translate(${Math.round(screenX)}px, ${Math.round(screenY)}px)`;
-  if (label && appCursorBadge) {
-    appCursorBadge.textContent = label;
-    setHidden(appCursorBadge, false);
-    clearTimeout(appCursorBadgeTimer);
-    appCursorBadgeTimer = setTimeout(() => setHidden(appCursorBadge, true), 1600);
-  } else if (appCursorBadge) {
-    setHidden(appCursorBadge, true);
-  }
-  setHidden(appCursor, false);
-
-  if (triggerRipple && appCursorRipple) {
-    appCursorRipple.style.transform = `translate(${Math.round(screenX)}px, ${Math.round(screenY)}px)`;
-    setHidden(appCursorRipple, false);
-    appCursorRipple.classList.remove("active");
-    void appCursorRipple.offsetWidth;
-    appCursorRipple.classList.add("active");
-    setTimeout(() => setHidden(appCursorRipple, true), 400);
-  }
-}
-
-
+const appPreviewBtn = appHost.querySelector("#app-preview-btn");
+const appAgentLabel = appHost.querySelector("#app-agent-label");
+const appIsolationLabel = appHost.querySelector(".app-isolation");
+let activeApp = "", previousApp = "", appSession = "", appOwner = "", appPinnedApp = "";
+let appSequence = 0, appFrameTimer = 0, appFrameWatchdog = 0, lastAppFrame = 0;
+let appFrameTab = "", appFrameRequest = "", appShown = "";
+let appPreviewEnabled = true, appFrameInterval = 100, appDecodeJob = null, appCursorBadgeTimer = 0;
+let appBaseRevision = "", appWorkMs = 0;
+const appMotionInterval = 1000 / 60;
+const appFrames = new Map(), appFrameInfo = new Map(), appPaintedInfo = new Map();
+const appWindowIdentities = new Map(), appPointerSequences = new Map();
 const allApps = () => state?.sidebar?.appInstances || [];
-const appById = (id) => allApps().find((a) => a.id === id);
+const appById = (id) => allApps().find((app) => app.id === id);
 
-const appSend = (request, app = activeApp) => {
-  const owner = appById(app)?.owner || focusedOwner();
-  if (!owner) return;
-  const requestId = "app-" + ++appSequence;
-  const window = request.window || appById(app)?.hwnd || 0;
-  if (app && window) {
-    request = { ...request, window };
-    appRequestWindows.set(requestId, { app, window });
-    if (appRequestWindows.size > 128) appRequestWindows.delete(appRequestWindows.keys().next().value);
-  }
-  send({ t: "appAction", session: appSession, requestId, owner, appRequest: app ? { ...request, app } : request });
-  return requestId;
-};
-let appOpenRequest = "";
-let appOpenJob = null;
-renderAppRecents();
-function openNativeApp(action) {
-  const target = appOpenTarget.value.trim();
-  if (!target || appOpenRequest) return;
-  appOpenJob = { action, path: target, mode: appLaunchMode.value || "isolated" };
-  appOpenRequest = appSend({ action, ...(action === "launch" ? { path: target, mode: appOpenJob.mode } : { target }) }, "") || "";
-  appLaunch.disabled = appAttach.disabled = !!appOpenRequest;
-  appLaunch.textContent = appOpenRequest && action === "launch" ? "Launching…" : "Launch";
-  appAttach.textContent = appOpenRequest && action === "attach" ? "Attaching…" : "Attach";
-  renderAppRecents();
-  if (!appOpenRequest) appFeedback("Select an agent to open an app.");
-}
-appOpen.addEventListener("submit", (event) => { event.preventDefault(); openNativeApp("launch"); });
-appAttach.addEventListener("click", () => openNativeApp("attach"));
-appRecentsEl.addEventListener("click", (event) => {
-  const recent = event.target.closest("[data-app-recent]");
-  const item = recent ? appRecents[Number(recent.dataset.appRecent)] : event.target.closest("[data-app-starter]") ? { path: "notepad.exe", mode: "isolated" } : null;
-  if (!item || appOpenRequest) return;
-  appOpenTarget.value = item.path;
-  appLaunchMode.value = item.mode;
-  openNativeApp("launch");
-});
-
-// Inputs use a separate, acknowledged lane so click → text → shortcut stays
-// ordered without waiting for frame capture. Adjacent queued text is batched.
-function resetAppInput() {
-  cancelAppGesture();
-  appWheelRemainder = { x: 0, y: 0 };
-  appInputQueue.length = 0;
-  appInputRequest = "";
-  appInputBlocked = false;
-  clearTimeout(appInputWatchdog);
+function setAppStreamStatus(text) {
+  if (appStreamStatus.textContent !== text) appStreamStatus.textContent = text;
+  const status = text.toLowerCase();
+  if (appStreamStatus.dataset.status !== status) appStreamStatus.dataset.status = status;
 }
 
-function queueAppInput(request) {
-  if (!appFrameReady() || appInputBlocked) return;
-  const last = appInputQueue.at(-1);
-  if (request.action === "pointer" && request.phase === "move" && last?.request.action === "pointer" && last.request.phase === "move" && last.app === activeApp) {
-    last.request = request;
-  } else if (request.action === "scroll" && last?.request.action === "scroll" && last.app === activeApp && last.request.key === request.key && Math.abs(last.request.wheelDelta + request.wheelDelta) <= 32767) {
-    last.request = { ...request, wheelDelta: last.request.wheelDelta + request.wheelDelta };
-    if (!last.request.wheelDelta) appInputQueue.pop();
-  } else if (request.action === "type" && !request.ref && !request.mark && !request.handle && !request.elementId && last?.request.action === "type" && !last.request.ref && !last.request.mark && !last.request.handle && !last.request.elementId && last.app === activeApp && last.request.text.length + request.text.length <= 4096) {
-    last.request.text += request.text;
-  } else {
-    if (appInputQueue.length >= 256) {
-      appFeedback("App input is busy. Wait before sending more.");
-      return;
-    }
-    appInputQueue.push({ request, app: activeApp, session: appSession });
-  }
-  drainAppInput();
-}
-
-function drainAppInput() {
-  if (appInputRequest || appInputBlocked) return;
-  while (appInputQueue.length) {
-    const job = appInputQueue.shift();
-    if (job.session !== appSession || job.app !== activeApp || !appTargetReady()) continue;
-    appInputRequest = appSend(job.request, job.app) || "";
-    if (!appInputRequest) continue;
-    appInputWatchdog = setTimeout(() => {
-      // Never retry an input whose outcome is unknown, or overtake it.
-      appInputBlocked = true;
-      appInputQueue.length = 0;
-      cancelAppGesture();
-      appFeedback("App input timed out. Waiting for the application to respond.");
-    }, 6000);
-    return;
+function syncAppPlayback() {
+  const paused = !appPreviewEnabled;
+  appPreviewBtn.setAttribute("aria-pressed", String(paused));
+  appPreviewBtn.setAttribute("aria-label", paused ? "Resume preview" : "Pause preview");
+  appPreviewBtn.title = paused ? "Resume preview" : "Pause preview";
+  paint(appPreviewBtn, `<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">${paused ? '<path d="m5 3 8 5-8 5Z"/>' : '<path d="M5.5 3v10M10.5 3v10"/>'}</svg>`);
+  appHost.classList.toggle("preview-paused", paused);
+  if (paused) {
+    setAppStreamStatus("Paused");
+    setHidden(appCursor, true);
+    setHidden(appCursorRipple, true);
   }
 }
-
-function notifyAppActivity(delay = 100) {
-  appLastInteract = Date.now();
-  appFrameInterval = 16;
-  clearTimeout(appActivityTimer);
-  appActivityTimer = setTimeout(() => {
-    // A click or keypress should refresh promptly, but never stack a second
-    // timer behind the poll already waiting, and never send while one is
-    // still in flight.
-    if (appFrameTab) return;
-    clearTimeout(appFrameTimer);
-    appFrameTimer = 0;
+syncAppPlayback();
+appPreviewBtn.addEventListener("click", () => {
+  appPreviewEnabled = !appPreviewEnabled;
+  syncAppPlayback();
+  resetAppDecode();
+  appShown = "";
+  if (!appPreviewEnabled) { clearTimeout(appFrameTimer); appFrameTimer = 0; }
+  else {
+    setAppStreamStatus("Live");
+    showAppFrame(appFrames.get(activeApp));
     scheduleAppFrame(0);
-  }, delay);
-}
+  }
+});
 
 function resetAppFrame() {
   clearTimeout(appFrameTimer);
@@ -4476,281 +4259,124 @@ function resetAppFrame() {
   appFrameTab = appFrameRequest = "";
 }
 
+function clearAppPicture() {
+  resetAppDecode();
+  appBaseRevision = "";
+  appShown = "";
+  if (appImage.getAttribute("src")) appImage.removeAttribute("src");
+  if (appCtx) appCtx.clearRect(0, 0, appCanvas.width, appCanvas.height);
+  setHidden(appCanvas || appImage, true);
+  setHidden(appBlank, false);
+  setHidden(appCursor, true);
+  setHidden(appCursorRipple, true);
+}
+
 function syncAppSidebar(s) {
-  const side = s.sidebar || {};
+  const side = s.sidebar || {}, apps = side.appInstances || [];
   if (appSession !== (side.appSession || "")) {
     appSession = side.appSession || "";
-    activeApp = previousApp = appOwner = "";
-    appShown = "";
-    appMarksShown = null;
+    activeApp = previousApp = appOwner = appPinnedApp = "";
     resetAppFrame();
-    resetAppInput();
-    appFrames.clear();
-    appFrameInfo.clear();
-    appPaintedInfo.clear();
-    appElements.clear();
-    appInspectionDetails.clear();
-    appObservedActive.clear();
-    appWindowIdentities.clear();
-    appRequestWindows.clear();
-    appPointerSequences.clear();
-    appFitSizes.clear();
-    appControlDrafts.clear();
-    appControlPages.clear();
-    appInspectRequests.clear();
-    resetAppDecode();
+    clearAppPicture();
+    for (const cache of [appFrames, appFrameInfo, appPaintedInfo, appWindowIdentities, appPointerSequences]) cache.clear();
     appFrameInterval = 100;
-    appLastInteract = 0;
-    setHidden(appCursor, true);
-    appRequestedSelection = "";
-    appOpenRequest = "";
-    appOpenJob = null;
-    appLaunch.disabled = appAttach.disabled = false;
-    appLaunch.textContent = "Launch";
-    appAttach.textContent = "Attach";
-    renderAppRecents();
-    if (appImage.getAttribute("src")) appImage.removeAttribute("src");
-    if (appCanvas && appCtx) appCtx.clearRect(0, 0, appCanvas.width, appCanvas.height);
   }
-
-  const apps = side.appInstances || [];
-  const wasHidden = appHost.hidden;
   setHidden(appHost, !(side.open && side.tab === "app"));
-
-  const live = new Set(apps.map((a) => a.id));
-  for (const id of appFitSizes.keys()) if (!live.has(id)) appFitSizes.delete(id);
-  for (const id of appWindowIdentities.keys()) if (!live.has(id)) appWindowIdentities.delete(id);
+  const live = new Set(apps.map((app) => app.id));
+  for (const cache of [appFrames, appFrameInfo, appPaintedInfo, appWindowIdentities, appPointerSequences]) {
+    for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
+  }
   for (const app of apps) {
-    const identity = `${app.pid || 0}:${app.hwnd || 0}`;
-    const previous = appWindowIdentities.get(app.id);
+    const identity = `${app.pid || 0}:${app.hwnd || 0}`, previous = appWindowIdentities.get(app.id);
     appWindowIdentities.set(app.id, identity);
     if (previous === undefined || previous === identity) continue;
-    appFrames.delete(app.id);
-    appFrameInfo.delete(app.id);
-    appPaintedInfo.delete(app.id);
-    if (appFitSizes.has(app.id)) appFitSizes.set(app.id, "");
-    appElements.delete(app.id);
-    appInspectionDetails.delete(app.id);
-    appControlDrafts.delete(app.id);
-    appControlPages.delete(app.id);
-    appInspectRequests.delete(app.id);
-    appPointerSequences.delete(app.id);
+    for (const cache of [appFrames, appFrameInfo, appPaintedInfo, appPointerSequences]) cache.delete(app.id);
     if (appFrameTab === app.id) resetAppFrame();
-    if (app.id === activeApp) {
-      resetAppDecode();
-      resetAppInput();
-      previousApp = "";
-      renderAppControls(null);
-      paint(appPins, "");
-      setHidden(appCursor, true);
-      setHidden(appCursorRipple, true);
-    }
+    if (activeApp === app.id) { clearAppPicture(); previousApp = ""; }
   }
-  if (appRequestedSelection && live.has(appRequestedSelection)) {
-    resetAppFrame();
-    activeApp = appRequestedSelection;
-    appRequestedSelection = "";
-  }
-  for (const id of appFrames.keys()) if (!live.has(id)) appFrames.delete(id);
-  for (const id of appElements.keys()) if (!live.has(id)) appElements.delete(id);
-  for (const id of appInspectionDetails.keys()) if (!live.has(id)) appInspectionDetails.delete(id);
-  for (const cache of [appControlDrafts, appControlPages, appInspectRequests]) for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
-  for (const id of appFrameInfo.keys()) if (!live.has(id)) appFrameInfo.delete(id);
-  for (const id of appPaintedInfo.keys()) if (!live.has(id)) appPaintedInfo.delete(id);
-  for (const id of appPointerSequences.keys()) if (!live.has(id)) appPointerSequences.delete(id);
-  if (appFrameTab && !live.has(appFrameTab)) resetAppFrame();
-
-  if (appOwner !== (side.appOwner || "")) {
-    appOwner = side.appOwner || "";
-    const owned = apps.filter((a) => a.owner === appOwner);
-    const selected = owned.find((a) => a.active) || owned[0];
-    if (selected && selected.id !== activeApp) {
-      resetAppFrame();
-      activeApp = selected.id;
-    }
-  }
-
-  const selectedByAgent = apps.find((a) => a.owner === (side.appOwner || focusedOwner()) && a.active);
-  if (selectedByAgent && appObservedActive.get(selectedByAgent.owner) !== selectedByAgent.id) {
-    resetAppFrame();
-    activeApp = selectedByAgent.id;
-  }
-  for (const app of apps) if (app.active) appObservedActive.set(app.owner, app.id);
-
-  if (!live.has(activeApp)) {
-    activeApp = apps.find((a) => a.active)?.id || apps[0]?.id || "";
-  }
-  appInspectBtn.disabled = !activeApp || appInspectRequests.has(activeApp);
-  const closingApp = appById(activeApp);
-  setHidden(appCloseNotice, !closingApp?.closing);
-  appForceClose.hidden = !closingApp?.canForceClose;
-  appFitBtn.disabled = !activeApp;
-  appFitBtn.setAttribute("aria-pressed", String(appFitSizes.has(activeApp)));
-  const markedApp = !!appElements.get(activeApp)?.length;
-  appInspectBtn.setAttribute("aria-pressed", String(markedApp));
-  appInspectBtn.setAttribute("aria-label", markedApp ? "Hide app controls" : "Show app controls");
-
-  if (appHost.hidden) {
-    cancelAppGesture();
-    clearTimeout(appFrameTimer);
-    appFrameTimer = 0;
-    appInputQueue.length = 0;
-    return;
-  }
-
-  paint(
-    appTabsEl,
-    apps
-      .map(
-        (a) =>
-          `<span class="app-tab${a.id === activeApp ? " on" : ""}">` +
-          `<button data-app-id="${esc(a.id)}" title="${esc((a.title || a.name) + (a.pid ? " · PID " + a.pid : ""))}" aria-selected="${a.id === activeApp}">` +
-          `${chromeIcon("app")}<span class="app-tab-title">${esc(a.title || a.name || "App")}</span>` +
-          (a.marks ? `<em class="app-marks" title="${a.marks} controls marked">${a.marks}</em>` : "") +
-          `</button>` +
-          `<button class="app-tab-x" data-close-app="${esc(a.id)}" aria-label="Close app" title="${a.closing ? "Close requested · finish any save dialog" : "Close app"}"${a.closing ? " disabled" : ""}>${chromeIcon("close")}</button></span>`
-      )
-      .join("")
-  );
-
+  if (appOwner !== (side.appOwner || "")) { appOwner = side.appOwner || ""; appPinnedApp = ""; }
+  if (!live.has(appPinnedApp)) appPinnedApp = "";
+  const owned = apps.filter((app) => app.owner === (appOwner || focusedOwner()));
+  activeApp = appPinnedApp || owned.find((app) => app.active)?.id || owned[0]?.id || apps.find((app) => app.active)?.id || apps[0]?.id || "";
   if (previousApp !== activeApp) {
-    resetAppDecode();
+    resetAppFrame();
+    clearAppPicture();
     appFrameInterval = 100;
-    appLastInteract = 0;
-    appControlSearch.value = "";
-    clearTimeout(appNoteTimer);
-    setHidden(appNote, true);
     previousApp = activeApp;
-    resetAppInput();
-    appShown = "";
-    appMarksShown = null;
-    setHidden(appCursor, true);
-    setHidden(appCursorRipple, true);
-    appPointerSequences.delete(activeApp);
-    setHidden(appFeedbackEl, true);
-    renderAppControls(appElements.get(activeApp));
-    const saved = activeApp ? appFrames.get(activeApp) : "";
-    if (saved) showAppFrame(saved);
-    else {
-      if (appImage.getAttribute("src")) appImage.removeAttribute("src");
-      if (appCanvas && appCtx) appCtx.clearRect(0, 0, appCanvas.width, appCanvas.height);
-      setHidden(appCanvas || appImage, true);
-      setHidden(appBlank, false);
-      paint(appPins, "");
-    }
-  if (wasHidden && activeApp && !appHost.hidden) renderAppMarks(appElements.get(activeApp));
   }
-
-  const has = Boolean(activeApp && appFrames.has(activeApp));
-  if (!has) {
-    appStreamStatus.textContent = activeApp ? "Connecting" : "";
-    setHidden(appCanvas || appImage, true);
-    setHidden(appBlank, false);
-    paint(appPins, "");
-    paint(
-      appBlank,
-      apps.length
-        ? `<b>Connecting to ${esc(appById(activeApp)?.title || appById(activeApp)?.name || "app")}…</b><span>Waiting for window frame</span>`
-        : `<div class="app-empty-icon">${chromeIcon("app")}</div>` +
-          `<b>App Lab</b>` +
-          `<span>Enter an executable above or try Notepad.<br>Click the preview to type, drag and scroll.</span>`
-    );
-  } else if (!appShown) {
-    // A cached frame that has not been painted yet (tab switch, session
-    // restore). New frames paint on arrival; re-painting the same data URL
-    // on every state update only re-decodes the image and drops frames.
-    const frame = appFrames.get(activeApp);
-    showAppFrame(frame);
-    renderAppMarks(appElements.get(activeApp));
+  if (appHost.hidden) { clearTimeout(appFrameTimer); appFrameTimer = 0; return; }
+  const selected = appById(activeApp);
+  const isolationTitle = "Separate apps and profiles on a private desktop, with regular Windows file and network access. " +
+    (selected?.isolation?.clipboard ? "This app shares the Windows clipboard." : "Host clipboard access is blocked.");
+  if (appIsolationLabel.title !== isolationTitle) appIsolationLabel.title = isolationTitle;
+  setHidden(appTabsEl, apps.length === 0);
+  setHidden(appPreviewBtn, !activeApp);
+  setHidden(appStreamStatus, !activeApp);
+  const agentLabel = selected?.label || "";
+  if (appAgentLabel.textContent !== agentLabel) appAgentLabel.textContent = agentLabel;
+  const agentTitle = selected?.closing ? "The agent is closing this app" : "Controlled by your agent";
+  if (appAgentLabel.title !== agentTitle) appAgentLabel.title = agentTitle;
+  paint(appTabsEl, apps.map((app) => `<button class="app-tab${app.id === activeApp ? " on" : ""}" data-app-id="${esc(app.id)}" aria-pressed="${app.id === activeApp}" title="${esc([app.title || app.name || "App", app.label].filter(Boolean).join(" · "))}">${chromeIcon("app")}<span class="app-tab-title">${esc(app.title || app.name || "App")}</span>${app.closing ? '<span class="app-tab-closing">Closing</span>' : ""}</button>`).join(""));
+  if (!activeApp) {
+    paint(appBlank, `<div class="app-empty-art" aria-hidden="true"><span class="app-empty-window app-empty-window-back"></span><span class="app-empty-window"><i></i>${chromeIcon("app")}</span><svg class="app-empty-pointer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2 20 10l-8 3-4 8Z" stroke-linejoin="round"/></svg></div><h2>Your agent’s apps, live.</h2><p>Ask your agent to open an app.<br>Watch it work here.</p>`);
+  } else if (!appFrames.has(activeApp) && !appBaseRevision) {
+    paint(appBlank, `<span class="app-connecting-icon" aria-hidden="true">${chromeIcon("app")}</span><h2>${esc(selected?.title || selected?.name || "Opening app")}</h2><p>${appPreviewEnabled ? "Waiting for the live preview…" : "Preview paused"}</p>`);
+    setAppStreamStatus(appPreviewEnabled ? "Connecting" : "Paused");
+  } else if (!appShown) showAppFrame(appFrames.get(activeApp));
+  const cursor = selected?.cursor;
+  if (appPreviewEnabled && cursor && appPaintedInfo.has(activeApp) && appPointerSequences.get(activeApp) !== cursor.sequence) {
+    appPointerSequences.set(activeApp, cursor.sequence);
+    updateAppCursor(cursor.x, cursor.y, cursor.action === "click" ? "Agent click" : "Agent move", cursor.action === "click");
+    // Activity comes from the agent, never from human input into the picture.
+    if (!appFrameTab && !appDecodeJob) { clearTimeout(appFrameTimer); appFrameTimer = 0; scheduleAppFrame(0); }
   }
-
-  if (side.open && side.tab === "app" && activeApp && !appHost.hidden) {
-    const app = appById(activeApp);
-    appIsolation.textContent = app?.mode === "compatibility"
-      ? "Compatibility mode · offscreen window on your desktop. Native docking is available."
-      : app?.temporaryProfile
-        ? "Private desktop · fresh app profile, separate from your desktop app. Sign-ins and settings are cleared when closed. Saved files remain."
-        : "Private desktop · separate windows and input, no taskbar entry. Apps retain file and network access.";
-    const cursor = app?.cursor;
-    if (cursor && appFrames.has(activeApp) && appPointerSequences.get(activeApp) !== cursor.sequence) {
-      appPointerSequences.set(activeApp, cursor.sequence);
-      updateAppCursor(cursor.x, cursor.y, cursor.action === "click" ? "Agent click" : "Agent move", cursor.action === "click");
-    }
-    scheduleAppFrame();
-    scheduleAppFit();
-  } else {
-    clearTimeout(appFrameTimer);
-    appFrameTimer = 0;
-  }
+  scheduleAppFrame();
 }
 
-function appTargetReady() {
-  if (appHost.hidden || !activeApp || document.hidden) return false;
-  return !!appById(activeApp);
-}
+// Selecting a preview is local: it never changes the agent's active app.
+appTabsEl.addEventListener("click", (event) => {
+  const tab = event.target.closest("[data-app-id]");
+  if (!tab || !appById(tab.dataset.appId)) return;
+  appPinnedApp = tab.dataset.appId;
+  if (state) syncAppSidebar(state);
+  scheduleAppFrame(0);
+});
+appBack.addEventListener("click", () => send({ t: "side", tab: appBack.dataset.sideTab }));
 
-function appFrameReady() { return !overview.active && appTargetReady(); }
+function appFrameReady() {
+  return appPreviewEnabled && !overview.active && !appHost.hidden && !document.hidden && !!appById(activeApp);
+}
 
 function pauseSidebarPreviews() {
   cancelBrowserFrame();
-  cancelAppGesture();
   clearTimeout(appFrameTimer);
   appFrameTimer = 0;
-  clearTimeout(appActivityTimer);
-  appActivityTimer = 0;
-  if (appDecodeJob) {
-    resetAppDecode();
-    appShown = "";
-  }
+  if (appDecodeJob) { resetAppDecode(); appShown = ""; }
 }
 
 function resumeSidebarPreviews() {
-  if (browserFrameReady()) {
-    scheduleBrowserResize(0);
-    refreshBrowserPreview();
-  }
-  if (appFrameReady()) {
-    showAppFrame(appFrames.get(activeApp));
-    renderAppMarks(appElements.get(activeApp));
-    scheduleAppFit();
-    scheduleAppFrame(0);
-  }
+  if (browserFrameReady()) { scheduleBrowserResize(0); refreshBrowserPreview(); }
+  if (appFrameReady()) { showAppFrame(appFrames.get(activeApp)); scheduleAppFrame(0); }
 }
 
-// Adaptive frame rate: near-real-time while the user is interacting, easing
-// back when the frame is unchanged so an idle app costs almost nothing.
-let appFrameInterval = 100;
-let appLastInteract = 0;
-const appInteracting = () => appLastInteract > 0 && Date.now() - appLastInteract < 2500;
-
 function scheduleAppFrame(delay = appFrameInterval) {
-  if (!appFrameReady()) {
-    clearTimeout(appFrameTimer);
-    appFrameTimer = 0;
-    return;
-  }
+  if (!appFrameReady()) { clearTimeout(appFrameTimer); appFrameTimer = 0; return; }
   if (appFrameTimer || appFrameTab || appDecodeJob) return;
-  // While the user is clicking/typing, poll briskly; idle, relax to a slow drip.
-  const interacting = appInteracting();
-  const effDelay = interacting ? Math.min(delay, 50) : delay;
   appFrameTimer = setTimeout(() => {
     appFrameTimer = 0;
     if (!appFrameReady() || appFrameTab || appDecodeJob) return;
+    const app = appById(activeApp);
     lastAppFrame = Date.now();
     appFrameTab = activeApp;
-    // Spend less time encoding moving pixels; refine text after input settles.
-    const moving = appInteracting();
-    const maxWidth = Math.min(moving ? 1280 : 2048, Math.max(320, Math.round(appViewport.getBoundingClientRect().width * (window.devicePixelRatio || 1))));
-    appFrameRequest = appSend({ action: "frame", maxWidth, quality: moving ? 70 : 82, revision: appFrameInfo.get(appFrameTab)?.revision || "" }, appFrameTab);
-    if (!appFrameRequest) {
-      appFrameTab = "";
-      return;
-    }
-    appFrameWatchdog = setTimeout(() => {
-      resetAppFrame();
-      scheduleAppFrame();
-    }, 6000);
-  }, Math.max(0, effDelay - (Date.now() - lastAppFrame)));
+    appFrameRequest = "app-" + ++appSequence;
+    // This viewer has exactly one app action: a read-only frame request.
+    send({ t: "appAction", session: appSession, requestId: appFrameRequest, owner: app.owner, appRequest: {
+      action: "frame", app: app.id, ...(app.hwnd ? { window: app.hwnd } : {}),
+      maxWidth: Math.min(4096, Math.max(320, Math.round(appViewport.getBoundingClientRect().width * (window.devicePixelRatio || 1)))),
+      quality: 90, patches: !!appCtx, revision: appBaseRevision,
+    } });
+    appFrameWatchdog = setTimeout(() => { resetAppFrame(); scheduleAppFrame(); }, 6000);
+  }, Math.max(0, delay - (Date.now() - lastAppFrame)));
 }
 
 function resetAppDecode() {
@@ -4758,587 +4384,155 @@ function resetAppDecode() {
   appDecodeJob = null;
 }
 
-function showAppFrame(src) {
-  if (!src || src === appShown || !appFrameReady()) return;
-  // Decode only when the pixels actually changed. syncAppSidebar runs on
-  // every state update (terminal output included); re-decoding the same
-  // data URL there kept the main thread busy and made the tab feel stuck.
+function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null) {
+  if (!src || !appFrameReady()) return;
+  if (!patch && src === appShown) {
+    // JPEG can encode two slightly different captures to identical bytes.
+    // The pixels are already correct, but acknowledge the newer revision.
+    if (!appDecodeJob) {
+      appPaintedInfo.set(activeApp, frameInfo);
+      appBaseRevision = frameInfo?.revision || "";
+    }
+    return;
+  }
+  // A patch is only useful against the exact pixels currently on this canvas.
+  if (patch && (!appCtx || !patch.baseRevision || patch.baseRevision !== appBaseRevision)) {
+    appBaseRevision = "";
+    scheduleAppFrame(0);
+    return;
+  }
   appShown = src;
-  const shownApp = activeApp, shownSession = appSession;
-  const shownInfo = appFrameInfo.get(shownApp);
+  const shownApp = activeApp, shownSession = appSession, shownInfo = frameInfo;
   const temp = new Image();
   temp.decoding = "async";
   resetAppDecode();
-  const job = { app: shownApp, session: shownSession, started: Date.now(), watchdog: 0 };
+  const job = { started: Date.now(), watchdog: 0 };
   appDecodeJob = job;
   temp.onload = () => {
     if (appDecodeJob !== job || appShown !== src || activeApp !== shownApp || appSession !== shownSession) return;
     if (temp.naturalWidth <= 0 || temp.naturalHeight <= 0) { temp.onerror(); return; }
+    if (patch && (appBaseRevision !== patch.baseRevision ||
+        ![patch.x, patch.y, patch.width, patch.height].every(Number.isInteger) ||
+        patch.x < 0 || patch.y < 0 || patch.width !== temp.naturalWidth || patch.height !== temp.naturalHeight ||
+        patch.x + patch.width > appCanvas.width || patch.y + patch.height > appCanvas.height ||
+        shownInfo?.width !== appCanvas.width || shownInfo?.height !== appCanvas.height)) { temp.onerror(); return; }
     resetAppDecode();
     appPaintedInfo.set(shownApp, shownInfo);
     if (appCanvas && appCtx) {
-      if (appCanvas.width !== temp.naturalWidth || appCanvas.height !== temp.naturalHeight) {
-        appCanvas.width = temp.naturalWidth;
-        appCanvas.height = temp.naturalHeight;
+      if (!patch) {
+        if (appCanvas.width !== temp.naturalWidth) appCanvas.width = temp.naturalWidth;
+        if (appCanvas.height !== temp.naturalHeight) appCanvas.height = temp.naturalHeight;
       }
-      appCtx.drawImage(temp, 0, 0);
+      appCtx.drawImage(temp, patch?.x || 0, patch?.y || 0);
       setHidden(appCanvas, false);
       setHidden(appImage, true);
-      setHidden(appBlank, true);
     } else {
       if (appImage.getAttribute("src") !== src) appImage.src = src;
       setHidden(appImage, false);
-      setHidden(appBlank, true);
     }
-    renderAppMarks(appElements.get(activeApp));
+    appBaseRevision = shownInfo?.revision || "";
+    const decodeMs = Math.max(0, Date.now() - job.started);
+    appFrameInterval = Math.max(appMotionInterval, Math.ceil(appWorkMs * 2 + Math.min(32, decodeMs)));
+    setHidden(appBlank, true);
     const cursor = appById(activeApp)?.cursor;
     if (cursor) updateAppCursor(cursor.x, cursor.y);
-    const decodeMs = Math.max(0, Date.now() - job.started);
+    setAppStreamStatus("Live");
     appStreamStatus.title += ` · decode and paint: ${Math.round(decodeMs)} ms`;
-    // Capture follows painting: slow decoding cannot build a queue of images
-    // or keep replacing a frame before it ever reaches the canvas.
     scheduleAppFrame();
   };
   temp.onerror = () => {
     if (appDecodeJob !== job || appShown !== src || activeApp !== shownApp || appSession !== shownSession) return;
     resetAppDecode();
+    appBaseRevision = "";
     appShown = "";
     appFrames.delete(shownApp);
     appFrameInfo.delete(shownApp);
+    setAppStreamStatus("Reconnecting");
     scheduleAppFrame(200);
   };
   job.watchdog = setTimeout(() => temp.onerror(), 6000);
   temp.src = src;
 }
 
-function renderAppMarks(elements) {
-  renderAppControls(elements);
-  if (!elements || !elements.length) {
-    appMarksShown = elements || null;
-    paint(appPins, "");
-    return;
-  }
-  const target = (appCanvas && !appCanvas.hidden) ? appCanvas : appImage;
-  const rect = target.getBoundingClientRect();
-  // The viewport can report zero while hidden or between frames; retry on the
-  // next painted frame instead of pinning everything at the origin.
-  if (rect.width <= 0 || rect.height <= 0) return;
+function updateAppCursor(nativeX, nativeY, label = "", triggerRipple = false) {
+  if (!appPreviewEnabled || !activeApp || appHost.hidden) return;
+  const target = appCanvas && !appCanvas.hidden ? appCanvas : appImage;
+  const bounds = target.getBoundingClientRect(), view = appViewport.getBoundingClientRect();
   const info = appPaintedInfo.get(activeApp);
-  const imgW = info?.nativeWidth || target.width || target.naturalWidth || 800;
-  const imgH = info?.nativeHeight || target.height || target.naturalHeight || 600;
-  if (!imgW || !imgH) return;
-  const geometry = [rect.width, rect.height, imgW, imgH].join(":");
-  if (elements === appMarksShown && geometry === appMarksGeometry) return;
-  appMarksGeometry = geometry;
-  const scaleX = rect.width / imgW;
-  const scaleY = rect.height / imgH;
-
-  if (
-    paint(
-      appPins,
-      elements
-        .filter((el) => el.enabled !== false && el.width > 0 && el.height > 0 && ((!el.ref && !el.patterns) || (el.patterns || []).some((p) => ["Invoke", "Toggle", "SelectionItem", "ExpandCollapse"].includes(p))))
-        .map((el) => {
-          const x = Math.round((el.x + el.width / 2) * scaleX);
-          const y = Math.round((el.y + el.height / 2) * scaleY);
-          return `<button class="app-pin" style="left:${x}px;top:${y}px" data-mark="${el.mark}" data-ref="${esc(el.ref || "")}" title="${esc(el.type + ": " + (el.name || el.id || ("#" + el.mark)))}">${el.mark}</button>`;
-        })
-        .join("")
-    )
-  ) {
-    appMarksShown = elements;
-  } else if (appMarksShown !== elements) {
-    appMarksShown = elements;
-  }
-}
-
-let appControlsRendered = "";
-let appControlsCache = null;
-function renderAppControls(elements) {
-  const query = (appControlSearch.value || "").trim().toLowerCase();
-  const details = appInspectionDetails.get(activeApp);
-  const limit = appControlPages.get(activeApp) || 80;
-  const inspecting = appInspectRequests.has(activeApp);
-  const previous = appControlsCache;
-  if (previous?.app === activeApp && previous.elements === elements && previous.details === details && previous.query === query && previous.limit === limit && previous.inspecting === inspecting) return;
-  appControlsCache = { app: activeApp, elements, details, query, limit, inspecting };
-  setHidden(appControls, elements == null && !details?.incomplete && !inspecting);
-  appControlRefresh.disabled = inspecting;
-  appControlRefresh.textContent = inspecting ? "Inspecting…" : "Refresh";
-  appInspectBtn.disabled = !activeApp || inspecting;
-  const messages = [];
-  if (inspecting) messages.push("Finding app controls…");
-  if (details?.truncated) messages.push(`Showing the first ${elements?.length || 0} controls.`);
-  if (details?.incomplete) messages.push("Some controls were unavailable. Refresh to inspect again.");
-  const rows = (elements || []).filter((el) => [el.name, el.id, el.type, el.value, ...(el.patterns || [])].some((text) => String(text || "").toLowerCase().includes(query)));
-  if (rows.length > limit) messages.push(`Showing ${limit} of ${rows.length} matches. Search to narrow them down.`);
-  appControlStatus.textContent = messages.join(" ");
-  setHidden(appControlStatus, messages.length === 0);
-  const drafts = appControlDrafts.get(activeApp);
-  const html = rows.slice(0, limit).map((el) => {
-    const patterns = el.patterns || [];
-    const invoke = patterns.some((p) => ["Invoke", "Toggle", "SelectionItem", "ExpandCollapse"].includes(p));
-    const disabled = el.enabled === false ? " disabled" : "";
-    const label = el.name || el.id || el.type;
-    return `<div class="app-control" data-control-ref="${esc(el.ref || "")}" style="--control-depth:${Math.min(8, el.depth || 0)}">` +
-      `<div class="app-control-label"><span>${esc(label)}</span><small>${esc(el.type || "")}</small></div>` +
-      (el.value ? `<div class="app-control-value">${esc(el.value)}</div>` : "") +
-      `<div class="app-control-actions"><button data-control-action="get"${disabled}>Read</button>` +
-      (invoke ? `<button data-control-action="click"${disabled}>${patterns.includes("Toggle") ? "Toggle" : patterns.includes("SelectionItem") ? "Select" : patterns.includes("ExpandCollapse") ? "Expand" : "Invoke"}</button>` : "") +
-      (patterns.includes("Value") || ["Edit", "Document"].includes(el.type) || /edit/i.test(el.class || "") ? `<input data-control-value aria-label="Text for ${esc(label)}" value="${esc(drafts?.get(el.ref) ?? el.value ?? "")}"${disabled}><button data-control-action="type"${disabled}>Set</button>` : "") +
-      `</div></div>`;
-  }).join("") + (rows.length > limit ? `<button class="app-control-more" data-control-more>Show next ${Math.min(80, rows.length - limit)} controls</button>` : "");
-  if (html !== appControlsRendered) { paint(appControlList, html || `<p class="app-control-empty">${inspecting ? "Inspecting…" : elements?.length ? "No matching controls" : "No native controls found. You can still use the preview."}</p>`); appControlsRendered = html; }
-}
-function requestAppInspect() {
-  if (!activeApp || appInspectRequests.has(activeApp)) return;
-  const request = appSend({ action: "inspect" });
-  if (request) appInspectRequests.set(activeApp, request);
-  renderAppControls(appElements.get(activeApp));
-}
-function focusAppControls() {
-  if (!activeApp) { appOpenTarget.focus(); return; }
-  if (!appElements.has(activeApp)) requestAppInspect();
-  appControlSearch.focus();
-  appControlSearch.select();
-}
-appControlSearch.addEventListener("input", () => {
-  appControlPages.delete(activeApp);
-  renderAppControls(appElements.get(activeApp));
-});
-appControlRefresh.addEventListener("click", requestAppInspect);
-appControlList.addEventListener("input", (event) => {
-  const input = event.target.closest("[data-control-value]");
-  const ref = input?.closest("[data-control-ref]")?.dataset.controlRef;
-  if (!ref) return;
-  if (!appControlDrafts.has(activeApp)) appControlDrafts.set(activeApp, new Map());
-  appControlDrafts.get(activeApp).set(ref, input.value);
-});
-appControlList.addEventListener("click", (e) => {
-  if (e.target.closest("[data-control-more]")) {
-    appControlPages.set(activeApp, (appControlPages.get(activeApp) || 80) + 80);
-    renderAppControls(appElements.get(activeApp));
+  if (info?.surface && appById(activeApp)?.cursor?.surface !== info.surface) {
+    // A modal has its own native coordinate space. Keep the last root/dialog
+    // pointer hidden until it belongs to the surface actually on the canvas.
+    setHidden(appCursor, true);
+    setHidden(appCursorRipple, true);
     return;
   }
-  const button = e.target.closest("[data-control-action]");
-  const row = button?.closest("[data-control-ref]");
-  if (!button || !row?.dataset.controlRef) return;
-  const action = button.dataset.controlAction;
-  queueAppInput({ action, ref: row.dataset.controlRef, ...(action === "type" ? { text: row.querySelector("[data-control-value]")?.value || "" } : {}) });
-});
-appHost.addEventListener("keydown", (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "f") {
-    event.preventDefault(); event.stopPropagation(); focusAppControls();
-  } else if (event.key === "Escape" && event.target.closest("#app-controls")) {
-    event.preventDefault(); event.stopPropagation(); appViewport.focus();
-  } else if (event.key === "Enter" && !event.isComposing && event.target === appControlSearch) {
-    event.preventDefault(); event.stopPropagation();
-    const row = [...appControlList.querySelectorAll("[data-control-ref]")].find((item) => item.querySelector("[data-control-action]")?.disabled === false);
-    const invoke = row && [...row.querySelectorAll("[data-control-action]")].find((item) => item.dataset.controlAction === "click");
-    if (invoke) invoke.click();
-    else if (row?.querySelector("[data-control-value]")) row.querySelector("[data-control-value]").focus();
-    else row?.querySelector("[data-control-action]")?.click();
-  } else if (event.key === "Enter" && !event.isComposing && event.target.closest("[data-control-value]")) {
-    event.preventDefault(); event.stopPropagation();
-    const row = event.target.closest("[data-control-ref]");
-    const button = [...row.querySelectorAll("[data-control-action]")].find((item) => item.dataset.controlAction === "type");
-    button?.click();
+  if (!info || bounds.width <= 0 || bounds.height <= 0) return;
+  const nativeWidth = info.nativeWidth || info.width, nativeHeight = info.nativeHeight || info.height;
+  if (!nativeWidth || !nativeHeight) return;
+  const x = bounds.left - view.left + (appViewport.scrollLeft || 0) + nativeX * bounds.width / nativeWidth;
+  const y = bounds.top - view.top + (appViewport.scrollTop || 0) + nativeY * bounds.height / nativeHeight;
+  appCursor.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  setHidden(appCursor, false);
+  if (label) {
+    appCursorBadge.textContent = label;
+    setHidden(appCursorBadge, false);
+    clearTimeout(appCursorBadgeTimer);
+    appCursorBadgeTimer = setTimeout(() => setHidden(appCursorBadge, true), 1400);
   }
-});
-
-function appFeedback(text) {
-  appFeedbackEl.textContent = text;
-  setHidden(appFeedbackEl, false);
-  setTimeout(() => setHidden(appFeedbackEl, true), 2200);
+  if (triggerRipple && !prefersReducedMotion()) {
+    appCursorRipple.style.left = x + "px";
+    appCursorRipple.style.top = y + "px";
+    appCursorRipple.classList.remove("active");
+    void appCursorRipple.offsetWidth;
+    appCursorRipple.classList.add("active");
+    setHidden(appCursorRipple, false);
+  }
 }
 
-// appFramePoint maps a pointer event on the viewport to the app's native
-// client coordinates, accounting for the canvas/image letterboxing.
-function appFramePoint(e, clamp = false) {
-  const target = (appCanvas && !appCanvas.hidden) ? appCanvas : appImage;
-  const rect = target.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
-  if (target.hidden) return null;
-  const info = appPaintedInfo.get(activeApp);
-  const imgW = info?.nativeWidth || target.width || target.naturalWidth || 0;
-  const imgH = info?.nativeHeight || target.height || target.naturalHeight || 0;
-  if (!imgW || !imgH) return null;
-  // The element may be letterboxed inside the viewport; map within the element.
-  const x = (e.clientX - rect.left) * (imgW / rect.width);
-  const y = (e.clientY - rect.top) * (imgH / rect.height);
-  if (!clamp && (x < 0 || y < 0 || x >= imgW || y >= imgH)) return null;
-  return { x: Math.max(0, Math.min(imgW - 1, Math.round(x))), y: Math.max(0, Math.min(imgH - 1, Math.round(y))) };
-}
-
-// Direct interaction: clicking, scrolling, and typing in the APP viewport
-// drives the native window through real Win32 messages, so the streamed frame
-// behaves like the app itself rather than a screenshot.
-const APP_KEY_MAP = {
-  Enter: "enter", Backspace: "backspace", Tab: "tab", Escape: "esc",
-  ArrowLeft: "left", ArrowUp: "up", ArrowRight: "right", ArrowDown: "down",
-  Delete: "delete", Home: "home", End: "end", PageUp: "pgup", PageDown: "pgdn",
-  " ": "space",
-};
-
-function appKeyCombo(e) {
-  let key = APP_KEY_MAP[e.key];
-  if (!key && /^F([1-9]|1[0-2])$/.test(e.key)) key = e.key.toLowerCase();
-  if (!key && e.key.length === 1) key = e.key;
-  if (!key) return null;
-  const mods = [];
-  if (e.ctrlKey || e.metaKey) mods.push("ctrl");
-  if (e.altKey) mods.push("alt");
-  if (e.shiftKey) mods.push("shift");
-  return mods.concat([key]).join("+");
-}
-
-function cancelAppGesture() {
-  if (!appHeldPointer) return;
-  const gesture = appGesture, held = appHeldPointer;
-  appGesture = null;
-  appHeldPointer = null;
-  for (let i = appInputQueue.length - 1; i >= 0; i--) {
-    if (appInputQueue[i].request.action === "pointer") appInputQueue.splice(i, 1);
-  }
-  // Release the original app, including when switching tabs or losing focus.
-  appSend({ action: "pointer", phase: "cancel", window: held.window }, held.app);
-  if (gesture && appViewport.hasPointerCapture?.(gesture.id)) appViewport.releasePointerCapture(gesture.id);
-}
-
-function scheduleAppFit() {
-  if (appFitTimer) return;
-  if (!appFrameReady() || !appFitSizes.has(activeApp) || appHeldPointer) return;
-  const app = activeApp, session = appSession;
-  appFitTimer = setTimeout(() => {
-    appFitTimer = 0;
-    if (app !== activeApp || session !== appSession || !appFrameReady() || !appFitSizes.has(app) || appHeldPointer) return;
-    const rect = appViewport.getBoundingClientRect(), scale = window.devicePixelRatio || 1;
-    const width = Math.min(4096, Math.max(64, Math.round(rect.width * scale)));
-    const height = Math.min(4096, Math.max(64, Math.round(rect.height * scale)));
-    const size = `${width}:${height}`;
-    if (appFitSizes.get(app) === size) return;
-    appFitSizes.set(app, size);
-    appSend({ action: "resize", width, height });
-  }, 120);
-}
-
-appFitBtn.addEventListener("click", () => {
-  if (!activeApp) return;
-  cancelAppGesture();
-  if (appFitSizes.has(activeApp)) appFitSizes.delete(activeApp);
-  else appFitSizes.set(activeApp, "");
-  appFitBtn.setAttribute("aria-pressed", String(appFitSizes.has(activeApp)));
-  scheduleAppFit();
-});
-new ResizeObserver(() => { scheduleAppFit(); notifyAppActivity(0); }).observe(appViewport);
-
-if (appViewport) {
-  appViewport.addEventListener("pointerdown", (e) => {
-    if (!activeApp || appGesture || appInputBlocked || !appFrameReady()) return;
-    appViewport.focus();
-    const pt = appFramePoint(e);
-    if (!pt) return;
-    const pin = e.target.closest(".app-pin");
-    if (pin) return; // pin buttons handle their own clicks
-    updateAppCursor(pt.x, pt.y, "", true); const button = e.button === 2 ? "right" : e.button === 1 ? "middle" : "left";
-    appGesture = { id: e.pointerId, app: activeApp, window: appById(activeApp)?.hwnd || 0 };
-    appHeldPointer = appGesture;
-    appViewport.setPointerCapture?.(e.pointerId);
-    queueAppInput({ action: "pointer", phase: "down", x: pt.x, y: pt.y, button, clicks: e.detail >= 2 ? 2 : 1 });
-    notifyAppActivity(40);
-    e.preventDefault();
-  });
-  let appHoverSent = 0;
-  appViewport.addEventListener("pointermove", (e) => {
-    if (!activeApp) return;
-    const pt = appFramePoint(e, !!appGesture);
-    if (!pt) { setHidden(appCursor, true); return; }
-    updateAppCursor(pt.x, pt.y);
-    if (appGesture && appGesture.id === e.pointerId) {
-      queueAppInput({ action: "pointer", phase: "move", x: pt.x, y: pt.y });
-      notifyAppActivity(0);
-      return;
-    }
-    if (Date.now() - appHoverSent >= 50 && !appInputRequest && !appInputQueue.length) {
-      appHoverSent = Date.now();
-      queueAppInput({ action: "move", x: pt.x, y: pt.y });
-    }
-  });
-  appViewport.addEventListener("pointerup", (e) => {
-    if (!appGesture || appGesture.id !== e.pointerId) return;
-    const pt = appFramePoint(e, true);
-    const gesture = appGesture;
-    appGesture = null;
-    if (pt) queueAppInput({ action: "pointer", phase: "up", x: pt.x, y: pt.y });
-    else appSend({ action: "pointer", phase: "cancel", window: gesture.window }, gesture.app);
-    if (appViewport.hasPointerCapture?.(e.pointerId)) appViewport.releasePointerCapture(e.pointerId);
-    notifyAppActivity(0);
-    e.preventDefault();
-  });
-  appViewport.addEventListener("pointercancel", cancelAppGesture);
-  appViewport.addEventListener("lostpointercapture", cancelAppGesture);
-  appViewport.addEventListener("blur", cancelAppGesture);
-  window.addEventListener("blur", cancelAppGesture);
-  appViewport.addEventListener("mouseleave", () => setHidden(appCursor, true));
-  appViewport.addEventListener("contextmenu", (e) => e.preventDefault());
-  appViewport.addEventListener("wheel", (e) => {
-    if (!activeApp) return;
-    const pt = appFramePoint(e);
-    if (!pt) return;
-    if (!e.deltaX && !e.deltaY) return;
-    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? appViewport.clientHeight || 480 : 1;
-    const rawY = Math.max(-32767, Math.min(32767, -e.deltaY * unit + appWheelRemainder.y));
-    const rawX = Math.max(-32767, Math.min(32767, e.deltaX * unit + appWheelRemainder.x));
-    const vertical = Math.trunc(rawY), horizontal = Math.trunc(rawX);
-    appWheelRemainder = { x: rawX - horizontal, y: rawY - vertical };
-    if (vertical) queueAppInput({ action: "scroll", x: pt.x, y: pt.y, wheelDelta: vertical, key: "" });
-    if (horizontal) queueAppInput({ action: "scroll", x: pt.x, y: pt.y, wheelDelta: horizontal, key: "horizontal" });
-    notifyAppActivity(0);
-    e.preventDefault();
-  }, { passive: false });
-  appViewport.addEventListener("keydown", (e) => {
-    if (!activeApp || MODIFIER_KEYS.has(e.key) || e.isComposing) return;
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
-      e.preventDefault(); e.stopPropagation(); focusAppControls(); return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return;
-    const combo = appKeyCombo(e);
-    if (!combo) return;
-    // Let plain printable characters through the key path as text so IME-less
-    // typing lands as characters, not broken hotkeys.
-    if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
-      queueAppInput({ action: "type", text: e.key });
-    } else {
-      queueAppInput({ action: "key", key: combo });
-    }
-    notifyAppActivity(50);
-    e.preventDefault();
-    e.stopPropagation();
-  });
-}
-
-// App tabs selection and closing
-appTabsEl.addEventListener("click", (e) => {
-  const tabBtn = e.target.closest("[data-app-id]");
-  if (tabBtn) {
-    const id = tabBtn.dataset.appId;
-    if (id) {
-      resetAppFrame();
-      resetAppInput();
-      activeApp = id;
-      previousApp = "";
-      appShown = "";
-      appMarksShown = null;
-      renderAppControls(appElements.get(activeApp));
-      const owner = appById(id)?.owner || focusedOwner();
-      send({ t: "appSelect", session: appSession, app: id, owner });
-      const saved = appFrames.get(activeApp);
-      if (saved) showAppFrame(saved);
-      else {
-        if (appImage.getAttribute("src")) appImage.removeAttribute("src");
-        if (appCanvas && appCtx) appCtx.clearRect(0, 0, appCanvas.width, appCanvas.height);
-        setHidden(appCanvas || appImage, true);
-        setHidden(appBlank, false);
-      }
-      renderAppMarks(appElements.get(activeApp));
-      scheduleAppFrame(0);
-      if (state) syncAppSidebar(state);
-    }
-    return;
-  }
-  const closeBtn = e.target.closest("[data-close-app]");
-  if (closeBtn) {
-    const id = closeBtn.dataset.closeApp;
-    if (id && !closeBtn.disabled) {
-      if (activeApp !== id) [...appTabsEl.querySelectorAll("[data-app-id]")].find(button => button.dataset.appId === id)?.click();
-      appSend({ action: "close" }, id);
-    }
-    return;
-  }
-});
-
-appHost.addEventListener("click", (e) => {
-  if (e.target.closest("#app-inspect-btn")) {
-    if (appElements.get(activeApp)?.length) appSend({ action: "unannotate" });
-    else requestAppInspect();
-    return;
-  }
-  const face = e.target.closest("[data-side-tab]");
-  if (face) {
-    send({ t: "side", tab: face.dataset.sideTab });
-    return;
-  }
-});
-
-// Interactive marks click forwarding
-appPins.addEventListener("click", (e) => {
-  const pin = e.target.closest("[data-mark]");
-  if (pin) {
-    const mark = parseInt(pin.dataset.mark, 10);
-    if (mark) {
-      queueAppInput({ action: "click", ...(pin.dataset.ref ? { ref: pin.dataset.ref } : { mark }) });
-      notifyAppActivity(60);
-    }
-  }
-});
-
-// Paste arrives as one text action, including Unicode and multiline content.
-appViewport.addEventListener("paste", (e) => {
-  e.preventDefault();
-  e.stopPropagation();
-  const text = e.clipboardData?.getData("text") || "";
-  if (text) queueAppInput({ action: "type", text });
-});
-appViewport.addEventListener("compositionend", (e) => {
-  if (e.data) queueAppInput({ action: "type", text: e.data });
-});
 new ResizeObserver(() => {
-  appMarksShown = null;
-  if (!appHost.hidden) {
-    renderAppMarks(appElements.get(activeApp));
-    const cursor = appById(activeApp)?.cursor;
-    if (cursor) updateAppCursor(cursor.x, cursor.y);
-  }
+  const cursor = appById(activeApp)?.cursor;
+  if (cursor && !appHost.hidden) updateAppCursor(cursor.x, cursor.y);
 }).observe(appCanvas || appImage);
 
-// App events handler from Go
 Events.On("feather:app", (event) => {
   const data = payload(event);
-  if (!data || data.session !== appSession) return;
-  const requestedWindow = appRequestWindows.get(data.requestId);
-  appRequestWindows.delete(data.requestId);
-  if (requestedWindow && appById(requestedWindow.app)?.hwnd !== requestedWindow.window) return;
-  if (data.requestId === appOpenRequest) {
-    if (!data.error) rememberAppLaunch(appOpenJob);
-    appOpenRequest = "";
-    appOpenJob = null;
-    appLaunch.disabled = appAttach.disabled = false;
-    appLaunch.textContent = "Launch";
-    appAttach.textContent = "Attach";
-    renderAppRecents();
-    if (!data.error) appOpenTarget.value = "";
-    if (!data.error && data.value?.id) {
-      appRequestedSelection = data.value.id;
-      if (state) syncAppSidebar(state);
-    }
+  if (!data || data.session !== appSession || data.action !== "frame" || data.requestId !== appFrameRequest || data.app !== appFrameTab) return;
+  const elapsed = Math.max(0, Date.now() - lastAppFrame);
+  resetAppFrame();
+  if (!data.error) {
+    setAppStreamStatus(appPreviewEnabled ? "Live" : "Paused");
+    appStreamStatus.title = `Preview round trip: ${Math.round(elapsed)} ms · capture: ${Math.round(data.value?.captureMs || 0)} ms`;
+  } else {
+    setAppStreamStatus(appPreviewEnabled ? "Reconnecting" : "Paused");
+    appStreamStatus.title = "Waiting for the agent's app to become available";
   }
-  if (data.action === "frame" && (data.requestId !== appFrameRequest || data.app !== appFrameTab)) return;
-  if (data.requestId === appInputRequest) {
-    clearTimeout(appInputWatchdog);
-    appInputRequest = "";
-    appInputBlocked = false;
-    if (data.action === "pointer" && data.value?.phase === "up" && !appGesture) appHeldPointer = null;
-    if (data.error) {
-      appInputQueue.length = 0;
-      cancelAppGesture();
-    }
-    drainAppInput();
-    scheduleAppFit();
-  }
-  if (appInspectRequests.get(data.app) === data.requestId) {
-    appInspectRequests.delete(data.app);
-    appControlsCache = null;
-    if (data.app === activeApp) renderAppControls(appElements.get(activeApp));
-  }
-
-  if (data.error) {
-    if (data.action === "resize") {
-      appFitSizes.delete(data.app);
-      if (data.app === activeApp) appFitBtn.setAttribute("aria-pressed", "false");
-    }
-    appNote.textContent = data.error;
-    appNoteAction = data.action;
-    setHidden(appNote, false);
-    clearTimeout(appNoteTimer);
-    appNoteTimer = setTimeout(() => setHidden(appNote, true), 5000);
-  } else if (data.action && !data.value?.closed && (data.action !== "frame" || appNoteAction === "frame")) {
-    clearTimeout(appNoteTimer);
-    setHidden(appNote, true);
-  }
-
-  if (data.value?.closed) {
-    const closedID = data.value.closed;
-    appFrames.delete(closedID);
-    appFrameInfo.delete(closedID);
-    appPaintedInfo.delete(closedID);
-    if (closedID === activeApp) resetAppInput();
-    appElements.delete(closedID);
-    appInspectionDetails.delete(closedID);
-    if (appFrameTab === closedID) resetAppFrame();
-    if (activeApp === closedID) {
-      resetAppDecode();
-      activeApp = data.value.active || "";
-      previousApp = "";
-      appShown = "";
-      appMarksShown = null;
-      if (!activeApp) {
-        if (appImage.getAttribute("src")) appImage.removeAttribute("src");
-        if (appCanvas && appCtx) appCtx.clearRect(0, 0, appCanvas.width, appCanvas.height);
-        setHidden(appCanvas || appImage, true);
-        setHidden(appBlank, false);
-        paint(appPins, "");
-      }
-    }
-    return;
-  }
-  if (data.action === "frame") {
-    const elapsed = Math.max(0, Date.now() - lastAppFrame);
-    resetAppFrame();
-    if (!data.error) {
-      appStreamStatus.textContent = `${Math.round(elapsed)} ms`;
-      appStreamStatus.title = `Preview round trip: ${Math.round(elapsed)} ms · capture: ${Math.round(data.value?.captureMs || 0)} ms`;
+  if (!data.error && data.value?.unchanged) {
+    if (!appFrames.has(data.app)) appFrameInfo.delete(data.app);
+    appFrameInterval = Math.min(1000, Math.round(appFrameInterval * 1.4) + 16);
+  } else if (!data.error && data.value?.data && appById(data.app)) {
+    // At most 60 FPS, with headroom for capture/encoding and the last paint.
+    // Start-to-start pacing includes transport and decoding; frames never queue.
+    appWorkMs = Math.max(0, data.value.workMs ?? data.value.captureMs ?? 0);
+    appFrameInterval = Math.max(appMotionInterval, Math.ceil(appWorkMs * 2));
+    const src = data.value.data.startsWith("data:") ? data.value.data : "data:image/jpeg;base64," + data.value.data;
+    const info = { width: data.value.width, height: data.value.height, nativeWidth: data.value.nativeWidth, nativeHeight: data.value.nativeHeight, revision: data.value.revision, surface: data.value.surface };
+    if (data.value.patch) {
+      // Never cache a patch as a complete image. Returning to a tab requests a
+      // full frame if its canvas was cleared, without retaining image chains.
+      appFrames.delete(data.app);
+      appFrameInfo.delete(data.app);
     } else {
-      appStreamStatus.textContent = "Waiting";
-      appStreamStatus.title = data.error;
+      appFrameInfo.set(data.app, info);
+      appFrames.set(data.app, src);
     }
-    if (!data.error && data.value?.unchanged) {
-      if (!appFrames.has(data.app)) appFrameInfo.delete(data.app);
-      // Frame unchanged: ease the poll rate off toward a slow idle drip.
-      appFrameInterval = Math.min(appInteracting() ? 50 : 1000, Math.round(appFrameInterval * 1.4) + 16);
-    } else if (!data.error && data.value?.data && appById(data.app || activeApp)) {
-      // Keep animation smooth while frames change; unchanged frames back off
-      // above. One capture stays in flight, bounding work and avoiding a queue.
-      appFrameInterval = appInteracting() ? 16 : Math.min(250, Math.max(33, Math.ceil((data.value.captureMs || 0) * 2)));
-      const src = data.value.data.startsWith("data:") ? data.value.data : "data:image/jpeg;base64," + data.value.data;
-      appFrameInfo.set(data.app || activeApp, { width: data.value.width, height: data.value.height, nativeWidth: data.value.nativeWidth, nativeHeight: data.value.nativeHeight, revision: data.value.revision });
-      appFrames.set(data.app || activeApp, src);
-      if ((data.app || activeApp) === activeApp) showAppFrame(src);
-    }
-    if (data.error) appFrameInterval = Math.min(3000, Math.max(400, appFrameInterval * 2));
-    scheduleAppFrame();
-    return;
+    if (data.app === activeApp) showAppFrame(src, info, data.value.patch);
   }
-  if (data.action === "inspect" || data.action === "annotate") {
-    if (data.value?.elements) {
-      appControlDrafts.delete(data.app || activeApp);
-      appControlPages.delete(data.app || activeApp);
-      appInspectionDetails.set(data.app || activeApp, { truncated: !!data.value.truncated, incomplete: !!data.value.incomplete });
-      appElements.set(data.app || activeApp, data.value.elements);
-      if ((data.app || activeApp) === activeApp) {
-        renderAppMarks(data.value.elements);
-        appInspectBtn.setAttribute("aria-pressed", String(data.value.elements.length > 0));
-      }
-    }
-  }
-  if (data.action === "unannotate") {
-    appElements.delete(data.app || activeApp);
-    appInspectionDetails.delete(data.app || activeApp);
-    if (!data.app || data.app === activeApp) {
-      appMarksShown = null;
-      paint(appPins, "");
-      renderAppControls(null);
-      appInspectBtn.setAttribute("aria-pressed", "false");
-    }
-  }
-  if (data.value && (!data.app || data.app === activeApp)) { let cx = 0, cy = 0, hasCursor = false, isClick = false, label = ""; if (Array.isArray(data.value.cursor)) { cx = data.value.cursor[0]; cy = data.value.cursor[1]; hasCursor = true; isClick = data.action === "click" || !!data.value.invoked; label = isClick ? "Agent Click" : "Agent Move"; } else if (Array.isArray(data.value.clickedAt)) { cx = data.value.clickedAt[0]; cy = data.value.clickedAt[1]; hasCursor = true; isClick = true; label = "Agent Click"; } else if (Array.isArray(data.value.movedTo)) { cx = data.value.movedTo[0]; cy = data.value.movedTo[1]; hasCursor = true; label = "Agent Move"; } if (hasCursor) updateAppCursor(cx, cy, label, isClick); }
-  if (data.action === "resize" || data.action === "pointer" || data.action === "scroll" || data.action === "click" || data.action === "type" || data.action === "key") {
-    notifyAppActivity(0);
-  }
-  if (data.action === "get" && !data.error && (!data.app || data.app === activeApp)) appFeedback(data.value?.value || data.value?.name || "Empty value");
+  if (data.error) appFrameInterval = Math.min(3000, Math.max(400, appFrameInterval * 2));
+  scheduleAppFrame();
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { cancelAppGesture(); cancelBrowserFrame(); }
+  if (document.hidden) cancelBrowserFrame();
   scheduleBrowserFrame();
   scheduleAppFrame();
   if (!document.hidden) scheduleBrowserResize(0);

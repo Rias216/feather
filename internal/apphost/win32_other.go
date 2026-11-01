@@ -33,6 +33,10 @@ func (c *captureContext) captureFrame(h uintptr, quality, maxWidth int, revision
 	return c.capture(h, quality)
 }
 
+func (c *captureContext) captureFrameDelta(h uintptr, quality, maxWidth int, revision string, delta bool) (*FrameResult, error) {
+	return c.capture(h, quality)
+}
+
 func dockWindow(target, parent nativeHandle, x, y, w, h int) error {
 	return fmt.Errorf("native window docking is supported on Windows")
 }
@@ -89,7 +93,7 @@ func validateControlHandle(root nativeHandle, handle uintptr) error {
 }
 func windowPID(h nativeHandle) int      { return 0 }
 func windowTitle(h nativeHandle) string { return "" }
-func findLaunchedWindow(pid int, path string, before map[nativeHandle]bool) (nativeHandle, string, error) {
+func findLaunchedWindow(pid int, before map[nativeHandle]bool) (nativeHandle, string, error) {
 	return findWindow(pid, "")
 }
 func windowHandles() map[nativeHandle]bool { return nil }

@@ -84,6 +84,9 @@ type options struct {
 
 func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		if os.Getenv("FEATHER_CONTROL_URL") == "" && os.Getenv("FEATHER_APP_URL") != "" {
+			return apphost.MCP(os.Stdin, os.Stdout)
+		}
 		return control.MCP(os.Stdin, os.Stdout)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "voice-worker" {

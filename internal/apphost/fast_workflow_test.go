@@ -8,6 +8,20 @@ import (
 	"testing"
 )
 
+func TestSnapshotDistinguishesEmptyUnknownAndReadOnlyValues(t *testing.T) {
+	controls := []UIElement{
+		{ID: "empty", Type: "Edit", Name: "Input", ValueKnown: true, Enabled: true},
+		{ID: "unknown", Type: "Document", Name: "Document", Enabled: true},
+		{ID: "output", Type: "Edit", Name: "Output", ValueKnown: true, ReadOnly: true, Enabled: true},
+	}
+	for _, text := range []string{snapshotText(controls), compactSnapshotText(controls, controls)} {
+		lines := strings.Split(strings.TrimSpace(text), "\n")
+		if len(lines) != 3 || !strings.Contains(lines[0], `value=""`) || strings.Contains(lines[1], "value=") || !strings.Contains(lines[2], "read-only") || !strings.Contains(lines[2], `value=""`) {
+			t.Fatal("observation hides empty/unknown/read-only distinction:", text)
+		}
+	}
+}
+
 func TestSnapshotOverviewKeepsDisabledActionsWithoutDocumentRows(t *testing.T) {
 	elements := []UIElement{
 		{Mark: 1, Ref: "ref:w:1", Type: "Window", Name: "GitHub Desktop", Enabled: true},
@@ -59,10 +73,10 @@ func TestCLIOverviewAndLocalHelp(t *testing.T) {
 	if err := CLI([]string{"--app", "a1", "snapshot", "--text"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := CLI([]string{"launch", "--overview", "--ready", "role:Button:Apply", "--mode", "isolated", "custom-app.exe", "--user-data-dir=qa"}); err != nil {
+	if err := CLI([]string{"launch", "--overview", "--ready", "role:Button:Apply", "--mode", "isolated", "custom-app.exe", "--custom-option"}); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Observe || !got.Overview || got.Ready != "role:Button:Apply" || got.Path != "custom-app.exe" || got.Mode != "isolated" || len(got.Args) != 1 || got.Args[0] != "--user-data-dir=qa" {
+	if !got.Observe || !got.Overview || got.Ready != "role:Button:Apply" || got.Path != "custom-app.exe" || got.Mode != "isolated" || len(got.Args) != 1 || got.Args[0] != "--custom-option" {
 		t.Fatalf("launch discovery lost options or app arguments: %+v", got)
 	}
 	before := calls

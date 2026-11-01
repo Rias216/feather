@@ -11,6 +11,7 @@ func TestNativeFrameResultPreservesWorkerReply(t *testing.T) {
 	for _, payload := range []string{
 		`{"data":"data:image/jpeg;base64,pixels","width":640,"height":480,"nativeWidth":1920,"nativeHeight":1440,"revision":"r1","captureMs":12.34}`,
 		`{"width":640,"height":480,"nativeWidth":1920,"nativeHeight":1440,"revision":"r1","unchanged":true,"captureMs":4.2}`,
+		`{"data":"data:image/png;base64,patch","width":640,"height":480,"nativeWidth":1920,"nativeHeight":1440,"revision":"r2","captureMs":5,"workMs":1.5,"patch":{"x":12,"y":20,"width":30,"height":10,"baseRevision":"r1"}}`,
 	} {
 		var reply map[string]any
 		var want FrameResult

@@ -8,95 +8,61 @@ description: >-
 
 # Feather App Lab
 
-## Fast path
+When `feather_app` MCP is connected, use its `app` tool. The schema and server
+instructions describe its arguments; no shell setup or CLI guide is needed.
+Read client-provided schema/instruction paths directly when needed. Do not list
+MCP folders in a terminal or probe host configuration during an MCP workflow.
+Once the outcome is proven, report it in one to three sentences with the saved
+output path and key evidence. Skip the action recap and full hash listing.
 
-For routine action tasks, act on the current evidence, then report the result
-and its proof briefly. Avoid an action-by-action recap or exploratory checklist.
-Minimize model/tool round trips: discover → checked action batch → next batch
-only at a decision boundary → one outcome verification.
+For a supplied executable, `action:launch` returns the app ID and controls.
+Use `list` when you need to find an existing app. Continue from returned controls.
+`value=""` means observed empty; `fill` replaces and verifies without a pre-read
+or separate read-back. Use observed `id:ID` / `role:TYPE:NAME` selectors; refs expire.
+For fields requiring Enter/Tab, use `fill` with `commit:"Enter"` or `"Tab"` so
+the key reaches that same field. In file-path edits, `appFile:"relative-name"`
+resolves the private app path and verifies it without manual absolute-path copying.
 
-Run directly in the current shell: in PowerShell use
-`& $env:FEATHER_APP_HELPER app ...`. Do not nest `pwsh -Command` or inline JSON.
-A healthy inherited connection needs no environment, help or resource probes.
-Never print credential values. If FEATHER_APP_URL is absent, use `app connections`
-and `--connection FILE` to select a known session, never another owner's session.
+Batch a known sequence in **one flow**: fills, readiness `expect`, invokes, and
+an outcome `expect` or `read`. A disabled next button can be awaited in that batch
+with `property:"enabled"`, `text:"true"`, `timeoutMs:10000`. No sleeps are needed.
+When the next state is unknown, end with `observe:true`; use `overview:false`
+for status/rows. Continue from those controls without another snapshot.
 
-1. Run `app list` once, batching any necessary independent preflight reads in
-   that same terminal call. Reuse supplied paths and context. Reuse the intended
-   app, or run `app launch --overview --text PATH [ARGS...]` for ID and controls
-   together. Isolated launch handles Electron accessibility and Squirrel stubs.
-   If a known startup control is needed, add `--ready 'role:Button:LABEL'` before
-   PATH. `readyError` retains the app; inspect it rather than relaunching.
-2. For an existing app, use `app --app ID snapshot --overview`. It includes
-   disabled buttons, inputs and navigation. Full `snapshot` or `--find TEXT`
-   includes status labels, checkboxes and rows. Use `--max 2000` only if needed
-   controls are missing from a truncated tree.
-3. Send the known sequence as **one checked flow**. Fill verifies read-back;
-   do not split fill/readiness/click/known postcondition into separate calls.
-   If the next state is unknown, end the flow with `observe=$true; overview=$true`
-   and continue from its returned controls. Do not snapshot the same state again
-   or insert external checks when the UI already establishes the next step.
-4. Verify the actual outcome once with UI evidence or an authoritative read-only
-   check. If that check can prove completion, use it directly even if the UI is
-   still busy. Batch all necessary final reads in **one terminal call** and stop
-   when they prove success. A returned click or stable tree alone is not proof.
-   Request screenshots only when pixels are needed.
+For drawing canvases, use `snapshot` with `geometry:true` to obtain native client
+bounds. `stroke` with `points:[[x,y],...]` delivers one complete press/path/release;
+two points make a drag. Batch tool choices and multiple strokes in one `flow`
+with `observe:false,capture:true` to check pixels in that same response. Launch
+can also use `capture:true,landmarks:true` for controls plus initial region hints.
+Coordinates use native pixels,
+even if the screenshot is scaled. Screenshot metadata includes the app-local
+cursor. Do not use shell/Python or other tools to analyze these images.
+For brushes that ignore held synthetic drags, `stamp:true` uses overlapping
+native clicks along the same path. Set the brush width in the app first;
+`spacing:4` suits an 8-pixel brush. Use observed controls and geometry rather than
+app-specific pixel constants. See [generic canvas workflow](references/canvas.md).
 
-## Checked flows
+Reuse an observed output path directly for `export`. `files` discovers unknown
+paths. `import` returns a relative `path` and absolute `appPath` for file fields.
+`export` returns the saved path, bytes and SHA-256; combine it with actual UI
+outcome evidence. Stop once that proves completion; avoid repeating final checks.
+A returned click alone is not proof. Request `screenshot` only when pixels help.
 
-Pipe a PowerShell object converted to JSON (replace sample targets/text with
-observed controls and an evidence-based outcome):
+A stopped flow never replays actions. Inspect its completed/failed/skipped steps
+and fresh controls; resume only unfinished work. A failed write may have happened.
+If a launched app opens but its document crashes or startup stalls, use
+`diagnostics` on that app before trying another launch or speculative flags.
 
-```powershell
-@{
-  steps = @(
-    @{ action='fill'; target='id:101'; text='hello' }
-    @{ action='expect'; target='role:Button:Apply'; property='enabled'; text='true'; timeoutMs=10000 }
-    @{ action='invoke'; target='role:Button:Apply'; via='input' }
-    @{ action='expect'; target='id:104'; text='Applied 1: hello'; timeoutMs=10000 }
-  )
-} | ConvertTo-Json -Depth 6 -Compress |
-  & $env:FEATHER_APP_HELPER app --app a1 flow --text
-```
+Launch starts a separate process on a private desktop with a fresh profile.
+Apps retain regular Windows file/network permissions. Agent credentials are
+not inherited. Chromium apps share the Windows clipboard to keep their renderer
+sandbox working; other apps block host clipboard access. Check the returned
+`isolation.clipboard` flag. Import/export chosen files
+explicitly; export before close because private data is disposable.
+A failed launch never authorizes adopting an existing desktop process. Never
+terminate unrelated apps or access another owner's session. Isolated is the only launch mode; existing
+desktop windows cannot be attached. App Lab is a read-only visualization tab.
+Agents handle all app control and file exchange through the app tool.
 
-If the next state is unknown, replace the last `expect` with root-level
-`observe=$true; overview=$true` alongside `steps`. Never invent next-state labels.
-Flows accept 1–32 steps: fill/read/invoke/press/focus/scroll/move/expect.
-`expect` polls reads, default 1500 ms; use `timeoutMs=10000` for slow transitions.
-Properties: `value` (default), exact `name`, or `enabled` (`text='true'/'false'`).
-Use readiness guards rather than sleeps. `query` filters observations; `path`
-adds a screenshot. Launch/flow observations settle locally for up to 2s.
-`--text` preserves results, timings and errors; default output/API is JSON.
-
-Use stable `id:ID` or exact `role:TYPE:NAME` across control replacement, and fresh
-`ref:WORKER:ELEMENT` for ambiguous controls. Bare numbers are snapshot marks,
-not AutomationIds. Refs/marks expire when controls are replaced.
-Aliases: read=get, fill/set=targeted type, invoke=click, press=key.
-Fill replaces and verifies; plain type appends at focus. Native invoke is the
-default; Chromium/Electron invoke commonly costs ~2s. Prefer explicit
-`via='input'` for exposed enabled controls: it resolves live UIA bounds without
-pixels and rejects disabled/offscreen controls. Guard readiness and verify outcome.
-
-## Recovery only when needed
-
-A failed flow returns fresh text and completed/failed/skipped steps, exits
-nonzero and never replays actions. A failed write may have happened; inspect
-its outcome and resume only unfinished work. Root-window replacement stops
-later steps. Launched IDs survive splash/updater handoff: use `wait NAME`
-instead of sleeps or process/Win32 enumeration for startup/window-only trees.
-
-Isolated Chromium/Electron launches get a fresh temporary profile automatically,
-so the Lab instance does not share the desktop app's single-instance lock.
-Profile sign-ins/settings are cleared on close; saved files outside it remain.
-For persistent Lab settings, supply a dedicated `--user-data-dir=PATH`; explicit
-profiles are retained. Sharing the desktop app's profile can restore the conflict.
-Other single-instance apps can still hand off. Reuse the intended managed instance
-or attach its visible window in compatibility mode; read launch errors before
-retrying. Never force-kill by app name or cross owner boundaries. Put
-transient artifacts in TEMP or ignored QA directories, outside committed work.
-Private apps use the Lab viewport; compatibility uses the normal desktop.
-Files/network/permissions remain shared; session close closes its launched apps.
-
-For provider limitations, handoff or gestures, read
-[native details](references/native-details.md) only as needed. `app guide` is
-the full runtime reference; subcommand `--help` is local.
+If MCP is unavailable, read [CLI fallback](references/cli.md).
+For provider limitations, handoff or gestures, read [native details](references/native-details.md).
