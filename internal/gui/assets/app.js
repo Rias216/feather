@@ -4175,7 +4175,7 @@ Events.On("feather:browser", (event) => {
 });
 
 // ---------------------------------------------------------------------------
-// App Lab — an isolated workspace operated by the agent, observed here.
+// App Lab — shared controls for the agent's isolated workspace.
 // ---------------------------------------------------------------------------
 
 appHost.innerHTML =
@@ -4183,22 +4183,34 @@ appHost.innerHTML =
   `<button class="app-back side-icon" data-side-tab="tiles" aria-label="Back to sidebar" title="Back to sidebar">${chromeIcon("back")}</button>` +
   `<span class="app-heading">App Lab</span>` +
   `<span id="app-stream-status" class="app-stream-status" role="status" hidden></span>` +
+  `<button id="app-sessions-btn" class="app-tool" aria-expanded="false" title="Saved desktops">${chromeIcon("app")}<span>Sessions</span></button>` +
+  `<button id="app-expand-btn" class="app-tool app-square" aria-label="Expand App Lab" aria-pressed="false" title="Expand App Lab"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4"/></svg></button>` +
   `<button id="app-preview-btn" class="app-preview-toggle" aria-label="Pause preview" aria-pressed="false" title="Pause preview" hidden></button>` +
   `</header>` +
-  `<nav class="app-tabs" id="agent-app-tabs" aria-label="App previews" hidden></nav>` +
-  `<div class="app-view" id="app-viewport" tabindex="0" aria-label="Live app preview. Your agent controls this app.">` +
+  `<nav class="app-tabs" id="agent-app-tabs" aria-label="Desktop and app previews" hidden></nav>` +
+  `<div class="app-toolbar" id="app-toolbar" hidden>` +
+  `<div class="app-tool-group" aria-label="Preview zoom"><button class="app-tool app-square" id="app-zoom-out" aria-label="Zoom out">−</button><button class="app-tool app-zoom-label" id="app-fit-btn" title="Fit the whole preview">Fit</button><button class="app-tool app-square" id="app-zoom-in" aria-label="Zoom in">+</button><button class="app-tool" id="app-actual-btn" title="Show native pixels at 100%">1:1</button></div>` +
+  `<button class="app-tool" id="app-pan-btn" aria-pressed="false" title="Pan the preview by dragging">Pan</button>` +
+  `<span class="app-toolbar-spacer"></span><select class="app-tool" id="app-quality" aria-label="Preview quality"><option value="sharp">Sharp · ≤60 fps</option><option value="smooth">Smooth · ≤60 fps</option><option value="native">Lossless · ≤30 fps</option></select>` +
+  `<select class="app-tool" id="app-resolution" aria-label="Desktop resolution" hidden><option value="1280x800">1280 × 800</option><option value="1600x1000">1600 × 1000</option><option value="1920x1080">1920 × 1080</option><option value="2560x1440">2560 × 1440</option><option value="3840x2160">3840 × 2160</option></select></div>` +
+  `<section id="app-sessions" class="app-sessions" aria-label="Saved desktop sessions" hidden><div class="app-library-heading"><div><strong>Your desktops</strong><p>Files and app profiles stay here between sessions.</p></div><button id="app-sessions-close" class="app-tool app-square" aria-label="Close saved desktops">×</button></div><form id="app-session-form" class="app-session-form"><input id="app-session-name" aria-label="Desktop name" placeholder="Desktop name" maxlength="120"><button class="app-tool app-primary" type="submit">New desktop</button></form><div class="app-session-current" id="app-session-current" hidden><button class="app-tool" id="app-rename-session">Rename current</button><button class="app-tool" id="app-stop-session">Stop desktop</button></div><p id="app-session-message" class="app-session-message" role="status"></p><div id="app-session-list"></div></section>` +
+  `<div class="app-view" id="app-viewport" tabindex="0" aria-label="Live app preview. Click to interact; press F6 to return to Feather.">` +
+  `<div id="app-stage" class="app-stage">` +
   `<canvas id="app-canvas" hidden></canvas><img id="app-image" draggable="false" alt="Live view of the agent's app" hidden>` +
-  `<div class="app-blank" id="app-blank"></div>` +
+  `<textarea id="app-input" class="app-input" tabindex="-1" aria-label="App keyboard input" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>` +
   `<div id="app-cursor" class="app-cursor" hidden aria-hidden="true"><svg class="app-cursor-arrow" viewBox="0 0 24 24" width="22" height="22"><path d="M4 2 L20 10 L12 13 L8 21 Z" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="app-cursor-badge" id="app-cursor-badge"></span></div>` +
   `<div id="app-cursor-ripple" class="app-cursor-ripple" hidden aria-hidden="true"></div>` +
+  `</div><div class="app-blank" id="app-blank"></div>` +
   `</div>` +
-  `<footer class="app-caption"><span class="app-isolation" title="Separate apps and profiles on a private desktop, with regular Windows file and network access."><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>Private workspace</span><span id="app-agent-label"></span></footer>`;
+  `<footer class="app-caption"><span class="app-isolation" title="Separate apps and profiles on a private desktop, with regular Windows file and network access."><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span id="app-storage-label">Private workspace</span></span><span id="app-input-note" role="status" hidden></span><span id="app-frame-stats"></span><span id="app-agent-label"></span><span class="app-key-hint">F6 to leave</span></footer>`;
 
 const appBack = appHost.querySelector(".app-back");
 const appViewport = appHost.querySelector("#app-viewport");
 const appCanvas = appHost.querySelector("#app-canvas");
 const appCtx = appCanvas ? appCanvas.getContext("2d") : null;
 const appImage = appHost.querySelector("#app-image");
+const appInput = appHost.querySelector("#app-input");
+const appInputNote = appHost.querySelector("#app-input-note");
 const appBlank = appHost.querySelector("#app-blank");
 const appTabsEl = appHost.querySelector("#agent-app-tabs");
 const appCursor = appHost.querySelector("#app-cursor");
@@ -4208,16 +4220,370 @@ const appStreamStatus = appHost.querySelector("#app-stream-status");
 const appPreviewBtn = appHost.querySelector("#app-preview-btn");
 const appAgentLabel = appHost.querySelector("#app-agent-label");
 const appIsolationLabel = appHost.querySelector(".app-isolation");
+const appStage = appHost.querySelector("#app-stage");
+const appToolbar = appHost.querySelector("#app-toolbar");
+const appZoomLabel = appHost.querySelector("#app-fit-btn");
+const appQuality = appHost.querySelector("#app-quality");
+const appResolution = appHost.querySelector("#app-resolution");
+const appSessions = appHost.querySelector("#app-sessions");
+const appSessionsBtn = appHost.querySelector("#app-sessions-btn");
+const appSessionList = appHost.querySelector("#app-session-list");
+const appSessionMessage = appHost.querySelector("#app-session-message");
+const appSessionName = appHost.querySelector("#app-session-name");
+const appExpandBtn = appHost.querySelector("#app-expand-btn");
+const appFrameStats = appHost.querySelector("#app-frame-stats");
 let activeApp = "", previousApp = "", appSession = "", appOwner = "", appPinnedApp = "";
 let appSequence = 0, appFrameTimer = 0, appFrameWatchdog = 0, lastAppFrame = 0;
 let appFrameTab = "", appFrameRequest = "", appShown = "";
 let appPreviewEnabled = true, appFrameInterval = 100, appDecodeJob = null, appCursorBadgeTimer = 0;
 let appBaseRevision = "", appWorkMs = 0;
 const appMotionInterval = 1000 / 60;
+const appViewPreferences = new Map(), appSessionRequests = new Map();
+const appThemeKeys = new Map();
+let appZoom = "fit", appPan = false, appPanGesture = null, appExpanded = false, appSavedList = [], appDeleteConfirm = "";
+let appStatsStart = 0, appStatsFrames = 0, appLastLatency = 0;
+let appLibraryTimer = 0;
+try { appQuality.value = localStorage.getItem("feather.appQuality") || "sharp"; } catch { appQuality.value = "sharp"; }
+function appStreamOptions() {
+  return ({ smooth: { quality: 82, cap: 1920, fps: 60 }, sharp: { quality: 94, cap: 4096, fps: 60 }, native: { quality: 100, cap: 4096, fps: 30 } })[appQuality.value] || { quality: 94, cap: 4096, fps: 60 };
+}
+function appDesktop() {
+  const app = appById(activeApp);
+  return app?.kind === "desktop" ? app : appById(app?.desktopId);
+}
+function syncAppZoom() {
+  const info = appPaintedInfo.get(activeApp);
+  if (!info) return;
+  const view = appViewport.getBoundingClientRect(), width = info.nativeWidth || info.width, height = info.nativeHeight || info.height;
+  const fit = Math.min(Math.max(1, view.width - 32) / width, Math.max(1, view.height - 32) / height, 1);
+  const scale = appZoom === "fit" ? fit : appZoom / 100;
+  for (const picture of [appCanvas, appImage]) {
+    const w = Math.round(width * scale) + "px", h = Math.round(height * scale) + "px";
+    if (picture.style.width !== w) picture.style.width = w;
+    if (picture.style.height !== h) picture.style.height = h;
+  }
+  for (const [key, value] of [["width", Math.max(view.width, width * scale + 32)], ["height", Math.max(view.height, height * scale + 32)]]) {
+    const px = Math.round(value) + "px";
+    if (appStage.style[key] !== px) appStage.style[key] = px;
+  }
+  appZoomLabel.textContent = appZoom === "fit" ? "Fit" : Math.round(appZoom) + "%";
+  appZoomLabel.title = `Fit preview · currently ${Math.round(scale * 100)}% · Ctrl + wheel to zoom`;
+  appHost.classList.toggle("app-panning", appPan);
+}
+function setAppZoom(value, anchor = null) {
+  cancelAppInteraction();
+  const picture = appCanvas && !appCanvas.hidden ? appCanvas : appImage, before = picture.getBoundingClientRect();
+  const view = appViewport.getBoundingClientRect();
+  const point = anchor || { x: view.left + view.width / 2, y: view.top + view.height / 2 };
+  const nx = before.width ? (point.x - before.left) / before.width : .5, ny = before.height ? (point.y - before.top) / before.height : .5;
+  appZoom = value === "fit" ? value : Math.max(10, Math.min(400, value));
+  appViewPreferences.set(activeApp, { zoom: appZoom });
+  syncAppZoom();
+  if (appZoom === "fit") { appViewport.scrollLeft = appViewport.scrollTop = 0; }
+  else {
+    const after = picture.getBoundingClientRect();
+    appViewport.scrollLeft += after.left + nx * after.width - point.x;
+    appViewport.scrollTop += after.top + ny * after.height - point.y;
+  }
+  appBaseRevision = "";
+  clearTimeout(appFrameTimer); appFrameTimer = 0; scheduleAppFrame(0);
+}
+function stepAppZoom(direction, anchor) {
+  const info = appPaintedInfo.get(activeApp), rect = appCanvas.getBoundingClientRect();
+  const current = appZoom === "fit" ? rect.width / (info?.nativeWidth || info?.width || rect.width) * 100 : appZoom;
+  setAppZoom(Math.round(current * (direction > 0 ? 1.25 : .8)), anchor);
+}
+appZoomLabel.addEventListener("click", () => setAppZoom("fit"));
+appHost.querySelector("#app-zoom-in").addEventListener("click", () => stepAppZoom(1));
+appHost.querySelector("#app-zoom-out").addEventListener("click", () => stepAppZoom(-1));
+appHost.querySelector("#app-actual-btn").addEventListener("click", () => setAppZoom(100));
+appHost.querySelector("#app-pan-btn").addEventListener("click", event => {
+  cancelAppInteraction(); appPan = !appPan;
+  event.currentTarget.setAttribute("aria-pressed", String(appPan)); syncAppZoom();
+});
+appQuality.addEventListener("change", () => {
+  try { localStorage.setItem("feather.appQuality", appQuality.value); } catch { /* Optional preference. */ }
+  appBaseRevision = ""; appFrameInterval = 1000 / appStreamOptions().fps;
+  clearTimeout(appFrameTimer); appFrameTimer = 0; scheduleAppFrame(0);
+});
+appResolution.addEventListener("change", () => {
+  const [width, height] = appResolution.value.split("x").map(Number);
+  if (width && height && appDesktop()?.id === activeApp) sendAppControl({ action: "resize", width, height });
+});
+appExpandBtn.addEventListener("click", () => {
+  cancelAppInteraction(); appExpanded = !appExpanded;
+  appHost.classList.toggle("app-expanded", appExpanded);
+  appExpandBtn.setAttribute("aria-pressed", String(appExpanded));
+  appExpandBtn.setAttribute("aria-label", appExpanded ? "Restore App Lab panel" : "Expand App Lab");
+  appExpandBtn.title = appExpanded ? "Restore App Lab panel" : "Expand App Lab";
+  syncAppZoom();
+});
+
+function appSessionRequest(request) {
+  if (["desktop", "resume"].includes(request.action) && [...appSessionRequests.values()].some(job => ["desktop", "resume"].includes(job.request.action))) return;
+  if (request.action === "sessions" && [...appSessionRequests.values()].some(job => job.request.action === "sessions")) return;
+  const owner = appById(activeApp)?.owner || focusedOwner();
+  if (!owner) { appSessionMessage.textContent = "Open an agent or terminal to start a desktop."; return; }
+  const requestId = "app-session-" + ++appSequence;
+  const timer = setTimeout(() => {
+    if (!appSessionRequests.delete(requestId)) return;
+    appSessionMessage.textContent = "The request is still taking time. Check the running desktops before trying again.";
+  }, request.action === "resume" ? 121000 : 31000);
+  appSessionRequests.set(requestId, { request, timer, session: appSession });
+  send({ t: "appAction", session: appSession, owner, requestId, appRequest: request });
+  if (request.action !== "sessions") appSessionMessage.textContent = request.action === "resume" ? "Opening desktop and restoring apps…" : "Saving…";
+}
+function renderAppSessions() {
+  const desktop = appDesktop();
+  setHidden(appHost.querySelector("#app-session-current"), !desktop?.sessionId);
+  appHost.querySelector("#app-stop-session").textContent = desktop?.closing ? "Keep desktop open" : "Stop desktop";
+  paint(appSessionList, appSavedList.length ? appSavedList.map(session => `<article class="app-saved-session"><div><strong>${esc(session.name)}</strong><span>${session.apps?.length || 0} apps · ${session.width} × ${session.height} · ${session.running ? "Open" : "Saved"}</span></div><button class="app-tool" data-resume-session="${esc(session.id)}" ${session.running ? "disabled" : ""}>${session.running ? "Open" : "Resume"}</button><button class="app-tool ${appDeleteConfirm === session.id ? "app-delete-confirm" : ""}" data-delete-session="${esc(session.id)}" ${session.running ? "disabled" : ""} aria-label="${appDeleteConfirm === session.id ? "Confirm delete" : "Delete"} ${esc(session.name)}">${appDeleteConfirm === session.id ? "Delete files?" : "×"}</button></article>`).join("") : `<p class="app-session-empty">No saved desktops yet.<br>Create one here or ask your agent to open one.</p>`);
+}
+function showAppSessions(show) {
+  cancelAppInteraction();
+  clearTimeout(appLibraryTimer); appLibraryTimer = 0;
+  setHidden(appSessions, !show);
+  appSessionsBtn.setAttribute("aria-expanded", String(show));
+  if (show) { renderAppSessions(); appSessionRequest({ action: "sessions" }); appSessionName.focus(); }
+  else appSessionsBtn.focus();
+}
+appSessionsBtn.addEventListener("click", () => showAppSessions(appSessions.hidden));
+appHost.querySelector("#app-sessions-close").addEventListener("click", () => showAppSessions(false));
+appHost.querySelector("#app-session-form").addEventListener("submit", event => {
+  event.preventDefault(); appSessionRequest({ action: "desktop", name: appSessionName.value, width: 1600, height: 1000 });
+});
+appHost.querySelector("#app-rename-session").addEventListener("click", () => {
+  if (appDesktop()?.sessionId) appSessionRequest({ action: "rename-session", sessionId: appDesktop().sessionId, name: appSessionName.value });
+});
+appHost.querySelector("#app-stop-session").addEventListener("click", () => {
+  const desktop = appDesktop();
+  if (desktop) appSessionRequest({ action: desktop.closing ? "cancel-close" : "close", app: desktop.id, window: desktop.hwnd });
+});
+appSessionList.addEventListener("click", event => {
+  const resume = event.target.closest("[data-resume-session]"), remove = event.target.closest("[data-delete-session]");
+  if (resume && !resume.disabled) appSessionRequest({ action: "resume", sessionId: resume.dataset.resumeSession });
+  if (remove && !remove.disabled) {
+    if (appDeleteConfirm === remove.dataset.deleteSession) { appSessionRequest({ action: "delete-session", sessionId: appDeleteConfirm, confirm: true }); appDeleteConfirm = ""; }
+    else { appDeleteConfirm = remove.dataset.deleteSession; renderAppSessions(); }
+  }
+});
 const appFrames = new Map(), appFrameInfo = new Map(), appPaintedInfo = new Map();
 const appWindowIdentities = new Map(), appPointerSequences = new Map();
 const allApps = () => state?.sidebar?.appInstances || [];
 const appById = (id) => allApps().find((app) => app.id === id);
+let appGesture = null, appPressedRoute = null, appControlPending = null, appLastClick = null;
+let appControlQueue = [], appComposing = false, appCommittedText = "", appControlFocused = false;
+
+function appControlRoute() {
+  const app = appById(activeApp), info = appPaintedInfo.get(activeApp);
+  if (!appFrameReady() || !app || !info || appBlank.hidden === false || !appSessions.hidden || appPan) return null;
+  return { session: appSession, owner: app.owner, app: app.id, window: app.hwnd, surface: info.surface || app.hwnd };
+}
+
+function sameAppRoute(a, b) {
+  return !!a && !!b && ["session", "owner", "app", "window", "surface"].every(key => a[key] === b[key]);
+}
+
+function appInputMessage(message = "") {
+  appInputNote.textContent = message ? "Input unavailable" : "";
+  appInputNote.title = message;
+  setHidden(appInputNote, !message);
+}
+
+function pumpAppControl() {
+  if (appControlPending) return;
+  let job;
+  while ((job = appControlQueue.shift())) {
+    if (job.cleanup || sameAppRoute(job.route, appControlRoute())) break;
+  }
+  if (!job) return;
+  const requestId = "app-input-" + ++appSequence;
+  appControlPending = { ...job, requestId, watchdog: setTimeout(() => {
+    if (appControlPending?.requestId !== requestId) return;
+    appControlPending = null;
+    cancelAppInteraction();
+    appInputMessage("App input timed out. Wait for the preview to reconnect and try again.");
+    pumpAppControl();
+  }, 5000) };
+  send({ t: "appAction", session: job.route.session, owner: job.route.owner, requestId,
+    appRequest: { ...job.request, app: job.route.app, window: job.route.window, surface: job.route.surface } });
+}
+
+function sendAppControl(request, route = appControlRoute(), cleanup = false) {
+  if (!route) return false;
+  const last = appControlQueue.at(-1);
+  if (!cleanup && last && sameAppRoute(last.route, route) &&
+      ((request.action === "move" && last.request.action === "move") ||
+       (request.action === "pointer" && request.phase === "move" && last.request.action === "pointer" && last.request.phase === "move"))) {
+    last.request = request;
+  } else if (!cleanup && request.action === "type" && last?.request.action === "type" && sameAppRoute(last.route, route) && last.request.text.length + request.text.length < 65536) {
+    last.request.text += request.text;
+  } else {
+    appControlQueue.push({ request, route, cleanup });
+  }
+  pumpAppControl();
+  appFrameInterval = appMotionInterval;
+  clearTimeout(appFrameTimer); appFrameTimer = 0;
+  scheduleAppFrame(0);
+  return true;
+}
+
+function cancelAppInteraction() {
+  appControlQueue = appControlQueue.filter(job => job.cleanup);
+  const gesture = appGesture, route = appPressedRoute;
+  appGesture = appPressedRoute = null;
+  appLastClick = null;
+  if (appPanGesture && appViewport.hasPointerCapture?.(appPanGesture.id)) appViewport.releasePointerCapture(appPanGesture.id);
+  appPanGesture = null;
+  appComposing = false;
+  appCommittedText = appInput.value = "";
+  if (gesture && appViewport.hasPointerCapture?.(gesture.id)) appViewport.releasePointerCapture(gesture.id);
+  if (route) sendAppControl({ action: "pointer", phase: "cancel" }, route, true);
+}
+
+function appPoint(event, clamp = false) {
+  const info = appPaintedInfo.get(activeApp), picture = appCanvas && !appCanvas.hidden ? appCanvas : appImage;
+  if (!appControlRoute() || !info) return null;
+  const r = picture.getBoundingClientRect();
+  const width = info.nativeWidth || info.width, height = info.nativeHeight || info.height;
+  if (!(r.width > 0 && r.height > 0 && width > 0 && height > 0)) return null;
+  let x = (event.clientX - r.left) / r.width, y = (event.clientY - r.top) / r.height;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !clamp && (x < 0 || x >= 1 || y < 0 || y >= 1)) return null;
+  return { x: Math.max(0, Math.min(width - 1, Math.floor(x * width))), y: Math.max(0, Math.min(height - 1, Math.floor(y * height))) };
+}
+
+appViewport.addEventListener("focus", () => { if (appControlRoute()) appInput.focus({ preventScroll: true }); });
+appViewport.addEventListener("focusin", () => {
+  appControlFocused = true;
+  setHidden(appCursor, true); setHidden(appCursorRipple, true);
+});
+appViewport.addEventListener("focusout", event => {
+  if (appViewport.contains(event.relatedTarget)) return;
+  appControlFocused = false;
+  cancelAppInteraction();
+  const cursor = appById(activeApp)?.cursor;
+  if (cursor) updateAppCursor(cursor.x, cursor.y);
+});
+appViewport.addEventListener("pointerdown", event => {
+  if (appPan && event.button === 0 && appPaintedInfo.has(activeApp)) {
+    event.preventDefault(); event.stopPropagation();
+    appPanGesture = { id: event.pointerId, x: event.clientX, y: event.clientY, left: appViewport.scrollLeft || 0, top: appViewport.scrollTop || 0 };
+    appViewport.setPointerCapture?.(event.pointerId); return;
+  }
+  const point = appPoint(event), route = appControlRoute();
+  if (!point || !route || appGesture || ![0, 1, 2].includes(event.button)) return;
+  // PointerEvent.detail is zero in some WebView versions. Count successive
+  // nearby presses locally so native double-click and title-bar maximize work.
+  const double = event.detail >= 2 || appLastClick && sameAppRoute(appLastClick.route, route) &&
+    appLastClick.button === event.button && Date.now() - appLastClick.time <= 500 &&
+    Math.abs(event.clientX - appLastClick.x) <= 4 && Math.abs(event.clientY - appLastClick.y) <= 4;
+  appLastClick = double ? null : { route, button: event.button, x: event.clientX, y: event.clientY, time: Date.now() };
+  event.preventDefault(); event.stopPropagation();
+  appPinnedApp = activeApp;
+  appInput.focus({ preventScroll: true });
+  appControlFocused = true;
+  setHidden(appCursor, true); setHidden(appCursorRipple, true);
+  appGesture = { id: event.pointerId, button: event.button, route };
+  appPressedRoute = route;
+  appViewport.setPointerCapture?.(event.pointerId);
+  sendAppControl({ action: "pointer", phase: "down", button: ["left", "middle", "right"][event.button], clicks: double ? 2 : 1, ...point }, route);
+});
+appViewport.addEventListener("pointermove", event => {
+  if (appGesture && appLastClick && (Math.abs(event.clientX - appLastClick.x) > 4 || Math.abs(event.clientY - appLastClick.y) > 4)) appLastClick = null;
+  if (appPanGesture?.id === event.pointerId) {
+    appViewport.scrollLeft = appPanGesture.left - (event.clientX - appPanGesture.x);
+    appViewport.scrollTop = appPanGesture.top - (event.clientY - appPanGesture.y); return;
+  }
+  if (appGesture && event.pointerId !== appGesture.id) return;
+  const point = appPoint(event, !!appGesture);
+  if (!point) return;
+  if (appGesture) sendAppControl({ action: "pointer", phase: "move", ...point }, appGesture.route);
+  else sendAppControl({ action: "move", ...point });
+});
+appViewport.addEventListener("pointerup", event => {
+  if (appPanGesture?.id === event.pointerId) {
+    appPanGesture = null;
+    if (appViewport.hasPointerCapture?.(event.pointerId)) appViewport.releasePointerCapture(event.pointerId);
+    return;
+  }
+  const gesture = appGesture;
+  if (!gesture || gesture.id !== event.pointerId || gesture.button !== event.button) return;
+  event.preventDefault(); event.stopPropagation();
+  const point = appPoint(event, true);
+  appGesture = null;
+  if (point) sendAppControl({ action: "pointer", phase: "up", ...point }, gesture.route);
+  else cancelAppInteraction();
+  if (appViewport.hasPointerCapture?.(event.pointerId)) appViewport.releasePointerCapture(event.pointerId);
+});
+for (const kind of ["pointercancel", "lostpointercapture"]) {
+  appViewport.addEventListener(kind, event => {
+    if (appPanGesture?.id === event.pointerId) appPanGesture = null;
+    if (appGesture?.id === event.pointerId) cancelAppInteraction();
+  });
+}
+appViewport.addEventListener("contextmenu", event => { if (appControlRoute()) event.preventDefault(); });
+appViewport.addEventListener("wheel", event => {
+  appLastClick = null;
+  if (event.ctrlKey || event.metaKey) {
+    event.preventDefault(); event.stopPropagation();
+    if (event.deltaY) stepAppZoom(-event.deltaY, { x: event.clientX, y: event.clientY });
+    return;
+  }
+  if (appPan) {
+    event.preventDefault(); event.stopPropagation();
+    appViewport.scrollLeft += event.deltaX || 0; appViewport.scrollTop += event.deltaY || 0; return;
+  }
+  const point = appPoint(event);
+  if (!point) return;
+  event.preventDefault(); event.stopPropagation();
+  const unit = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? appViewport.getBoundingClientRect().height : 1;
+  for (const [delta, horizontal] of [[event.deltaY, false], [event.deltaX, true]]) {
+    const wheelDelta = Math.max(-12000, Math.min(12000, Math.round((delta || 0) * unit * (horizontal ? 1 : -1))));
+    if (wheelDelta) sendAppControl({ action: "scroll", wheelDelta, ...(horizontal ? { key: "horizontal" } : {}), ...point });
+  }
+}, { passive: false });
+
+appViewport.addEventListener("keydown", event => {
+  event.stopPropagation();
+  if (event.key === "F6" && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    event.preventDefault(); cancelAppInteraction();
+    appTabsEl.querySelector(`[data-app-id="${activeApp}"]`)?.focus();
+    return;
+  }
+  if (!appControlRoute()) { event.preventDefault(); return; }
+  if (event.isComposing || appComposing || event.key === "Process" || event.key === "Dead") return;
+  if (MODIFIER_KEYS.has(event.key)) return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") return;
+  // Text goes through a real input so dead keys, IME and virtual keyboards work.
+  if (event.key.length === 1 && (!event.ctrlKey && !event.altKey && !event.metaKey || event.getModifierState?.("AltGraph"))) return;
+  event.preventDefault();
+  const key = ({ ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down", " ": "Space" })[event.key] || event.key;
+  if (!/^(?:[a-z0-9]|Enter|Backspace|Tab|Escape|Space|Delete|Left|Right|Up|Down|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-2]))$/i.test(key)) return;
+  sendAppControl({ action: "key", key: [event.ctrlKey || event.metaKey ? "Ctrl" : "", event.altKey ? "Alt" : "", event.shiftKey ? "Shift" : "", key].filter(Boolean).join("+") });
+});
+appInput.addEventListener("input", event => {
+  event.stopPropagation();
+  if (event.isComposing || appComposing) return;
+  const text = appInput.value;
+  appInput.value = "";
+  if (appCommittedText && (text === appCommittedText || event.data === appCommittedText)) { appCommittedText = ""; return; }
+  if (text) sendAppControl({ action: "type", text });
+});
+appViewport.addEventListener("compositionstart", () => { appComposing = true; });
+appViewport.addEventListener("compositionend", event => {
+  appComposing = false;
+  const text = event.data || appInput.value;
+  appInput.value = "";
+  if (text) sendAppControl({ action: "type", text });
+  appCommittedText = text;
+  setTimeout(() => { appCommittedText = ""; }, 0);
+});
+appViewport.addEventListener("paste", event => {
+  event.preventDefault(); event.stopPropagation();
+  const text = event.clipboardData?.getData("text/plain") || "";
+  if (text) sendAppControl({ action: "type", text });
+});
+window.addEventListener("blur", cancelAppInteraction);
 
 function setAppStreamStatus(text) {
   if (appStreamStatus.textContent !== text) appStreamStatus.textContent = text;
@@ -4240,6 +4606,7 @@ function syncAppPlayback() {
 }
 syncAppPlayback();
 appPreviewBtn.addEventListener("click", () => {
+  cancelAppInteraction();
   appPreviewEnabled = !appPreviewEnabled;
   syncAppPlayback();
   resetAppDecode();
@@ -4274,6 +4641,11 @@ function clearAppPicture() {
 function syncAppSidebar(s) {
   const side = s.sidebar || {}, apps = side.appInstances || [];
   if (appSession !== (side.appSession || "")) {
+    cancelAppInteraction();
+    clearTimeout(appLibraryTimer); appLibraryTimer = 0;
+    for (const job of appSessionRequests.values()) clearTimeout(job.timer);
+    appSessionRequests.clear(); appViewPreferences.clear(); appThemeKeys.clear();
+    setHidden(appSessions, true); appSessionsBtn.setAttribute("aria-expanded", "false");
     appSession = side.appSession || "";
     activeApp = previousApp = appOwner = appPinnedApp = "";
     resetAppFrame();
@@ -4297,15 +4669,41 @@ function syncAppSidebar(s) {
   if (appOwner !== (side.appOwner || "")) { appOwner = side.appOwner || ""; appPinnedApp = ""; }
   if (!live.has(appPinnedApp)) appPinnedApp = "";
   const owned = apps.filter((app) => app.owner === (appOwner || focusedOwner()));
-  activeApp = appPinnedApp || owned.find((app) => app.active)?.id || owned[0]?.id || apps.find((app) => app.active)?.id || apps[0]?.id || "";
+  const agentActive = owned.find((app) => app.active);
+  const desktopView = agentActive?.desktopId && owned.find((app) => app.id === agentActive.desktopId && app.kind === "desktop");
+  activeApp = appPinnedApp || desktopView?.id || agentActive?.id || owned[0]?.id || apps.find((app) => app.active)?.id || apps[0]?.id || "";
   if (previousApp !== activeApp) {
+    cancelAppInteraction();
     resetAppFrame();
     clearAppPicture();
     appFrameInterval = 100;
     previousApp = activeApp;
+    appZoom = appViewPreferences.get(activeApp)?.zoom || "fit";
+    appStatsStart = appStatsFrames = 0;
+    appFrameStats.textContent = "";
   }
-  if (appHost.hidden) { clearTimeout(appFrameTimer); appFrameTimer = 0; return; }
+  if (appHost.hidden) { cancelAppInteraction(); clearTimeout(appFrameTimer); appFrameTimer = 0; return; }
   const selected = appById(activeApp);
+  const desktopPreview = selected?.kind === "desktop";
+  const themedDesktop = appDesktop();
+  if (themedDesktop?.hwnd) {
+    const palette = ["--bg", "--surface", "--text", "--dim", "--accent"].map(key => getComputedStyle(document.documentElement).getPropertyValue(key).trim());
+    const themeKey = palette.join(":");
+    if (palette.every(color => /^#[0-9a-f]{6}$/i.test(color)) && appThemeKeys.get(appSession + themedDesktop.id) !== themeKey) {
+      appThemeKeys.set(appSession + themedDesktop.id, themeKey);
+      send({ t: "appAction", session: appSession, owner: themedDesktop.owner, requestId: "app-theme-" + ++appSequence, appRequest: { action: "desktop-theme", app: themedDesktop.id, window: themedDesktop.hwnd, colors: palette } });
+    }
+  }
+  setHidden(appToolbar, !activeApp);
+  setHidden(appResolution, !desktopPreview);
+  if (desktopPreview && selected.width && selected.height) appResolution.value = `${selected.width}x${selected.height}`;
+  const storageLabel = appHost.querySelector("#app-storage-label");
+  const storageText = selected?.error?.startsWith("Session save failed:") ? "Save failed" : selected?.sessionId ? "Auto-saved" : "Private workspace";
+  if (storageLabel.textContent !== storageText) storageLabel.textContent = storageText;
+  storageLabel.title = selected?.error || (selected?.sessionId ? "Files and app profiles are saved automatically. Unsaved document edits still need to be saved in the app." : "This standalone app uses temporary storage.");
+  if (!appSessions.hidden) renderAppSessions();
+  appViewport.setAttribute("aria-label", `Live ${desktopPreview ? "desktop" : "app"} preview. Click to interact; press F6 to return to Feather.`);
+  appImage.alt = desktopPreview ? "Live view of the agent's desktop" : "Live view of the agent's app";
   const isolationTitle = "Separate apps and profiles on a private desktop, with regular Windows file and network access. " +
     (selected?.isolation?.clipboard ? "This app shares the Windows clipboard." : "Host clipboard access is blocked.");
   if (appIsolationLabel.title !== isolationTitle) appIsolationLabel.title = isolationTitle;
@@ -4314,11 +4712,11 @@ function syncAppSidebar(s) {
   setHidden(appStreamStatus, !activeApp);
   const agentLabel = selected?.label || "";
   if (appAgentLabel.textContent !== agentLabel) appAgentLabel.textContent = agentLabel;
-  const agentTitle = selected?.closing ? "The agent is closing this app" : "Controlled by your agent";
+  const agentTitle = selected?.closing ? "The agent is closing this app" : "Click the preview to interact. Press F6 to return to Feather.";
   if (appAgentLabel.title !== agentTitle) appAgentLabel.title = agentTitle;
   paint(appTabsEl, apps.map((app) => `<button class="app-tab${app.id === activeApp ? " on" : ""}" data-app-id="${esc(app.id)}" aria-pressed="${app.id === activeApp}" title="${esc([app.title || app.name || "App", app.label].filter(Boolean).join(" · "))}">${chromeIcon("app")}<span class="app-tab-title">${esc(app.title || app.name || "App")}</span>${app.closing ? '<span class="app-tab-closing">Closing</span>' : ""}</button>`).join(""));
   if (!activeApp) {
-    paint(appBlank, `<div class="app-empty-art" aria-hidden="true"><span class="app-empty-window app-empty-window-back"></span><span class="app-empty-window"><i></i>${chromeIcon("app")}</span><svg class="app-empty-pointer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2 20 10l-8 3-4 8Z" stroke-linejoin="round"/></svg></div><h2>Your agent’s apps, live.</h2><p>Ask your agent to open an app.<br>Watch it work here.</p>`);
+    paint(appBlank, `<div class="app-empty-art" aria-hidden="true"><span class="app-empty-window app-empty-window-back"></span><span class="app-empty-window"><i></i>${chromeIcon("app")}</span><svg class="app-empty-pointer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2 20 10l-8 3-4 8Z" stroke-linejoin="round"/></svg></div><h2>Your agent’s apps, live.</h2><p>Ask your agent to open a desktop or an app.<br>Click the preview to use it together.</p>`);
   } else if (!appFrames.has(activeApp) && !appBaseRevision) {
     paint(appBlank, `<span class="app-connecting-icon" aria-hidden="true">${chromeIcon("app")}</span><h2>${esc(selected?.title || selected?.name || "Opening app")}</h2><p>${appPreviewEnabled ? "Waiting for the live preview…" : "Preview paused"}</p>`);
     setAppStreamStatus(appPreviewEnabled ? "Connecting" : "Paused");
@@ -4327,7 +4725,6 @@ function syncAppSidebar(s) {
   if (appPreviewEnabled && cursor && appPaintedInfo.has(activeApp) && appPointerSequences.get(activeApp) !== cursor.sequence) {
     appPointerSequences.set(activeApp, cursor.sequence);
     updateAppCursor(cursor.x, cursor.y, cursor.action === "click" ? "Agent click" : "Agent move", cursor.action === "click");
-    // Activity comes from the agent, never from human input into the picture.
     if (!appFrameTab && !appDecodeJob) { clearTimeout(appFrameTimer); appFrameTimer = 0; scheduleAppFrame(0); }
   }
   scheduleAppFrame();
@@ -4348,6 +4745,7 @@ function appFrameReady() {
 }
 
 function pauseSidebarPreviews() {
+  cancelAppInteraction();
   cancelBrowserFrame();
   clearTimeout(appFrameTimer);
   appFrameTimer = 0;
@@ -4369,11 +4767,10 @@ function scheduleAppFrame(delay = appFrameInterval) {
     lastAppFrame = Date.now();
     appFrameTab = activeApp;
     appFrameRequest = "app-" + ++appSequence;
-    // This viewer has exactly one app action: a read-only frame request.
     send({ t: "appAction", session: appSession, requestId: appFrameRequest, owner: app.owner, appRequest: {
       action: "frame", app: app.id, ...(app.hwnd ? { window: app.hwnd } : {}),
-      maxWidth: Math.min(4096, Math.max(320, Math.round(appViewport.getBoundingClientRect().width * (window.devicePixelRatio || 1)))),
-      quality: 90, patches: !!appCtx, revision: appBaseRevision,
+      maxWidth: Math.min(appStreamOptions().cap, Math.max(320, Math.round((appStreamOptions().quality === 100 ? appPaintedInfo.get(activeApp)?.nativeWidth || 4096 : parseFloat(appCanvas.style.width) || appViewport.getBoundingClientRect().width) * (window.devicePixelRatio || 1)))),
+      quality: appStreamOptions().quality, patches: !!appCtx, revision: appBaseRevision,
     } });
     appFrameWatchdog = setTimeout(() => { resetAppFrame(); scheduleAppFrame(); }, 6000);
   }, Math.max(0, delay - (Date.now() - lastAppFrame)));
@@ -4417,6 +4814,7 @@ function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null
         patch.x + patch.width > appCanvas.width || patch.y + patch.height > appCanvas.height ||
         shownInfo?.width !== appCanvas.width || shownInfo?.height !== appCanvas.height)) { temp.onerror(); return; }
     resetAppDecode();
+    if (appPaintedInfo.get(shownApp)?.surface !== shownInfo?.surface) cancelAppInteraction();
     appPaintedInfo.set(shownApp, shownInfo);
     if (appCanvas && appCtx) {
       if (!patch) {
@@ -4431,8 +4829,16 @@ function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null
       setHidden(appImage, false);
     }
     appBaseRevision = shownInfo?.revision || "";
+    syncAppZoom();
     const decodeMs = Math.max(0, Date.now() - job.started);
-    appFrameInterval = Math.max(appMotionInterval, Math.ceil(appWorkMs * 2 + Math.min(32, decodeMs)));
+    appFrameInterval = Math.max(1000 / appStreamOptions().fps, Math.ceil(appWorkMs * 1.15 + Math.min(32, decodeMs)));
+    appStatsFrames++;
+    if (!appStatsStart) appStatsStart = Date.now();
+    if (Date.now() - appStatsStart >= 1000) {
+      appFrameStats.textContent = `${Math.round(appStatsFrames * 1000 / (Date.now() - appStatsStart))} fps · ${Math.round(appLastLatency)} ms`;
+      appFrameStats.title = `${shownInfo.nativeWidth} × ${shownInfo.nativeHeight} desktop · ${shownInfo.width} × ${shownInfo.height} stream · measured changed frames and request latency`;
+      appStatsStart = Date.now(); appStatsFrames = 0;
+    }
     setHidden(appBlank, true);
     const cursor = appById(activeApp)?.cursor;
     if (cursor) updateAppCursor(cursor.x, cursor.y);
@@ -4456,6 +4862,7 @@ function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null
 
 function updateAppCursor(nativeX, nativeY, label = "", triggerRipple = false) {
   if (!appPreviewEnabled || !activeApp || appHost.hidden) return;
+  if (appControlFocused || appPan) { setHidden(appCursor, true); setHidden(appCursorRipple, true); return; }
   const target = appCanvas && !appCanvas.hidden ? appCanvas : appImage;
   const bounds = target.getBoundingClientRect(), view = appViewport.getBoundingClientRect();
   const info = appPaintedInfo.get(activeApp);
@@ -4493,11 +4900,52 @@ new ResizeObserver(() => {
   const cursor = appById(activeApp)?.cursor;
   if (cursor && !appHost.hidden) updateAppCursor(cursor.x, cursor.y);
 }).observe(appCanvas || appImage);
+new ResizeObserver(() => { if (!appHost.hidden) syncAppZoom(); }).observe(appViewport);
 
 Events.On("feather:app", (event) => {
   const data = payload(event);
+  if (data && appSessionRequests.has(data.requestId)) {
+    const job = appSessionRequests.get(data.requestId);
+    clearTimeout(job.timer); appSessionRequests.delete(data.requestId);
+    if (data.session !== appSession || job.session !== appSession) return;
+    if (data.error) appSessionMessage.textContent = data.error;
+    else if (job.request.action === "sessions") {
+      appSavedList = Array.isArray(data.value) ? data.value : []; renderAppSessions();
+      if (!appSessionMessage.textContent) appSessionMessage.textContent = "Save documents inside the app. Closing a desktop keeps its saved files and profiles.";
+      clearTimeout(appLibraryTimer);
+      if (!appSessions.hidden && !appHost.hidden && !document.hidden) appLibraryTimer = setTimeout(() => appSessionRequest({ action: "sessions" }), 2000);
+    } else {
+      const inst = data.value?.instance || (data.value?.kind === "desktop" ? data.value : null);
+      if (inst) {
+        appPinnedApp = inst.id;
+        if (data.value?.errors?.length) appSessionMessage.textContent = "Desktop opened. " + data.value.errors.join(" · ");
+        else { appSessionMessage.textContent = ""; showAppSessions(false); }
+      } else {
+        appSessionMessage.textContent = job.request.action === "close" ? "Closing apps… resolve any save dialog in the preview." : "Saved.";
+        if (job.request.action === "close") showAppSessions(false);
+      }
+      appSessionRequest({ action: "sessions" });
+    }
+    return;
+  }
+  if (data && appControlPending && data.requestId === appControlPending.requestId && data.session === appControlPending.route.session && data.app === appControlPending.route.app) {
+    const job = appControlPending;
+    clearTimeout(job.watchdog);
+    appControlPending = null;
+    if (data.error) {
+      cancelAppInteraction();
+      if (sameAppRoute(job.route, appControlRoute())) appInputMessage(data.error);
+    } else {
+      if (job.request.action === "pointer" && ["up", "cancel"].includes(job.request.phase) && sameAppRoute(job.route, appPressedRoute)) appPressedRoute = null;
+      if (sameAppRoute(job.route, appControlRoute())) appInputMessage();
+    }
+    pumpAppControl();
+    if (sameAppRoute(job.route, appControlRoute())) { clearTimeout(appFrameTimer); appFrameTimer = 0; scheduleAppFrame(0); }
+    return;
+  }
   if (!data || data.session !== appSession || data.action !== "frame" || data.requestId !== appFrameRequest || data.app !== appFrameTab) return;
   const elapsed = Math.max(0, Date.now() - lastAppFrame);
+  appLastLatency = elapsed;
   resetAppFrame();
   if (!data.error) {
     setAppStreamStatus(appPreviewEnabled ? "Live" : "Paused");
@@ -4509,11 +4957,12 @@ Events.On("feather:app", (event) => {
   if (!data.error && data.value?.unchanged) {
     if (!appFrames.has(data.app)) appFrameInfo.delete(data.app);
     appFrameInterval = Math.min(1000, Math.round(appFrameInterval * 1.4) + 16);
+    if (appFrameInterval >= 1000) appFrameStats.textContent = "Idle · " + Math.round(elapsed) + " ms";
   } else if (!data.error && data.value?.data && appById(data.app)) {
     // At most 60 FPS, with headroom for capture/encoding and the last paint.
     // Start-to-start pacing includes transport and decoding; frames never queue.
     appWorkMs = Math.max(0, data.value.workMs ?? data.value.captureMs ?? 0);
-    appFrameInterval = Math.max(appMotionInterval, Math.ceil(appWorkMs * 2));
+    appFrameInterval = Math.max(1000 / appStreamOptions().fps, Math.ceil(appWorkMs * 1.15));
     const src = data.value.data.startsWith("data:") ? data.value.data : "data:image/jpeg;base64," + data.value.data;
     const info = { width: data.value.width, height: data.value.height, nativeWidth: data.value.nativeWidth, nativeHeight: data.value.nativeHeight, revision: data.value.revision, surface: data.value.surface };
     if (data.value.patch) {
@@ -4532,6 +4981,7 @@ Events.On("feather:app", (event) => {
 });
 
 document.addEventListener("visibilitychange", () => {
+  if (document.hidden) cancelAppInteraction();
   if (document.hidden) cancelBrowserFrame();
   scheduleBrowserFrame();
   scheduleAppFrame();

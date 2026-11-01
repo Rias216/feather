@@ -160,7 +160,9 @@ func (u *uiaHost) start(ctx context.Context) error {
 	u.cmd = cmd
 	u.stdin = bufio.NewWriter(in)
 	u.stdout = bufio.NewScanner(out)
-	u.stdout.Buffer(make([]byte, 4096), 16<<20)
+	// 4096² opaque PNG pixels plus base64/JSON fit below 96 MiB. Lossless
+	// previews must not truncate a high-detail frame; only one is in flight.
+	u.stdout.Buffer(make([]byte, 4096), 96<<20)
 	return nil
 }
 func (u *uiaHost) call(ctx context.Context, line []byte) (map[string]any, error) {
@@ -204,7 +206,7 @@ func (u *uiaHost) call(ctx context.Context, line []byte) (map[string]any, error)
 }
 func uiaCall(ctx context.Context, method string, payload map[string]any) (map[string]any, error) {
 	budget := 10 * time.Second
-	if method == "stroke" {
+	if method == "stroke" || method == "key" {
 		budget = 30 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
@@ -234,6 +236,7 @@ func uiaCall(ctx context.Context, method string, payload map[string]any) (map[st
 		return nil, err
 	}
 	payload["method"] = method
+	desktopPayload(hwnd, payload)
 	line, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -246,6 +249,7 @@ func uiaCall(ctx context.Context, method string, payload map[string]any) (map[st
 	if ok, _ := res["ok"].(bool); !ok {
 		return res, &nativeError{Code: str(res["code"]), Message: str(res["error"])}
 	}
+	desktopFocusedWindow(hwnd, method, res)
 	return res, nil
 }
 func num(v any) float64 {

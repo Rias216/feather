@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -28,6 +29,8 @@ const attributeHandleList = 0x00020002
 
 type privateWorkspace struct {
 	root, state, code string
+	shared            string // session files; profiles and installations remain per app
+	persistent        bool
 	chromium          bool
 	data              *os.Root // pinned before the app can replace directories
 	once              sync.Once
@@ -35,12 +38,15 @@ type privateWorkspace struct {
 
 func desktopIsolation(d *privateDesktop) *Isolation {
 	if d != nil && d.isolation != nil {
-		return &Isolation{Boundary: "private-desktop", Backend: "windows-private-desktop", HostFiles: true, Network: true, Clipboard: d.isolation.chromium}
+		return &Isolation{Boundary: "private-desktop", Backend: "windows-private-desktop", HostFiles: true, Network: true, Clipboard: d.session || d.parent != nil || d.isolation.chromium}
 	}
 	return &Isolation{Boundary: "user", Backend: "windows-desktop", HostFiles: true, Network: true, Clipboard: true}
 }
 
 func desktopDataDir(d *privateDesktop) string {
+	if d != nil && d.parent != nil {
+		return desktopDataDir(d.parent)
+	}
 	if d != nil && d.isolation != nil {
 		return d.isolation.state
 	}
@@ -48,6 +54,9 @@ func desktopDataDir(d *privateDesktop) string {
 }
 
 func desktopFiles(d *privateDesktop) *os.Root {
+	if d != nil && d.parent != nil {
+		return desktopFiles(d.parent)
+	}
 	if d != nil && d.isolation != nil {
 		return d.isolation.data
 	}
@@ -85,9 +94,18 @@ func (c *privateWorkspace) launchArgs(path string, args []string) ([]string, err
 }
 
 func createPrivateWorkspace() (*privateWorkspace, error) {
+	return createPrivateWorkspaceAt("")
+}
+
+func createPrivateWorkspaceAt(storage string) (*privateWorkspace, error) {
 	c := &privateWorkspace{}
 	var err error
-	c.root, err = os.MkdirTemp("", "feather-isolated-")
+	if storage == "" {
+		c.root, err = os.MkdirTemp("", "feather-isolated-")
+	} else {
+		c.root, c.persistent = storage, true
+		err = os.MkdirAll(c.root, 0o700)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("prepare private app storage: %w", err)
 	}
@@ -150,8 +168,18 @@ func (c *privateWorkspace) close() {
 		if c.data != nil {
 			_ = c.data.Close()
 		}
-		if c.root != "" {
-			_ = os.RemoveAll(c.root)
+		if c.root != "" && !c.persistent {
+			// Windows can retain image mappings briefly after the owned job
+			// exits. Retry that cleanup instead of leaving a disposable profile
+			// behind after the first transient sharing violation.
+			deadline := time.Now().Add(time.Second)
+			for {
+				err := os.RemoveAll(c.root)
+				if err == nil || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
 		}
 	})
 }
@@ -282,6 +310,12 @@ func (c *privateWorkspace) executable(ctx context.Context, path, packageDir stri
 		}
 	}
 	root := filepath.Dir(resolved)
+	// Electron's executable cannot start without its adjacent ICU data, DLLs
+	// and resources. A normal launch should stage that runtime as a package,
+	// just as an explicit --package launch does, while keeping fresh app data.
+	if packageDir == "" && chromiumRuntimeDirectory(root) {
+		packageDir = root
+	}
 	if packageDir != "" {
 		root, err = filepath.Abs(packageDir)
 		if err != nil {
@@ -294,6 +328,14 @@ func (c *privateWorkspace) executable(ctx context.Context, path, packageDir stri
 	stage := filepath.Join(c.root, "app")
 	if squirrelVersionDirectory.MatchString(filepath.Base(root)) {
 		stage = filepath.Join(stage, filepath.Base(root))
+	}
+	if c.persistent {
+		relative, _ := filepath.Rel(root, resolved)
+		staged := filepath.Join(stage, relative)
+		if info, statErr := os.Stat(staged); statErr == nil && !info.IsDir() {
+			c.code = filepath.Dir(staged)
+			return staged, nil
+		}
 	}
 	if err := os.MkdirAll(stage, 0o700); err != nil {
 		return "", err
@@ -357,6 +399,9 @@ func (c *privateWorkspace) environment() ([]uint16, error) {
 		"HOMEPATH":         strings.TrimPrefix(filepath.Join(state, "Profile"), filepath.VolumeName(state)),
 		"COMSPEC":          filepath.Join(root, "System32", "cmd.exe"),
 		"FEATHER_APP_DATA": state,
+	}
+	if c.shared != "" {
+		env["FEATHER_APP_DATA"] = c.shared
 	}
 	if c.chromium {
 		// Discord supports this explicit root; changing APPDATA alone does not
@@ -437,7 +482,11 @@ func (c *privateWorkspace) startProcess(path string, args []string, desktop stri
 	if err != nil {
 		return process, err
 	}
-	dir, _ := windows.UTF16PtrFromString(c.state)
+	workingDirectory := c.state
+	if c.shared != "" {
+		workingDirectory = c.shared
+	}
+	dir, _ := windows.UTF16PtrFromString(workingDirectory)
 	env, err := c.environment()
 	if err != nil {
 		return process, err

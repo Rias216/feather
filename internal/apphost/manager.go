@@ -28,6 +28,42 @@ import (
 
 const Guide = `# Feather native app controls
 
+Desktop sessions:
+  feather app desktop [--name NAME] [--width 1280] [--height 800]
+  feather app sessions
+  feather app resume SESSION_ID
+  feather app rename-session SESSION_ID NAME
+  feather app delete-session SESSION_ID --confirm
+  feather app launch --desktop DESKTOP_ID PATH [ARGS...]
+  feather app --app DESKTOP_ID windows
+  feather app --app DESKTOP_ID window HWND activate|restore|minimize|close
+
+desktop creates a persistent private desktop with a background and taskbar.
+Launch multiple apps with --desktop ID to work together on that desktop.
+Each launch still returns a separate app ID for focused controls and previews.
+The desktop's snapshot includes controls from all its windows (duplicate names
+require refs), and its screenshot shows the full desktop. Desktop coordinates
+include title bars; app coordinates remain local to that app's client area.
+Use windows for current handles/app IDs/bounds. JSON action window accepts
+handle and property activate|restore|minimize|close, or property move with
+x,y,width,height for outer desktop bounds. Never use an unobserved handle.
+Apps share the desktop's dataDir, file exchange and script working directory;
+their profiles and installations remain separate. Desktop sessions share the
+Windows clipboard, including native apps, so Chromium renderer jobs can nest.
+Closing an app leaves the desktop alive. Closing the desktop requests close on
+its apps and preserves save dialogs; force-close --confirm ends the session.
+Desktop files, app profiles, launches and window positions save automatically
+under the user's feather/app-sessions config directory. sessionId identifies
+durable storage; app IDs and HWNDs are runtime addresses. sessions lists saved
+desktops; resume SESSION_ID starts new owned jobs with retained profiles/files.
+Only stopped sessions can be resumed or deleted. Closing an app retains its
+profile for the next matching launch; explicitly closed apps stay closed on
+resume. Save document edits in the app before stopping. delete-session
+requires --confirm and permanently removes saved files and profiles.
+Omit --desktop to keep a
+separate single-app workspace. App Lab offers both desktop and app previews;
+preview selection is local and never redirects agent input.
+
 MCP clients: run feather app mcp (stdio) with the inherited FEATHER_APP_URL and
 FEATHER_APP_TOKEN. Its app tool has typed actions for list/launch,
 snapshot/flow, input and close; launch/flow return controls and screenshots
@@ -72,7 +108,8 @@ clipboard so their renderer sandbox jobs can initialize; other apps block host
 clipboard access. Launch metadata reports isolation.clipboard for the actual app.
 Use import HOST [APP], files [DIR], and export APP HOST to exchange files
 explicitly. Files are copied, never mounted; existing destinations are not
-overwritten. Export work before closing: app data and profiles are disposable.
+overwritten. Desktop sessions retain files and profiles after close/restart;
+standalone apps are temporary, so export their work before closing.
 app exec uses the same private desktop, profile and owned process tree.
 Its working directory is private app data (PowerShell uses the App: drive).
 Launch accepts --package DIR to copy additional DLLs/resources into a private writable installation;
@@ -118,10 +155,13 @@ Lifecycle:
   feather app force-close --confirm [ID]
 
 App Lab supports isolated launches only: every app runs on a private Windows
-desktop with independent input/cursor, a fresh profile and an owning process job. Desktop/compatibility modes, attach, detach and native docking
+desktop with independent input/cursor, a fresh profile and an owning process job. Host-desktop/compatibility modes, attach, detach and native docking
 are unavailable. Existing desktop apps cannot be taken over.
-The sidebar is a read-only viewer: agents launch, operate and close apps,
-and exchange files through this API. People can select a preview or pause it.
+People can click, drag, scroll, type and paste into the selected live preview.
+F6 returns keyboard focus to Feather. Fit, 1:1, zoom, Pan, quality, resolution
+and expanded view are local viewer controls; preview selection never changes
+the agent's target. Sessions creates, resumes, renames and stops saved desktops.
+Agents operate apps and exchange files through this API.
 Private desktops need no administrative setup or Windows child sessions.
 Updater/splash window replacement is handled for all launched applications.
 The app ID survives; old controls/refs do not.
@@ -176,15 +216,16 @@ original launch options. Isolated Chromium always uses a private app profile.
 Electron Set uses ValuePattern without necessarily focusing the input. For
 subsequent keys, use key KEY INPUT_REF to focus and route to that input.
 
-App Lab displays the agent's live application preview and cursor. It has no
-launcher, file manager, inspector or direct app input. Preview tab selection is
+App Lab displays the live application preview and agent cursor, with direct
+human input. Preview tab selection is
 local and does not change the agent's active app. Pausing freezes the picture
 while the agent continues working. Capture stays bounded to one in-flight frame,
 backs off for unchanged pixels and pauses for hidden tabs.
 Structured agent pointer requests: phase down|move|up|cancel, client x/y/button.
 Structured scroll accepts wheelDelta (120 units/notch; positive up/right).
 Structured resize accepts client width/height between 64 and 4096 pixels.
-Session cleanup closes isolated apps and removes their private data. Explicit
+Session cleanup closes isolated apps. Saved desktops retain their files and
+profiles; standalone app data is temporary. Explicit
 close requests WM_CLOSE and keeps the app in App Lab while Save/Discard/Cancel
 dialogs are open. Resolve the dialog through the app controls API. Closing
 never force-kills an app after a timeout. cancel-close clears the closing notice
@@ -202,6 +243,8 @@ var nextManager atomic.Int64
 
 type instanceInternal struct {
 	Instance
+	saved              *sessionLease
+	savedAppID         string
 	cmd                *exec.Cmd
 	desktop            *privateDesktop
 	targetHWND         nativeHandle
@@ -436,6 +479,11 @@ func (m *Manager) Revoke(id string) {
 	}
 	o.cancel()
 	o.mu.Lock()
+	for _, inst := range o.instances {
+		if inst.Kind == "desktop" {
+			checkpointSessionLocked(o, inst)
+		}
+	}
 	instances := make([]*instanceInternal, 0, len(o.instances))
 	for _, inst := range o.instances {
 		instances = append(instances, inst)
@@ -445,9 +493,7 @@ func (m *Manager) Revoke(id string) {
 	o.active = ""
 	o.publishSnapshot()
 	o.mu.Unlock()
-	for _, inst := range instances {
-		disposeInstance(inst, false)
-	}
+	disposeInstances(instances, false)
 
 }
 
@@ -469,6 +515,11 @@ func (m *Manager) Close() {
 	for _, o := range owners {
 		o.cancel()
 		o.mu.Lock()
+		for _, inst := range o.instances {
+			if inst.Kind == "desktop" {
+				checkpointSessionLocked(o, inst)
+			}
+		}
 		instances := make([]*instanceInternal, 0, len(o.instances))
 		for _, inst := range o.instances {
 			instances = append(instances, inst)
@@ -478,9 +529,7 @@ func (m *Manager) Close() {
 		o.active = ""
 		o.publishSnapshot()
 		o.mu.Unlock()
-		for _, inst := range instances {
-			disposeInstance(inst, false)
-		}
+		disposeInstances(instances, false)
 	}
 	if m.GuidePath != "" {
 		_ = os.RemoveAll(filepath.Dir(m.GuidePath))
@@ -495,13 +544,24 @@ func (m *Manager) pruneDead() {
 			continue
 		}
 		var aliveOrder []string
+		var retiring []*instanceInternal
 		for _, id := range o.order {
 			inst := o.instances[id]
 			if inst != nil && m.keepInstanceWindow(inst) {
 				aliveOrder = append(aliveOrder, id)
 			} else if inst != nil {
-				go disposeInstance(inst, false)
+				removeSavedAppLocked(o, inst)
+				inst.retired.Store(true)
+				retiring = append(retiring, inst)
+				if inst.Kind == "desktop" {
+					retiring = append(retiring, retireDesktopChildren(o, inst.ID)...)
+				}
 				delete(o.instances, id)
+			}
+		}
+		for _, inst := range o.instances {
+			if inst.Kind == "desktop" {
+				checkpointSessionLocked(o, inst)
 			}
 		}
 		o.order = aliveOrder
@@ -512,6 +572,9 @@ func (m *Manager) pruneDead() {
 		}
 		o.publishSnapshot()
 		o.mu.Unlock()
+		if len(retiring) != 0 {
+			go disposeInstances(retiring, false)
+		}
 	}
 }
 
@@ -522,6 +585,13 @@ func (o *owner) publishSnapshot() {
 	for i, id := range o.order {
 		if inst := o.instances[id]; inst != nil {
 			cp := inst.Instance
+			if inst.Kind == "desktop" {
+				for _, child := range o.instances {
+					if child.DesktopID == inst.ID && child.Cursor != nil && (cp.Cursor == nil || child.Cursor.Sequence > cp.Cursor.Sequence) {
+						cp.Cursor = desktopCursor(inst.HWND, child.Cursor)
+					}
+				}
+			}
 			cp.CanForceClose = inst.canForceClose()
 			cp.Index, cp.Active = i+1, id == o.active
 			// Control trees travel on inspect replies, not every metadata update.
@@ -668,9 +738,12 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 			if req.Window != 0 && req.Window != uintptr(inst.targetHWND) {
 				return nil, errors.New("app window changed; inspect the replacement before sending input")
 			}
+			if req.Surface != 0 && req.Surface != uintptr(activeWindow(inst.targetHWND)) && !(req.Action == "pointer" && req.Phase == "cancel") {
+				return nil, errors.New("app dialog changed; wait for the current preview before sending input")
+			}
 		}
 	}
-	if req.Action == "move" || req.Action == "click" || req.Action == "stroke" || req.Action == "pointer" && req.Phase != "cancel" {
+	if !req.UserInput && (req.Action == "move" || req.Action == "click" || req.Action == "stroke" || req.Action == "pointer" && req.Phase != "cancel") {
 		pointerApp, _ := m.instanceFor(o, req.App)
 		var pointerSurface uintptr
 		if pointerApp != nil {
@@ -734,6 +807,9 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 		if inst == nil || inst.retired.Load() {
 			return nil, errors.New("app instance is closed")
 		}
+		if inst.Kind == "desktop" && (req.Width < 640 || req.Height < 480) {
+			return nil, errors.New("desktop dimensions must be at least 640 by 480")
+		}
 		if inst.Docked {
 			return nil, errors.New("undock the app before fitting its preview")
 		}
@@ -751,6 +827,8 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 		return map[string]any{"clickedAt": []float64{req.X, req.Y}, "cursor": []float64{req.X, req.Y}}, sendWindowMouse(inst.targetHWND, req.X, req.Y, req.Button, req.Clicks)
 	}
 	switch req.Action {
+	case "sessions", "resume", "rename-session", "delete-session":
+		return m.doSavedSession(ctx, o, req)
 	case "flow":
 		return m.doFlow(ctx, o, req)
 	case "import", "export", "files":
@@ -763,8 +841,10 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 		return GetChildSessionStatus(), nil
 	case "session-enable":
 		return nil, errors.New("App Lab private desktops need no child-session setup; machine-wide provisioning is unavailable through an app connection")
-	case "list", "select", "launch", "close", "cancel-close", "force-close", "unannotate":
+	case "desktop", "list", "select", "launch", "close", "cancel-close", "force-close", "unannotate":
 		return m.doRegistry(ctx, o, ownerID, req)
+	case "windows", "window", "desktop-theme":
+		return m.doDesktopWindow(o, req)
 	case "diagnostics", "inspect", "annotate", "click", "type", "get", "wait", "exec", "focus":
 		if req.Action == "wait" {
 			return m.waitForControl(ctx, o, req)
@@ -776,7 +856,7 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 		if hasTarget(req) {
 			return m.doScoped(ctx, o, req)
 		}
-		return m.doInput(o, req)
+		return m.doInput(ctx, o, req)
 	}
 	return nil, fmt.Errorf("unknown action %q", req.Action)
 }
@@ -794,18 +874,16 @@ func (m *Manager) instanceFor(o *owner, id string) (*instanceInternal, string) {
 // doRegistry serializes owner-registry mutations. Launch may wait for a native
 // window; Instances serves the last published snapshot during that wait.
 func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req Request) (any, error) {
-	if req.Action == "launch" {
+	if req.Action == "launch" || req.Action == "desktop" {
 		return m.launch(ctx, o, ownerID, req)
 	}
-	var retiring *instanceInternal
+	var retiring []*instanceInternal
 	o.mu.Lock()
 	changed := ""
 	defer func() {
 		o.publishSnapshot()
 		o.mu.Unlock()
-		if retiring != nil {
-			disposeInstance(retiring, true)
-		}
+		disposeInstances(retiring, true)
 		if changed != "" && m.OnChange != nil {
 			m.OnChange(ownerID, changed)
 		}
@@ -852,6 +930,9 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		// Post once and retain all ownership, capture and UIA resources. An app
 		// may display a save dialog for arbitrarily long, or cancel closing.
 		if !inst.Closing {
+			if inst.Kind == "desktop" {
+				checkpointSessionLocked(o, inst)
+			}
 			inst.Closing = true
 			inst.pointer.cancel()
 			inst.targetMu.RLock()
@@ -868,6 +949,9 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 			return nil, fmt.Errorf("app %q not found", activeID)
 		}
 		inst.Closing = false
+		if inst.Kind == "desktop" {
+			desktopCancelClose(inst.HWND)
+		}
 		changed = "close-cancelled"
 		return map[string]any{"closing": false, "active": o.active}, nil
 	case "force-close":
@@ -881,7 +965,16 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 			}
 		}
 		if inst != nil {
-			retiring = inst
+			if inst.Kind == "desktop" {
+				checkpointSessionLocked(o, inst)
+			} else {
+				removeSavedAppLocked(o, inst)
+			}
+			inst.retired.Store(true)
+			retiring = append(retiring, inst)
+			if inst.Kind == "desktop" {
+				retiring = append(retiring, retireDesktopChildren(o, inst.ID)...)
+			}
 			delete(o.instances, activeID)
 		}
 		var newOrder []string
@@ -891,7 +984,7 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 			}
 		}
 		o.order = newOrder
-		if o.active == activeID {
+		if o.instances[o.active] == nil {
 			if len(o.order) > 0 {
 				o.active = o.order[len(o.order)-1]
 			} else {
@@ -992,6 +1085,13 @@ func (m *Manager) doFrame(o *owner, req Request) (any, error) {
 		cursor := *inst.Cursor
 		frame.Cursor = &cursor
 	}
+	if inst.Kind == "desktop" {
+		for _, child := range o.instances {
+			if child.DesktopID == inst.ID && child.Cursor != nil && (frame.Cursor == nil || child.Cursor.Sequence > frame.Cursor.Sequence) {
+				frame.Cursor = desktopCursor(window, child.Cursor)
+			}
+		}
+	}
 	if inst.Width != frame.NativeWidth || inst.Height != frame.NativeHeight {
 		inst.Width, inst.Height = frame.NativeWidth, frame.NativeHeight
 		o.publishSnapshot()
@@ -1031,7 +1131,7 @@ func (m *Manager) doFrame(o *owner, req Request) (any, error) {
 
 // doInput is the lock-free fast path for keyboard and scroll input. It keeps
 // the agent-to-app loop feeling native even while a slow action runs.
-func (m *Manager) doInput(o *owner, req Request) (any, error) {
+func (m *Manager) doInput(ctx context.Context, o *owner, req Request) (any, error) {
 	inst, _ := m.instanceFor(o, req.App)
 	if inst == nil {
 		return nil, fmt.Errorf("no active app instance")
@@ -1043,6 +1143,11 @@ func (m *Manager) doInput(o *owner, req Request) (any, error) {
 	case "key":
 		if hasTarget(req) {
 			return nil, fmt.Errorf("targeted key must use the scoped input path")
+		}
+		if modifiers, key := parseKeyCombo(req.Key); req.UserInput && len(modifiers) > 0 {
+			window := desktopKeyboardWindow(uintptr(inst.targetHWND))
+			registerWorkerDesktop(window, inst.desktop)
+			return uiaCall(ctx, "key", map[string]any{"hwnd": window, "vk": key, "modifiers": modifiers})
 		}
 		return map[string]any{"key": req.Key}, sendWindowKey(inst.targetHWND, req.Key)
 	case "scroll":

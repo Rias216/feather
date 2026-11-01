@@ -5,6 +5,7 @@ package apphost
 import (
 	"context"
 	"fmt"
+	"syscall"
 )
 
 type nativeHandle uintptr
@@ -83,6 +84,16 @@ func sendWindowKey(h nativeHandle, key string) error {
 func sendWindowClick(h nativeHandle, x, y float64) error {
 	return fmt.Errorf("native click simulation is supported on Windows")
 }
+
+func sendWindowMouse(nativeHandle, float64, float64, string, int) error {
+	return fmt.Errorf("native mouse input requires Windows")
+}
+
+func sendWindowScroll(nativeHandle, float64, float64, int, bool) error {
+	return fmt.Errorf("native scroll input requires Windows")
+}
+
+func execHideWindow() *syscall.SysProcAttr { return nil }
 
 func sendWindowMouseMove(h nativeHandle, x, y float64) error {
 	return fmt.Errorf("native mouse move simulation is supported on Windows")

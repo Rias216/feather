@@ -18,6 +18,7 @@ type pointerContext struct {
 	root, target uintptr
 	button       string
 	pt           point
+	geometry     *desktopGesture
 }
 
 func pointerMessages(button string) (down, up, double, mask uintptr, err error) {
@@ -42,6 +43,11 @@ func postPointer(target, message, mask uintptr, pt point) error {
 
 func (p *pointerContext) release() error {
 	if p.target == 0 {
+		return nil
+	}
+	if p.geometry != nil {
+		p.geometry = nil
+		p.root, p.target, p.button = 0, 0, ""
 		return nil
 	}
 	_, up, _, _, _ := pointerMessages(p.button)
@@ -74,8 +80,13 @@ func (p *pointerContext) send(root nativeHandle, req Request) error {
 		return err
 	}
 	if req.Phase == "down" {
+		desktopActivatePoint(hwnd, req.X, req.Y)
 		if p.target != 0 {
 			return errors.New("pointer gesture already active")
+		}
+		if gesture := beginDesktopGesture(hwnd, req); gesture != nil {
+			p.root, p.target, p.geometry = hwnd, gesture.window, gesture
+			return nil
 		}
 		down, _, double, mask, err := pointerMessages(req.Button)
 		if err != nil {
@@ -97,6 +108,13 @@ func (p *pointerContext) send(root nativeHandle, req Request) error {
 	}
 	if p.target == 0 {
 		return errors.New("no pointer gesture active")
+	}
+	if p.geometry != nil {
+		err := p.geometry.update(req)
+		if req.Phase == "up" || err != nil {
+			_ = p.release()
+		}
+		return err
 	}
 	pt := point{X: int32(req.X), Y: int32(req.Y)}
 	procMapWindowPoints.Call(hwnd, p.target, uintptr(unsafe.Pointer(&pt)), 1)
@@ -129,6 +147,7 @@ func (p *pointerContext) stroke(ctx context.Context, root nativeHandle, req Requ
 		}
 	}
 	first := req.Points[0]
+	desktopActivatePoint(hwnd, first[0], first[1])
 	p.root = hwnd
 	p.target, p.pt = childAtPoint(hwnd, first[0], first[1])
 	p.button = req.Button

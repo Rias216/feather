@@ -40,6 +40,9 @@ func (m *Manager) doSnapshot(ctx context.Context, o *owner, req Request) (any, e
 	}
 	req.App = id
 	result := map[string]any{"app": id, "window": uintptr(inst.targetHWND)}
+	if inst.Kind == "desktop" {
+		result["windows"] = desktopWindowInventory(o, inst)
+	}
 	inspect := req
 	inspect.Action = "inspect"
 	value, inspectErr := m.doScoped(ctx, o, inspect)

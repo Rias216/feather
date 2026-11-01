@@ -26,11 +26,15 @@ var (
 	procIsProcessInJob           = modKernel32.NewProc("IsProcessInJob")
 )
 
-var workerDesktops sync.Map // HWND -> desktop name
+var workerDesktops sync.Map  // HWND -> *privateDesktop
+var desktopSurfaces sync.Map // desktop shell HWND -> *privateDesktop
 
 // Every hosted app runs on a private desktop. A job owns its entire process
 // tree, including launchers and secondary windows.
 type privateDesktop struct {
+	parent    *privateDesktop
+	session   bool
+	shell     uintptr
 	name      string
 	handle    uintptr
 	job       windows.Handle
@@ -50,8 +54,9 @@ func (d *privateDesktop) close() {
 		defer d.accessMu.Unlock()
 		d.closed = true
 		workerDesktops.Range(func(key, value any) bool {
-			if value == d.name {
+			if value == d {
 				workerDesktops.Delete(key)
+				desktopSurfaces.Delete(key)
 			}
 			return true
 		})
@@ -89,6 +94,14 @@ func startHostedApp(path string, args []string, mode string) (*exec.Cmd, *privat
 }
 
 func startHostedAppWithPackage(ctx context.Context, path string, args []string, mode, packageDir string) (*exec.Cmd, *privateDesktop, int, error) {
+	return startHostedAppInDesktop(ctx, path, args, mode, packageDir, nil, false)
+}
+
+func startHostedAppInDesktop(ctx context.Context, path string, args []string, mode, packageDir string, parent *privateDesktop, session bool) (*exec.Cmd, *privateDesktop, int, error) {
+	return startHostedAppWithStorage(ctx, path, args, mode, packageDir, parent, session, "")
+}
+
+func startHostedAppWithStorage(ctx context.Context, path string, args []string, mode, packageDir string, parent *privateDesktop, session bool, storage string) (*exec.Cmd, *privateDesktop, int, error) {
 	if mode == "" {
 		mode = "isolated"
 	}
@@ -108,8 +121,20 @@ func startHostedAppWithPackage(ctx context.Context, path string, args []string, 
 		return nil, nil, 0, err
 	}
 	d := &privateDesktop{name: "Feather-" + hex.EncodeToString(nonce[:])}
+	d.parent, d.session = parent, session
+	if parent != nil {
+		parent.accessMu.Lock()
+		defer parent.accessMu.Unlock()
+		if parent.closed {
+			return nil, nil, 0, fmt.Errorf("desktop session is closed")
+		}
+		d.name = parent.name
+	}
 	original := resolved
-	d.isolation, err = createPrivateWorkspace()
+	d.isolation, err = createPrivateWorkspaceAt(storage)
+	if err == nil && parent != nil {
+		d.isolation.shared = desktopDataDir(parent)
+	}
 	if err == nil {
 		// Every app gets its own mutable installation copy. Regular Windows
 		// permissions must not let one app update another app's cached binary.
@@ -127,12 +152,20 @@ func startHostedAppWithPackage(ctx context.Context, path string, args []string, 
 		return nil, nil, 0, err
 	}
 	name, _ := windows.UTF16PtrFromString(d.name)
-	d.handle, _, err = procCreateDesktop.Call(uintptr(unsafe.Pointer(name)), 0, 0, 0, 0x01ff, 0)
+	if parent == nil {
+		d.handle, _, err = procCreateDesktop.Call(uintptr(unsafe.Pointer(name)), 0, 0, 0, 0x01ff, 0)
+	} else {
+		d.handle, _, err = modUser32.NewProc("OpenDesktopW").Call(uintptr(unsafe.Pointer(name)), 0, 0, 0x01ff)
+	}
 	if d.handle == 0 {
 		d.close()
 		return nil, nil, 0, fmt.Errorf("create private desktop: %w", err)
 	}
-	d.job, err = windows.CreateJobObject(nil, nil)
+	var jobName *uint16
+	if session {
+		jobName, _ = windows.UTF16PtrFromString(d.name)
+	}
+	d.job, err = windows.CreateJobObject(nil, jobName)
 	if err != nil {
 		d.close()
 		return nil, nil, 0, err
@@ -146,7 +179,7 @@ func startHostedAppWithPackage(ctx context.Context, path string, args []string, 
 	// Job UI limits prevent Chromium from nesting its renderer sandbox jobs.
 	// Keep its sandbox and owning job; expose the shared clipboard accurately
 	// in isolation metadata. Native apps retain the clipboard restrictions.
-	if !d.isolation.chromium {
+	if !d.isolation.chromium && !session && parent == nil {
 		clipboardLimits := uint32(0x00000002 | 0x00000004)
 		if _, err = windows.SetInformationJobObject(d.job, windows.JobObjectBasicUIRestrictions, uintptr(unsafe.Pointer(&clipboardLimits)), uint32(unsafe.Sizeof(clipboardLimits))); err != nil {
 			d.close()
@@ -160,7 +193,14 @@ func startHostedAppWithPackage(ctx context.Context, path string, args []string, 
 		d.close()
 		return nil, nil, 0, fmt.Errorf("capture app startup: %w", err)
 	}
-	process, err := d.isolation.startProcess(resolved, args, "WinSta0\\"+d.name, []windows.Handle{d.job}, windows.Handle(output.Fd()), input)
+	jobs := []windows.Handle{d.job}
+	if session {
+		args = append(args, d.name)
+	}
+	if parent != nil {
+		jobs = []windows.Handle{parent.job, d.job}
+	}
+	process, err := d.isolation.startProcess(resolved, args, "WinSta0\\"+d.name, jobs, windows.Handle(output.Fd()), input)
 	_ = output.Close()
 	_ = windows.CloseHandle(input)
 	if err != nil {
@@ -213,8 +253,8 @@ func (d *privateDesktop) findWindow() (nativeHandle, string, error) {
 // Workers join the target desktop before initializing UIA/GDI. Feather's own
 // UI threads stay on the interactive desktop; we never call SwitchDesktop.
 func windowDesktopName(hwnd uintptr) string {
-	if name, ok := workerDesktops.Load(hwnd); ok {
-		return name.(string)
+	if desktop, ok := workerDesktops.Load(hwnd); ok {
+		return desktop.(*privateDesktop).name
 	}
 	tid, _, _ := procGetWindowThreadProcessId.Call(hwnd, 0)
 	desktop, _, _ := procGetThreadDesktop.Call(tid)
@@ -228,6 +268,6 @@ func windowDesktopName(hwnd uintptr) string {
 
 func registerWorkerDesktop(hwnd uintptr, d *privateDesktop) {
 	if d != nil {
-		workerDesktops.Store(hwnd, d.name)
+		workerDesktops.Store(hwnd, d)
 	}
 }

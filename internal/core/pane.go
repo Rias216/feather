@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,14 +104,14 @@ type Pane struct {
 	screenMu sync.Mutex
 	emu      *vt.Emulator
 
-	stateMu  sync.Mutex
-	status   Status
-	exitCode int
-	exitErr  string
+	stateMu     sync.Mutex
+	status      Status
+	exitCode    int
+	exitErr     string
 	title       string
 	displayName string
 	workDir     string
-	cursorOn bool
+	cursorOn    bool
 	// bellPending is set by the emulator's callback and cleared by whoever
 	// draws, which is how a bell in an unfocused pane leaves a mark.
 	bellPending bool
@@ -862,6 +863,12 @@ func buildEnv(id tiling.ID, extra map[string]string) []string {
 	}
 	set("TERM", "xterm-256color")
 	set("COLORTERM", "truecolor")
+	if runtime.GOOS == "windows" {
+		// Electron GUI children can attach to their ancestor's console even
+		// when a tool captured their stdout. That bypasses the agent's renderer
+		// and corrupts its interactive screen. Preserve explicit pane overrides.
+		set("ELECTRON_NO_ATTACH_CONSOLE", "1")
+	}
 	set("FEATHER", "1")
 	set("FEATHER_PANE", fmt.Sprint(id))
 	for k, v := range extra {

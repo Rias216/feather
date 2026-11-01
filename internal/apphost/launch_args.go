@@ -76,6 +76,16 @@ func nativeLaunchPath(path, mode string) string {
 
 // Recognize runtimes that support Chromium rendering, accessibility and profile
 // switches. Shared detection keeps isolated profiles and UIA flags consistent.
+func chromiumRuntimeDirectory(dir string) bool {
+	for _, name := range []string{"resources.pak", "icudtl.dat"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
+
 func isChromiumApp(path string) bool {
 	switch strings.ToLower(filepath.Base(path)) {
 	case "chrome.exe", "chromium.exe", "msedge.exe", "brave.exe", "code.exe", "discord.exe", "discordcanary.exe", "discordptb.exe":
@@ -86,13 +96,7 @@ func isChromiumApp(path string) bool {
 		if err != nil {
 			return false
 		}
-		dir := filepath.Dir(resolved)
-		if _, err := os.Stat(filepath.Join(dir, "resources.pak")); err != nil {
-			return false
-		}
-		if _, err := os.Stat(filepath.Join(dir, "icudtl.dat")); err != nil {
-			return false
-		}
+		return chromiumRuntimeDirectory(filepath.Dir(resolved))
 	}
 	return true
 }

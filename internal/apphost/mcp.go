@@ -12,13 +12,17 @@ import (
 	"github.com/Rias216/feather/internal/mcp"
 )
 
-const MCPInstructions = `Control Windows apps with the app tool. For a supplied executable, action:launch with path returns the app ID and controls directly; use list when you need to find an existing app. Each connection sees only its owner's apps.
+const desktopMCPInstructions = `Use action:desktop to create an automatically saved private desktop (optional name, width/height; default 1280×800), then launch with desktop:DESKTOP_ID and path. Each app has its own runtime ID for focused controls; omit desktop for a temporary standalone workspace. Desktop screenshot shows every window and snapshot includes their controls. Duplicate selectors require refs or an app ID. windows returns owned handles/app IDs/outer bounds. window with app, observed handle and property:activate|restore|minimize|close manages a window; move also uses x,y,width,height. Desktop coordinates include title bars; app coordinates are client-local. Apps share files and script working directories with separate profiles. Desktop sessions share the Windows clipboard.
+Desktop files, profiles, launch configuration and window positions survive close, owner shutdown and Feather restart. sessions lists stable saved IDs; resume with sessionId reopens a stopped desktop and returns new runtime IDs and per-app errors. Never repeat successful restores. Closing an app retains its profile for the next matching launch; explicitly closed apps stay stopped on resume. rename-session uses sessionId and name; delete-session requires sessionId and confirm:true and permanently removes stopped-session data. Save document edits inside the app before stopping. Closing a desktop preserves save dialogs. People can click, type, paste, scroll and drag in the viewer, with zoom/pan, quality and resolution controls. Their preview selection never changes the agent's target.
+`
+
+const MCPInstructions = desktopMCPInstructions + `Control Windows apps with the app tool. For a supplied executable, action:launch with path returns the app ID and controls directly; use list when you need to find an existing app. Each connection sees only its owner's apps.
 Continue from launch/flow controls without rereading the same state. value="" is an observed empty value; read-only fields are labelled. fill replaces and verifies text. Optional commit:Enter (or Tab) focuses and commits that same field; use it when an app needs a key to apply a setting. For file-path edits, fill with appFile:relative-file instead of text resolves the absolute private app path automatically. Targets must come from observed controls: prefer id:ID or exact role:TYPE:NAME; ref:WORKER:ELEMENT and marks expire when controls change.
 Batch a known sequence into action:flow with app and 1–32 steps. Include fills, invokes, readiness guards and the outcome in that batch. A disabled next button can be awaited in the same flow: {action:"expect",target:OBSERVED_SELECTOR,property:"enabled",text:"true",timeoutMs:10000}, then invoke it. invoke uses enabled control bounds; via:native requests its UIA pattern. expect polls value (default), exact name, or enabled. End with a meaningful expect/read if the outcome selector is known; otherwise observe:true returns fresh controls. Set overview:false for status text and document rows. A successful expect skips the extra settling wait. Never invent next-state labels.
 Stop when returned evidence proves the requested outcome. Reuse an observed output path directly for export; files is for discovering unknown paths. import returns path (relative) and appPath (absolute, usable in file fields). export returns the saved host path, byte count and SHA-256 of the copied bytes; combine this receipt with UI evidence rather than repeating snapshots/file listings. Report the outcome, saved path and key proof in one to three sentences; skip action recaps and full hash listings. A click alone is not completion proof. screenshot returns pixels directly when needed.
 For custom canvases or viewport gestures, snapshot with geometry:true includes native client bounds. screenshot includes native dimensions and the last app-local cursor. Use stroke with points:[[x,y],...] for a complete drag/path; two points make a straight drag. When a brush ignores held synthetic drags because it polls hardware button state, stamp:true uses overlapping native clicks; spacing:4 suits an 8px brush. Choose the app's actual tool/width first. Batch settings and multiple strokes in one flow with observe:false, then take one screenshot to check the result. Coordinates always use native pixels, not resized image pixels. Do not use shell/Python to inspect screenshots; use the image and native control geometry.
 Stopped flows include completed/failed/skipped evidence and fresh controls. Actions are never silently retried; a failed write may have happened. Resume only unfinished work. Root-window changes stop subsequent steps.
-Launch starts a separate Windows process on a private desktop with a fresh profile and regular file/network permissions. App Lab is desktop separation, not a filesystem security sandbox. Chromium apps share the Windows clipboard to keep their renderer sandbox working; other apps block host clipboard access. Launch metadata reports isolation.clipboard for the actual app. Agent credentials are omitted from the environment. Child processes stay owned by the private session. import copies an explicit host file to an optional relative destination; export copies a relative app file to an explicit host destination, without overwriting. Export before close; private data is disposable. package copies selected dependencies into the private workspace. Failed launches never authorize adopting an existing desktop process. Isolated is the only launch mode. Existing desktop windows cannot be attached. The App Lab sidebar only displays live previews; agents handle launching, control, file exchange and closing. Chromium uses its private profile. close preserves save dialogs; resolve them in the app. Never terminate unrelated processes.`
+Launch starts a separate Windows process on a private desktop with regular file/network permissions. New app profiles start fresh; saved desktop profiles are retained on resume and matching relaunch. App Lab is desktop separation, not a filesystem security sandbox. Desktop sessions and standalone Chromium apps share the Windows clipboard for renderer sandbox compatibility; standalone native apps block it. Launch metadata reports isolation.clipboard. Agent credentials are omitted. Child processes remain in owned jobs. import/export copy chosen files without overwriting. Desktop data persists; export standalone work before close because its storage is temporary. package copies selected dependencies into the private workspace. Failed launches never authorize adopting an existing desktop process. Isolated is the only mode. close preserves save dialogs; resolve them through controls or the viewer. Never terminate unrelated processes.`
 
 // One schema avoids repeated discovery of separate tools in clients that lazily
 // read every MCP tool definition. All operations still have typed arguments and
@@ -32,11 +36,12 @@ func appCatalog() []mcp.Tool {
 	}
 	properties["mode"] = toolEnum("isolated")
 	properties["target"] = toolString("An observed control selector (id:ID, role:TYPE:NAME or ref:WORKER:ELEMENT).")
+	properties["property"] = toolEnum("value", "name", "enabled", "activate", "restore", "minimize", "move", "close")
 	properties["path"] = toolString("Executable for launch, selected host source for import, or relative private app path for files/export.")
 	properties["destination"] = toolString("Relative private app file for import; explicit host destination file for export.")
 	properties["timeoutMs"] = toolInteger("Launch deadline up to 60000 ms; individual UI actions use up to 10000 ms.", 1, 60000)
-	properties["action"] = toolEnum("list", "launch", "diagnostics", "snapshot", "flow", "screenshot", "close", "cancel-close", "read", "fill", "invoke", "press", "expect", "focus", "type", "click", "scroll", "move", "pointer", "stroke", "resize", "files", "import", "export")
-	return []mcp.Tool{{Name: "app", Description: "Control Windows apps in Feather App Lab. launch + path returns ID and controls; continue directly with flow + app + steps. Batch fills, readiness expect, invokes and an outcome expect/read. fill already verifies; value=\"\" means observed empty. Use returned output paths directly for export (receipt includes bytes/SHA-256); avoid redundant reads, snapshots and file listings. snapshot includes status/rows; screenshot returns pixels. A stopped flow returns partial evidence without replay. invoke uses enabled control bounds; via native requests a UIA pattern. Apps use a private desktop and fresh profile with regular Windows file/network permissions. Existing desktop windows cannot be attached.", InputSchema: mcp.Object(properties, "action")}}
+	properties["action"] = toolEnum("desktop", "sessions", "resume", "rename-session", "delete-session", "windows", "window", "list", "launch", "diagnostics", "snapshot", "flow", "screenshot", "close", "cancel-close", "read", "fill", "invoke", "press", "expect", "focus", "type", "click", "scroll", "move", "pointer", "stroke", "resize", "files", "import", "export")
+	return []mcp.Tool{{Name: "app", Description: "Create a whole desktop with action desktop, then launch apps with desktop:ID. windows/window manage its windows; screenshot shows the full workspace. Omit desktop for a standalone app. Control Windows apps in Feather App Lab. launch + path returns ID and controls; continue directly with flow + app + steps. Batch fills, readiness expect, invokes and an outcome expect/read. fill already verifies; value=\"\" means observed empty. Use returned output paths directly for export (receipt includes bytes/SHA-256); avoid redundant reads, snapshots and file listings. snapshot includes status/rows; screenshot returns pixels. A stopped flow returns partial evidence without replay. invoke uses enabled control bounds; via native requests a UIA pattern. Apps use a private desktop and fresh profile with regular Windows file/network permissions. Existing desktop windows cannot be attached.", InputSchema: mcp.Object(properties, "action")}}
 }
 
 // MCPManifest records the public interface without connection credentials.
@@ -58,7 +63,7 @@ func appOperation(raw json.RawMessage) (string, json.RawMessage, error) {
 	switch action {
 	case "attach":
 		return "", nil, fmt.Errorf("App Lab supports isolated apps only; desktop windows cannot be attached")
-	case "list", "launch", "diagnostics", "snapshot", "flow", "screenshot", "files", "import", "export":
+	case "desktop", "sessions", "resume", "rename-session", "delete-session", "windows", "window", "list", "launch", "diagnostics", "snapshot", "flow", "screenshot", "files", "import", "export":
 		delete(fields, "action")
 	case "close", "cancel-close":
 		if _, exists := fields["mode"]; exists {
@@ -134,15 +139,29 @@ func appTools() []mcp.Tool {
 	flow["steps"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 32, "items": mcp.Object(step, "action")}
 	readOnly := map[string]any{"readOnlyHint": true, "openWorldHint": false}
 	return []mcp.Tool{
+		{Name: "app_sessions", Description: "List saved desktop sessions, including names, stable session IDs, apps and running status. Files and profiles survive close and Feather restart.", InputSchema: mcp.Object(map[string]any{}), Annotations: readOnly},
+		{Name: "app_resume", Description: "Resume a stopped saved desktop using its sessionId. Relaunches its apps with retained profiles, shared files and window positions. Returns new runtime app IDs and per-app restore errors; never repeats a successful launch.", InputSchema: mcp.Object(map[string]any{"sessionId": toolString("Stable saved session ID from sessions.")}, "sessionId")},
+		{Name: "app_rename-session", Description: "Rename a saved desktop. A running session can only be renamed by its current owner.", InputSchema: mcp.Object(map[string]any{"sessionId": toolString("Saved session ID."), "name": toolString("New session name, 1–120 characters.")}, "sessionId", "name")},
+		{Name: "app_delete-session", Description: "Permanently delete a stopped desktop's files and profiles. Refuses running sessions and requires confirm:true.", InputSchema: mcp.Object(map[string]any{"sessionId": toolString("Saved session ID."), "confirm": map[string]any{"type": "boolean"}}, "sessionId", "confirm")},
+		{Name: "app_desktop", Description: "Create a persistent private desktop with a taskbar. Launch several apps with desktop:ID; they share files and appear together in its screenshot. Each app also has its own ID and preview. Closing an app leaves the desktop running.", InputSchema: mcp.Object(map[string]any{
+			"name":  toolString("Optional saved session name. Files, app profiles and launch configuration survive close and Feather restart."),
+			"width": toolInteger("Desktop width, default 1280.", 640, 4096), "height": toolInteger("Desktop height, default 800.", 480, 4096), "capture": observation["capture"],
+		})},
+		{Name: "app_windows", Description: "List a desktop's owned top-level windows, app IDs and desktop pixel bounds.", InputSchema: mcp.Object(map[string]any{"app": app}, "app"), Annotations: readOnly},
+		{Name: "app_window", Description: "Manage one observed window on an owned desktop. close preserves save dialogs; move sets outer desktop bounds.", InputSchema: mcp.Object(map[string]any{
+			"app": app, "handle": map[string]any{"type": "integer", "minimum": 1}, "property": toolEnum("activate", "restore", "minimize", "move", "close"),
+			"x": step["x"], "y": step["y"], "width": toolInteger("Outer width for move.", 100, 4096), "height": toolInteger("Outer height for move.", 100, 4096),
+		}, "app", "handle")},
 		{Name: "app_files", Description: "List private app data files. Paths stay inside the app's private data directory.", InputSchema: mcp.Object(map[string]any{"app": app, "path": toolString("Relative directory, default root.")}), Annotations: readOnly},
 		{Name: "app_import", Description: "Copy one explicitly selected host file into private app data. Existing files are never overwritten. No host directory is shared.", InputSchema: mcp.Object(map[string]any{"app": app, "path": toolString("Selected host source file."), "destination": toolString("Relative app destination; default source filename.")}, "path")},
 		{Name: "app_export", Description: "Save one private app file to an explicit host destination. Existing host files are never overwritten.", InputSchema: mcp.Object(map[string]any{"app": app, "path": toolString("Relative private app source file."), "destination": toolString("Explicit host destination file.")}, "path", "destination")},
 		{Name: "app_list", Description: "List this agent's App Lab apps and their IDs. No control-tree dumps or other agents' sessions.", InputSchema: mcp.Object(map[string]any{}), Annotations: readOnly},
 		{Name: "app_diagnostics", Description: "Read this app's bounded stdout/stderr tail and process status without waiting for UI controls. Use to diagnose failed or stalled startup; never relaunch just to retrieve logs.", InputSchema: mcp.Object(map[string]any{"app": app}), Annotations: readOnly},
 		{Name: "app_launch", Description: "Launch a Windows app in App Lab and return its app ID plus ready-to-use controls. Keep the returned app if readiness fails. Do not relaunch it.", InputSchema: mcp.Object(map[string]any{
-			"path": toolString("Executable name on PATH or absolute executable path."),
-			"args": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"mode": toolEnum("isolated"), "ready": toolString("Optional observed control selector to wait until enabled before discovery."),
+			"desktop": toolString("Optional owned desktop ID from action:desktop. Apps in that desktop share files; omit for a separate single-app workspace."),
+			"path":    toolString("Executable name on PATH or absolute executable path."),
+			"args":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"mode":    toolEnum("isolated"), "ready": toolString("Optional observed control selector to wait until enabled before discovery."),
 			"package":  toolString("Optional application directory copied into the private writable installation, for executables with adjacent DLLs/resources. Source files and permissions are unchanged."),
 			"overview": observation["overview"], "maxElements": observation["maxElements"],
 			"capture": observation["capture"], "landmarks": observation["landmarks"],
@@ -151,7 +170,7 @@ func appTools() []mcp.Tool {
 		{Name: "app_snapshot", Description: "Read fresh native controls with actionable selectors, text, values and bounds. Includes status/rows by default. Use query or overview to narrow large trees.", InputSchema: mcp.Object(observation), Annotations: readOnly},
 		{Name: "app_action", Description: "Perform one native app action. fill verifies read-back; invoke/press return fresh controls by default. For known sequences use app_flow. pointer down/move/up supports drags; resize changes the native client size.", InputSchema: mcp.Object(action, "action")},
 		{Name: "app_flow", Description: "Run 1–32 checked UI steps in order on one app. Batch fill, readiness expect, invoke and outcome expect. Stops at the first failure without replay, retaining partial evidence and fresh controls. observe defaults true, overview defaults true.", InputSchema: mcp.Object(flow, "steps")},
-		{Name: "app_screenshot", Description: "Return the app preview as an MCP image, with native dimensions for coordinate input. Optional landmarks returns large uniform-color rectangles as coordinate hints, not semantic controls. No file path or separate image-viewer tool needed.", InputSchema: mcp.Object(map[string]any{"app": app, "window": window, "landmarks": map[string]any{"type": "boolean", "description": "Analyze this capture for up to four large uniform-color rectangles in native coordinates. Geometric candidates only: cross-check with the image/control bounds; a region is not necessarily a document or canvas."}, "maxWidth": toolInteger("Image width cap (default 1600); coordinates always use native dimensions.", 320, 2048)}), Annotations: readOnly},
+		{Name: "app_screenshot", Description: "Return the app preview as an MCP image, with native dimensions for coordinate input. Optional landmarks returns large uniform-color rectangles as coordinate hints, not semantic controls. No file path or separate image-viewer tool needed.", InputSchema: mcp.Object(map[string]any{"app": app, "window": window, "landmarks": map[string]any{"type": "boolean", "description": "Analyze this capture for up to four large uniform-color rectangles in native coordinates. Geometric candidates only: cross-check with the image/control bounds; a region is not necessarily a document or canvas."}, "maxWidth": toolInteger("Image width cap (default 1600, up to 4096); coordinates always use native dimensions.", 320, 4096), "quality": toolInteger("Image quality, default 90; 100 requests lossless PNG. Higher resolution and lossless images use more bytes.", 1, 100)}), Annotations: readOnly},
 		{Name: "app_close", Description: "Request graceful close. Save/Discard/Cancel dialogs keep the app managed; resolve them in the app. mode cancel-close clears the notice after cancelling.", InputSchema: mcp.Object(map[string]any{"app": app, "mode": toolEnum("close", "cancel-close")})},
 	}
 }
@@ -268,6 +287,11 @@ func appToolRequest(name string, raw json.RawMessage) (Request, error) {
 		return Request{}, fmt.Errorf("maxElements must be between 1 and 2000")
 	}
 	switch name {
+	case "app_sessions", "app_resume", "app_rename-session", "app_delete-session", "app_desktop", "app_windows", "app_window":
+		req.Action = strings.TrimPrefix(name, "app_")
+		if name == "app_desktop" {
+			req.Observe = false
+		}
 	case "app_files", "app_import", "app_export":
 		req.Action = strings.TrimPrefix(name, "app_")
 		if req.Action != "files" && req.Path == "" {
@@ -291,12 +315,15 @@ func appToolRequest(name string, raw json.RawMessage) (Request, error) {
 	case "app_snapshot":
 		req.Action = "snapshot"
 	case "app_screenshot":
-		req.Action, req.Quality = "frame", 82
+		req.Action = "frame"
+		if req.Quality == 0 {
+			req.Quality = 90
+		}
 		if req.MaxWidth == 0 {
 			req.MaxWidth = 1600
 		}
-		if req.MaxWidth < 320 || req.MaxWidth > 2048 {
-			return Request{}, fmt.Errorf("maxWidth must be between 320 and 2048")
+		if req.MaxWidth < 320 || req.MaxWidth > 4096 {
+			return Request{}, fmt.Errorf("maxWidth must be between 320 and 4096")
 		}
 	case "app_close":
 		req.Action = req.Mode
@@ -392,11 +419,18 @@ func appToolResult(name string, value any) (mcp.Result, error) {
 				compactMCPInstance(app)
 			}
 		}
-		decoded = map[string]any{"apps": list}
+		key := "apps"
+		if name == "app_sessions" {
+			key = "sessions"
+		}
+		decoded = map[string]any{key: list}
 	}
 	object, ok := decoded.(map[string]any)
 	if !ok {
 		object = map[string]any{"result": decoded}
+	}
+	if object["kind"] == "desktop" {
+		compactMCPInstance(object)
 	}
 	if instance, ok := object["instance"].(map[string]any); ok {
 		compactMCPInstance(instance)

@@ -335,6 +335,9 @@ func (b *bridge) apply(msg inbound) {
 			}
 		}
 		timeout := 15 * time.Second
+		if msg.AppRequest.Action == "resume" {
+			timeout = 120 * time.Second
+		}
 		if msg.AppRequest.Action == "wait" && msg.AppRequest.TimeoutMs > 0 {
 			timeout = time.Duration(msg.AppRequest.TimeoutMs)*time.Millisecond + time.Second
 		}
@@ -1034,10 +1037,14 @@ func (b *bridge) runAppJob(job appJob) {
 	ctx, cancel := context.WithDeadline(context.Background(), job.Deadline)
 	var value any
 	var err error
-	if action := job.Message.AppRequest.Action; action != "frame" && action != "list" {
-		err = errors.New("App Lab is a read-only viewer; ask the agent to control its app")
+	req := job.Message.AppRequest
+	if !appViewerAction(req.Action) {
+		err = errors.New("this action is unavailable through App Lab's preview")
+	} else if appViewerNeedsWindow(req.Action) && (req.App == "" || req.Window == 0) {
+		err = errors.New("app input requires a selected preview and its window")
 	} else {
-		value, err = job.Manager.Do(ctx, job.Message.Owner, job.Message.AppRequest)
+		req.UserInput = true
+		value, err = job.Manager.Do(ctx, job.Message.Owner, req)
 	}
 	cancel()
 	b.emit("feather:app", appReply(job.Message, value, fmtError(err)))
@@ -1055,6 +1062,22 @@ func (b *bridge) runAppJob(job appJob) {
 		}
 	}
 	b.notifier.Wakeup()
+}
+
+func appViewerAction(action string) bool {
+	switch action {
+	case "frame", "list", "pointer", "move", "type", "key", "scroll", "resize", "desktop", "sessions", "resume", "rename-session", "delete-session", "close", "cancel-close", "desktop-theme":
+		return true
+	}
+	return false
+}
+
+func appViewerNeedsWindow(action string) bool {
+	switch action {
+	case "pointer", "move", "type", "key", "scroll", "resize", "close", "cancel-close", "desktop-theme":
+		return true
+	}
+	return false
 }
 
 func fmtError(err error) string {

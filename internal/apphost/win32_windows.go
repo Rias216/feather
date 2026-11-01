@@ -618,7 +618,7 @@ func validateControlHandle(root nativeHandle, handle uintptr) error {
 	}
 	alive, _, _ := procIsWindow.Call(handle)
 	child, _, _ := procIsChild.Call(uintptr(root), handle)
-	belongs := handle == uintptr(root) || child != 0
+	belongs := handle == uintptr(root) || child != 0 || desktopControlHandle(uintptr(root), handle)
 	// Owned modal dialogs are top-level windows rather than IsChild descendants.
 	for ancestor, depth := handle, 0; !belongs && ancestor != 0 && depth < 32; depth++ {
 		ancestor, _, _ = procGetParent.Call(ancestor)
@@ -721,6 +721,7 @@ func sendTimeout(hwnd uintptr, msg uintptr, wParam uintptr, lParam uintptr, time
 }
 
 func typeDirect(h nativeHandle, text string) error {
+	h = nativeHandle(desktopKeyboardWindow(uintptr(h)))
 	chars, err := syscall.UTF16FromString(text)
 	if err != nil {
 		return fmt.Errorf("invalid app text: %w", err)
@@ -785,7 +786,7 @@ func nativeMenuShortcut(hwnd uintptr, combo string) error {
 	return nil
 }
 func sendWindowKey(h nativeHandle, keyCombo string) error {
-	hwnd := uintptr(activeWindow(h))
+	hwnd := uintptr(activeWindow(nativeHandle(desktopKeyboardWindow(uintptr(h)))))
 	target := keyboardTarget(hwnd)
 	modifiers, key := parseKeyCombo(keyCombo)
 	if key == 0 {
@@ -820,6 +821,9 @@ func activeWindow(root nativeHandle) nativeHandle {
 
 // childAtPoint resolves the deepest child window under client point (x, y).
 func childAtPoint(hwnd uintptr, x, y float64) (uintptr, point) {
+	if target, localX, localY := desktopPointTarget(hwnd, x, y); target != hwnd {
+		return childAtPoint(target, localX, localY)
+	}
 	pt := point{X: int32(x), Y: int32(y)}
 	target := hwnd
 	// WinForms menus are owned top-level windows, not child HWNDs. Route an
@@ -907,6 +911,7 @@ func sendWindowMouse(h nativeHandle, x, y float64, button string, clicks int) er
 	if err := validateMousePoint(hwnd, x, y); err != nil {
 		return err
 	}
+	desktopActivatePoint(hwnd, x, y)
 
 	target, pt := childAtPoint(hwnd, x, y)
 	lParam := (uintptr(uint16(pt.Y)) << 16) | uintptr(uint16(pt.X))

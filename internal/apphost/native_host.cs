@@ -20,12 +20,13 @@ public static class FeatherNativeHost {
 	[DllImport("shell32.dll", CharSet=CharSet.Unicode)] static extern int SetCurrentProcessExplicitAppUserModelID(string id);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr OpenDesktop(string name, uint flags, bool inherit, uint access);
     [DllImport("user32.dll", SetLastError=true)] static extern bool SetThreadDesktop(IntPtr desktop);
-    static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16777216 };
+    static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 100663296 };
     static readonly Dictionary<string, AutomationElement> Targets = new Dictionary<string, AutomationElement>();
     static readonly string Session = Guid.NewGuid().ToString("N").Substring(0, 12);
     static long Sequence;
     static IntPtr RootHandle;
     static bool PrivateDesktop;
+    static List<IntPtr> ScopeWindows=new List<IntPtr>();
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int count);
     [DllImport("user32.dll", SetLastError=true)] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
@@ -40,12 +41,19 @@ public static class FeatherNativeHost {
     [DllImport("user32.dll")] static extern int MapWindowPoints(IntPtr from, IntPtr to, ref Point point, uint count);
     [DllImport("user32.dll")] static extern IntPtr GetFocus();
     [DllImport("user32.dll", SetLastError=true)] static extern IntPtr SetFocus(IntPtr window);
+    [DllImport("user32.dll")] static extern bool GetKeyboardState(byte[] state);
+    [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] state);
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint key, uint mode);
     [DllImport("user32.dll", SetLastError=true)] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
     [StructLayout(LayoutKind.Sequential)] struct GuiInfo { public uint Size,Flags; public IntPtr Active,Focus,Capture,MenuOwner,MoveSize,Caret; public Rect CaretRect; }
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+    [DllImport("user32.dll",EntryPoint="GetClassLongPtrW")] static extern IntPtr GetClassLong64(IntPtr window,int index);
+    [DllImport("user32.dll",EntryPoint="GetClassLongW")] static extern IntPtr GetClassLong32(IntPtr window,int index);
+    [DllImport("user32.dll")] static extern int FillRect(IntPtr dc,ref Rect rect,IntPtr brush);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window,uint attribute,out Rect bounds,int size);
     [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, uint operation);
     [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, int sourceWidth, int sourceHeight, uint operation);
     [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr dc, int mode);
@@ -73,7 +81,21 @@ public static class FeatherNativeHost {
         return r;
     }
     static Dictionary<string,object> LastFrame;
-    static CaptureSurface CaptureOuter, CaptureClient, CaptureScaled;
+    static CaptureSurface CaptureOuter, CaptureClient, CaptureScaled, CaptureLayer;
+    static DesktopFrameBuffer ShellFrame;
+    static readonly Dictionary<IntPtr,CaptureSurface> DesktopLayers=new Dictionary<IntPtr,CaptureSurface>();
+    static long DesktopLayerPixels;
+    static List<IntPtr> DesktopWindows(Dictionary<string,object> r) {
+        var list=new List<IntPtr>();object raw;
+        if(r.TryGetValue("desktopWindows",out raw)) {
+            var rows=raw as System.Collections.IEnumerable;
+            if(rows!=null) foreach(object row in rows) {
+                var item=row as Dictionary<string,object>;
+                if(item!=null && !S(item,"minimized").Equals("True",StringComparison.OrdinalIgnoreCase)) list.Add(new IntPtr(N(item,"handle")));
+            }
+        }
+        return list;
+    }
     static int[] CapturePixels, PreviousPixels;
     static string CaptureSettings, CaptureRevision;
     static long CaptureSequence;
@@ -114,6 +136,32 @@ public static class FeatherNativeHost {
         }
         return surface;
     }
+    static CaptureSurface DesktopLayer(IntPtr window,int width,int height) {
+        CaptureSurface layer;
+        if(DesktopLayers.TryGetValue(window,out layer)) {
+            if(layer.Image.Width==width && layer.Image.Height==height) return layer;
+            DesktopLayerPixels-=(long)layer.Image.Width*layer.Image.Height;
+            layer.Dispose();DesktopLayers.Remove(window);
+        }
+        // Keep common layouts warm without allowing large app inventories to
+        // retain unlimited GDI memory. Extra windows share a scratch surface.
+        if(DesktopLayers.Count>=12 || DesktopLayerPixels+(long)width*height>16*1024*1024)
+            return CaptureBitmap(ref CaptureLayer,width,height);
+        layer=new CaptureSurface(width,height);DesktopLayers[window]=layer;DesktopLayerPixels+=(long)width*height;return layer;
+    }
+    static void PruneDesktopLayers(List<IntPtr> windows) {
+        foreach(var window in new List<IntPtr>(DesktopLayers.Keys)) if(!windows.Contains(window)) {
+            var layer=DesktopLayers[window];DesktopLayerPixels-=(long)layer.Image.Width*layer.Image.Height;
+            layer.Dispose();DesktopLayers.Remove(window);
+        }
+    }
+    static Rect VisibleWindowBounds(IntPtr window,Rect outer) {
+        Rect visible;
+        if(DwmGetWindowAttribute(window,9,out visible,Marshal.SizeOf(typeof(Rect)))==0 &&
+            visible.Left>=outer.Left && visible.Top>=outer.Top && visible.Right<=outer.Right && visible.Bottom<=outer.Bottom &&
+            visible.Right>visible.Left && visible.Bottom>visible.Top) return visible;
+        return outer;
+    }
     // PrintWindow is synchronous. Capture runs in a separate disposable worker
     // process, so the harness can enforce a deadline without wedging native UIA.
     static Dictionary<string,object> Capture(Dictionary<string,object> r) {
@@ -138,8 +186,69 @@ public static class FeatherNativeHost {
         var renderClock=Stopwatch.StartNew();
         int saved=SaveDC(full.DC);
         if(saved==0) throw new InvalidOperationException("preview DC state unavailable");
-        try { if(!PrintWindow(window,full.DC,2)) throw new InvalidOperationException("app cannot render preview"); }
+        try {
+            if(r.ContainsKey("desktopWindows")) {
+                // The owned shell paints into a bounded shared DIB. No screen
+                // capture or cross-process HDC use, and no DWM round trip.
+                UIntPtr printed;
+                if(SendPointerTimeout(window,0x8014,IntPtr.Zero,IntPtr.Zero,2,1000,out printed)==IntPtr.Zero || printed.ToUInt64()!=1) throw new InvalidOperationException("desktop cannot render preview");
+                if(ShellFrame==null || ShellFrame.Window!=window) {
+                    if(ShellFrame!=null)ShellFrame.Dispose();
+                    ShellFrame=new DesktopFrameBuffer(window,false);
+                }
+                ShellFrame.CopyTo(full.Pixels,outerWidth,outerHeight);
+            } else if(!PrintWindow(window,full.DC,2)) throw new InvalidOperationException("app cannot render preview");
+        }
         finally { RestoreDC(full.DC,saved); }
+        // A private desktop is not the input desktop, so a screen BitBlt would
+        // capture the human's screen. Composite only the job-owned windows
+        // supplied by the manager, in their real desktop stacking order.
+        var layers=DesktopWindows(r);
+        PruneDesktopLayers(layers);
+        for(int i=layers.Count-1;i>=0;i--) {
+            Rect layerBounds;
+            if(!GetWindowRect(layers[i],out layerBounds)) continue;
+            int lw=layerBounds.Right-layerBounds.Left,lh=layerBounds.Bottom-layerBounds.Top;
+            if(lw<=0 || lh<=0 || lw>4096 || lh>4096) continue;
+            var layer=DesktopLayer(layers[i],lw,lh);
+            PatBlt(layer.DC,0,0,lw,lh,0x00000042);
+            int layerState=SaveDC(layer.DC);
+            bool rendered;
+            try {
+                // Classic windows can omit their class background from
+                // PrintWindow on a non-input desktop. Ask for the complete
+                // native print pass first; GPU apps then supply their pixels.
+                var background=IntPtr.Size==8?GetClassLong64(layers[i],-10):GetClassLong32(layers[i],-10);
+                if(background.ToInt64()>0 && background.ToInt64()<=32) {
+                    // A system-color class brush is directly reproducible.
+                    // Supply the omitted class background without asking the
+                    // app to repaint all its controls twice per capture.
+                    var area=new Rect { Right=lw,Bottom=lh };FillRect(layer.DC,ref area,background);
+                } else {
+                    UIntPtr printed;
+                    SendPointerTimeout(layers[i],0x0317,layer.DC,new IntPtr(0x1e),2,500,out printed);
+                }
+                rendered=PrintWindow(layers[i],layer.DC,2);
+            }
+            finally { RestoreDC(layer.DC,layerState); }
+            var visible=VisibleWindowBounds(layers[i],layerBounds);
+            int visibleWidth=visible.Right-visible.Left;
+            int visibleHeight=Math.Min(visible.Bottom-visible.Top,height-DesktopShell.TaskbarHeight-(visible.Top-origin.Y));
+            if(rendered && visibleHeight>0) {
+                // DWM's extended frame bounds exclude invisible resize margins.
+                // Keep their pixels out of the composite instead of drawing black
+                // gutters, without moving or changing any app's native geometry.
+                int x=visible.Left-bounds.Left,y=visible.Top-bounds.Top;
+                GdiFlush();
+                using(var g=Graphics.FromImage(full.Image)) {
+                    g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    g.SetClip(new Rectangle(0,0,outerWidth,height-DesktopShell.TaskbarHeight));
+                    for(int spread=8;spread>=2;spread-=2) using(var path=DesktopPaint.Rounded(new RectangleF(x,y+2,visibleWidth,visibleHeight),5))
+                        using(var shadow=new Pen(Color.FromArgb(9,0,0,0),spread*2)) g.DrawPath(shadow,path);
+                }
+                BitBlt(full.DC,x,y,visibleWidth,visibleHeight,layer.DC,visible.Left-layerBounds.Left,visible.Top-layerBounds.Top,0x00CC0020);
+            }
+        }
         renderMs=renderClock.Elapsed.TotalMilliseconds;
         // PrintWindow can reset its DC origin. Crop explicitly, and perform
         // high-quality area reduction in the same native copy when needed.
@@ -195,10 +304,10 @@ public static class FeatherNativeHost {
                             if(colors.Count>1024)break;
                         }
                     }
-                    bool png=delta && (patch || colors.Count<=1024);
+                    bool png=quality==100 || delta && (patch || colors.Count<=1024);
                     using(var output=new MemoryStream()) {
                         if(png) encoded.Save(output,ImageFormat.Png);
-                        if(png && !patch && output.Length>2*1024*1024) { png=false;output.SetLength(0); }
+                        if(png && quality!=100 && !patch && output.Length>2*1024*1024) { png=false;output.SetLength(0); }
                         if(!png) {
                             int jpegQuality=quality;
                             do {
@@ -273,6 +382,11 @@ public static class FeatherNativeHost {
         var pending = new Stack<Tuple<AutomationElement,string,int>>();
         var cache = Cache(); var walker = TreeWalker.ControlViewWalker;
         var origin = new Point(); ClientToScreen(RootHandle, ref origin);
+        var desktopRoots=DesktopWindows(r);
+        for(int i=desktopRoots.Count-1;i>=0;i--) {
+            try { pending.Push(Tuple.Create(AutomationElement.FromHandle(desktopRoots[i]).GetUpdatedCache(cache), "", 0)); }
+            catch(Exception ex) { if(!ProviderFailure(ex)) throw; warnings.Add("A desktop window was unavailable: "+ErrorMessage(ex)); }
+        }
         pending.Push(Tuple.Create(root.GetUpdatedCache(cache), "", 0));
         // Keep a bounded set of live references, including the previous snapshot.
         if (Targets.Count>8000) Targets.Clear();
@@ -327,13 +441,15 @@ public static class FeatherNativeHost {
         if (id!="") {
             if (!Targets.TryGetValue(id,out e)) throw new StaleReference();
             // Accessing Current detects providers that destroyed this element.
-            try { bool enabled=e.Current.IsEnabled; return e; }
+            try { bool enabled=e.Current.IsEnabled; if(!ElementInScope(e)) throw new StaleReference(); return e; }
             catch(ElementNotAvailableException) { Targets.Remove(id); throw new StaleReference(); }
         }
         long h=N(r,"handle");
         if (h!=0) {
             var handle=new IntPtr(h);
-            if (handle!=RootHandle && !IsChild(RootHandle,handle)) throw new InvalidOperationException("handle is outside this app window");
+            bool allowed=handle==RootHandle || IsChild(RootHandle,handle);
+            foreach(var window in DesktopWindows(r)) if(handle==window || IsChild(window,handle)) allowed=true;
+            if(!allowed) throw new InvalidOperationException("handle is outside this app window");
             return AutomationElement.FromHandle(handle);
         }
         string selector=S(r,"elementId"); if (selector=="") selector=S(r,"name");
@@ -347,7 +463,12 @@ public static class FeatherNativeHost {
             if(type==null) throw new InvalidOperationException("unknown control role: "+role);
             cond=new AndCondition(cond,new PropertyCondition(AutomationElement.ControlTypeProperty,type));
         }
-        var matches=root.FindAll(TreeScope.Descendants,cond);
+        var matches=new List<AutomationElement>();
+        foreach(AutomationElement candidate in root.FindAll(TreeScope.Descendants,cond)) matches.Add(candidate);
+        foreach(var window in DesktopWindows(r)) {
+            var desktopRoot=AutomationElement.FromHandle(window);
+            foreach(AutomationElement candidate in desktopRoot.FindAll(TreeScope.Subtree,cond)) matches.Add(candidate);
+        }
         if (matches.Count==0) throw new InvalidOperationException("control not found: "+selector);
         if (matches.Count>1) throw new InvalidOperationException("ambiguous control: "+selector+"; inspect and use ref");
         return matches[0];
@@ -363,10 +484,24 @@ public static class FeatherNativeHost {
             Thread.Sleep((int)Math.Min(25,Math.Max(1,timeoutMs-clock.ElapsedMilliseconds)));
         }
     }
+    static bool HandleInScope(IntPtr handle) {
+        if(handle==IntPtr.Zero) return false;
+        if(handle==RootHandle || IsChild(RootHandle,handle)) return true;
+        foreach(var window in ScopeWindows) if(handle==window || IsChild(window,handle)) return true;
+        return false;
+    }
+    static IntPtr ElementWindow(AutomationElement e) {
+        for(int i=0;e!=null && i<64;i++,e=TreeWalker.RawViewWalker.GetParent(e)) {
+            var handle=new IntPtr((long)(uint)e.Current.NativeWindowHandle);
+            if(handle==RootHandle || ScopeWindows.Contains(handle)) return handle;
+        }
+        return IntPtr.Zero;
+    }
+    static bool ElementInScope(AutomationElement e) { return ElementWindow(e)!=IntPtr.Zero; }
     static IntPtr PrivateControl(AutomationElement e, params string[] classes) {
         if(!PrivateDesktop) return IntPtr.Zero;
         var handle=new IntPtr((long)(uint)e.Current.NativeWindowHandle);
-        if(handle==IntPtr.Zero || !IsChild(RootHandle,handle)) return IntPtr.Zero;
+        if(!HandleInScope(handle)) return IntPtr.Zero;
         var name=new StringBuilder(256);GetClassName(handle,name,256);
         foreach(string candidate in classes) if(string.Equals(name.ToString(),candidate,StringComparison.OrdinalIgnoreCase)) return handle;
         return IntPtr.Zero;
@@ -399,6 +534,13 @@ public static class FeatherNativeHost {
             points.Add(new Point { X=(int)values[0],Y=(int)values[1] });
         }
         if(points.Count<2 || points.Count>256) throw new InvalidOperationException("stroke requires 2 to 256 points");
+        foreach(var window in DesktopWindows(r)) {
+            Rect windowBounds;var screen=points[0];ClientToScreen(root,ref screen);
+            if(!GetWindowRect(window,out windowBounds) || screen.X<windowBounds.Left || screen.X>=windowBounds.Right || screen.Y<windowBounds.Top || screen.Y>=windowBounds.Bottom) continue;
+            for(int i=0;i<points.Count;i++) { var pt=points[i];MapWindowPoints(root,window,ref pt,1);points[i]=pt; }
+            root=window;break;
+        }
+        if(!IsWindowEnabled(root)) throw new InvalidOperationException("close the app dialog before drawing");
         Rect bounds;if(!GetClientRect(root,out bounds)) throw new InvalidOperationException("app bounds unavailable");
         foreach(var pt in points) if(pt.X<0 || pt.Y<0 || pt.X>=bounds.Right || pt.Y>=bounds.Bottom) throw new InvalidOperationException("stroke point outside app client");
         var first=points[0];var target=root;var local=first;
@@ -457,12 +599,56 @@ public static class FeatherNativeHost {
             if(pressed) { try { post(up,0,current); } catch {} }
         }
     }
+    // Share only this private desktop's queues while delivering a chord. A
+    // synchronous dispatch observes the modifier state before it is restored.
+    static Dictionary<string,object> Key(Dictionary<string,object> r) {
+        if(!PrivateDesktop) throw new InvalidOperationException("keyboard state requires a private desktop worker");
+        var root=new IntPtr(N(r,"hwnd"));
+        GetFocus();
+        uint from=GetCurrentThreadId(),to=GetWindowThreadProcessId(root,IntPtr.Zero);
+        bool attached=from!=to;
+        if(to==0 || attached && !AttachThreadInput(from,to,true)) throw new InvalidOperationException("cannot join private keyboard queue");
+        var previous=new byte[256];GetKeyboardState(previous);
+        var state=(byte[])previous.Clone();
+        try {
+            var target=GetFocus();
+            if(target==IntPtr.Zero || target!=root && !IsChild(root,target)) target=root;
+            int key=(int)N(r,"vk");
+            if(key<=0 || key>255) throw new InvalidOperationException("invalid keyboard key");
+            bool ctrl=false,alt=false;
+            foreach(object modifier in (System.Collections.IEnumerable)r["modifiers"]) {
+                int m=Convert.ToInt32(modifier);
+                if(m!=16 && m!=17 && m!=18) throw new InvalidOperationException("invalid keyboard modifier");
+                state[m]=0x80;ctrl|=m==17;alt|=m==18;
+            }
+            state[key]=0x80;
+            if(!SetKeyboardState(state)) throw new InvalidOperationException("cannot set private keyboard state");
+            UIntPtr accepted;
+            var name=new StringBuilder(256);GetClassName(target,name,256);
+            // Classic EDIT has no Ctrl+A accelerator. Its selection message
+            // gives the same behavior without touching another app's input.
+            if(ctrl && !alt && key==65 && (name.ToString()=="Edit" || name.ToString().StartsWith("WindowsForms10.EDIT",StringComparison.OrdinalIgnoreCase))) {
+                if(SendPointerTimeout(target,0x00B1,IntPtr.Zero,new IntPtr(-1),2,250,out accepted)==IntPtr.Zero) throw new InvalidOperationException("edit selection timed out");
+            } else {
+                long down=1L | ((long)MapVirtualKey((uint)key,0)<<16) | (alt ? 1L<<29 : 0);
+                if(SendPointerTimeout(target,alt ? 0x0104u : 0x0100u,new IntPtr(key),new IntPtr(down),2,250,out accepted)==IntPtr.Zero) throw new InvalidOperationException("key delivery timed out");
+                state[key]=0;SetKeyboardState(state);
+                if(SendPointerTimeout(target,alt ? 0x0105u : 0x0101u,new IntPtr(key),new IntPtr(down | 1L<<30 | 1L<<31),2,250,out accepted)==IntPtr.Zero) throw new InvalidOperationException("key release timed out");
+            }
+            return Result("key",key,"delivery","private-queue");
+        } finally {
+            SetKeyboardState(previous);
+            if(attached) AttachThreadInput(from,to,false);
+        }
+    }
     static Dictionary<string, object> Dispatch(Dictionary<string, object> r) {
         string method=S(r,"method"); if (method=="ping") return Result("pong",true);
         if(method=="capture") return Capture(r);
         if(method=="stroke") return Stroke(r);
+        if(method=="key") return Key(r);
         RootHandle=new IntPtr(N(r,"hwnd"));
         if (!IsWindowEnabled(RootHandle)) { var popup=GetWindow(RootHandle,6); if(popup!=IntPtr.Zero) RootHandle=popup; }
+        ScopeWindows=DesktopWindows(r);
         var root=AutomationElement.FromHandle(RootHandle);
         if (root==null) throw new InvalidOperationException("app window unavailable");
         if (method=="inspect") return Inspect(r,root);
@@ -483,7 +669,7 @@ public static class FeatherNativeHost {
         case "focus":
             var focusHandle=PrivateControl(e,"Edit","Button","ComboBox","ListBox","SysListView32","SysTreeView32");
             if(focusHandle!=IntPtr.Zero) FocusPrivateControl(focusHandle); else e.SetFocus();
-            return Result("focused",true);
+            return Result("focused",true,"window",ElementWindow(e).ToInt64());
         case "invoke":
             var box=e.Current.BoundingRectangle;var origin=new Point();ClientToScreen(RootHandle,ref origin);
             var invoked=Result("invoked",true);
@@ -493,7 +679,7 @@ public static class FeatherNativeHost {
             var nativeClass=new StringBuilder(256);GetClassName(native,nativeClass,256);
             // Resolve/validate the live UIA reference before choosing one native
             // mutation. Classic proxies otherwise activate the input desktop.
-            if(PrivateDesktop && e.Current.ControlType==ControlType.Button && native!=IntPtr.Zero && IsChild(RootHandle,native) && nativeClass.ToString()=="Button") {
+            if(PrivateDesktop && e.Current.ControlType==ControlType.Button && HandleInScope(native) && nativeClass.ToString()=="Button") {
                 if(!e.Current.IsEnabled) throw new InvalidOperationException("control disabled");
                 if(!PostMessage(native,0x00F5,IntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("button input rejected");
                 return invoked;
@@ -533,6 +719,10 @@ public static class FeatherNativeHost {
     }
     [MTAThread] public static void Main(string[] args) {
         SetCurrentProcessExplicitAppUserModelID("Rias216.Feather");
+        if(args.Length==4 && args[0]=="--shell") {
+            var shell=new Thread(()=>System.Windows.Forms.Application.Run(new DesktopShell(Int32.Parse(args[1]),Int32.Parse(args[2]),args[3])));
+            shell.SetApartmentState(ApartmentState.STA);shell.Start();shell.Join();return;
+        }
         if(args.Length==2 && args[0]=="--desktop") {
             PrivateDesktop=args[1].StartsWith("Feather-",StringComparison.Ordinal);
             IntPtr desktop=OpenDesktop(args[1],0,false,0x01ff);

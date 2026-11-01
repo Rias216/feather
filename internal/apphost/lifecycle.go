@@ -3,8 +3,11 @@ package apphost
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -58,6 +61,34 @@ func releaseWindow(inst *instanceInternal) {
 	}
 }
 
+// Close apps before their containing desktop. Their current directories and
+// in-flight file handles can otherwise prevent shared storage from being removed.
+func disposeInstances(instances []*instanceInternal, explicitClose bool) {
+	for _, inst := range instances {
+		if inst.Kind != "desktop" {
+			disposeInstance(inst, explicitClose)
+		}
+	}
+	for _, inst := range instances {
+		if inst.Kind == "desktop" {
+			disposeInstance(inst, explicitClose)
+		}
+	}
+}
+
+// Called under the owner lock before releasing a desktop's resources.
+func retireDesktopChildren(o *owner, desktopID string) []*instanceInternal {
+	var children []*instanceInternal
+	for id, inst := range o.instances {
+		if inst.DesktopID == desktopID {
+			inst.retired.Store(true)
+			children = append(children, inst)
+			delete(o.instances, id)
+		}
+	}
+	return children
+}
+
 func disposeInstance(inst *instanceInternal, explicitClose bool) {
 	inst.retired.Store(true)
 	inst.targetMu.Lock()
@@ -93,6 +124,7 @@ func disposeInstance(inst *instanceInternal, explicitClose bool) {
 		inst.capCtx.close()
 	}
 	inst.desktop.close()
+	inst.saved.close()
 }
 
 // Detach relinquishes ownership without closing even a launched application.
@@ -120,11 +152,16 @@ func (m *Manager) keepInstanceWindow(inst *instanceInternal) bool {
 	}
 	defer inst.targetMu.Unlock()
 	if inst.targetHWND == 0 || isWindowAlive(inst.targetHWND, inst.PID) {
-		if inst.targetHWND != 0 {
+		if inst.targetHWND != 0 && inst.Kind != "desktop" {
 			inst.Title = windowTitle(inst.targetHWND)
 		}
 		inst.missingWindowSince = time.Time{}
 		return true
+	}
+	// A desktop's shell is persistent, never an updater window. If it exits,
+	// dispose the owned session rather than adopting one of its child apps.
+	if inst.Kind == "desktop" {
+		return false
 	}
 	if inst.desktop == nil && inst.cmd == nil {
 		return false
@@ -159,6 +196,9 @@ func (m *Manager) keepInstanceWindow(inst *instanceInternal) bool {
 			inst.capCtx = newCaptureContext()
 		}
 		registerWorkerDesktop(uintptr(hwnd), inst.desktop)
+		if inst.desktop != nil && inst.desktop.parent != nil {
+			fitDesktopApp(inst.desktop.parent.shell, uintptr(hwnd), 0)
+		}
 		if inst.desktop == nil {
 			isolateWindow(hwnd, m.parentHWND)
 		}
@@ -185,6 +225,36 @@ func (m *Manager) keepInstanceWindow(inst *instanceInternal) bool {
 // Launch waits outside the registry lock. Existing apps and the sidebar remain
 // usable while a JVM, Electron app, or shell launcher creates its first window.
 func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Request) (any, error) {
+	originalArgs := append([]string(nil), req.Args...)
+	var storage string
+	var savedApp SavedApp
+	var saved = req.savedSession
+	committed := false
+	defer func() {
+		if !committed {
+			saved.close()
+		}
+	}()
+	isDesktop := req.Action == "desktop"
+	if isDesktop {
+		if req.Desktop != "" || req.Path != "" || req.Package != "" || len(req.Args) != 0 {
+			return nil, fmt.Errorf("desktop creates an empty session; use launch with desktop to open apps")
+		}
+		if req.Width == 0 {
+			req.Width = 1280
+		}
+		if req.Height == 0 {
+			req.Height = 800
+		}
+		if req.Width < 640 || req.Width > 4096 || req.Height < 480 || req.Height > 4096 {
+			return nil, fmt.Errorf("desktop dimensions must be 640–4096 by 480–4096")
+		}
+		var err error
+		req.Path, req.Args, err = desktopShellLaunch(ctx, req.Width, req.Height)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if req.Path == "" {
 		return nil, fmt.Errorf("launch requires executable path")
 	}
@@ -209,11 +279,64 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 	}
 	req.Path = nativeLaunchPath(req.Path, mode)
 	before := windowHandles()
-	cmd, desktop, pid, err := startHostedAppWithPackage(ctx, req.Path, nativeLaunchArgs(req.Path, req.Args), mode, req.Package)
+	var parent *instanceInternal
+	if req.Desktop != "" {
+		parent, _ = m.instanceFor(o, req.Desktop)
+		if parent == nil || parent.Kind != "desktop" || parent.desktop == nil || parent.retired.Load() {
+			return nil, fmt.Errorf("desktop %q is not an open desktop owned by this connection", req.Desktop)
+		}
+	}
+	var parentDesktop *privateDesktop
+	if parent != nil {
+		parentDesktop = parent.desktop
+	}
+	if isDesktop {
+		if saved == nil {
+			var err error
+			saved, err = openSavedSession("", req.Name, req.Width, req.Height)
+			if err != nil {
+				return nil, fmt.Errorf("save desktop: %w", err)
+			}
+		}
+		storage = filepath.Join(saved.dir, "desktop")
+	} else if parent != nil && parent.saved != nil {
+		source, err := exec.LookPath(req.Path)
+		if err != nil {
+			return nil, err
+		}
+		source, err = filepath.Abs(source)
+		if err != nil {
+			return nil, err
+		}
+		savedApp = SavedApp{ID: storageID(), Path: source, Args: originalArgs, Package: req.Package}
+		if req.savedApp != nil {
+			savedApp = *req.savedApp
+		}
+		parent.saved.mu.Lock()
+		if req.savedApp == nil {
+			for _, entry := range parent.saved.meta.Apps {
+				if entry.Stopped && !parent.saved.launching[entry.ID] && strings.EqualFold(entry.Path, source) && entry.Package == req.Package && slices.Equal(entry.Args, originalArgs) {
+					savedApp = entry
+					break
+				}
+			}
+		}
+		full := len(parent.saved.meta.Apps) >= 64 && req.savedApp == nil && !savedApp.Stopped
+		if parent.saved.launching == nil {
+			parent.saved.launching = map[string]bool{}
+		}
+		parent.saved.launching[savedApp.ID] = true
+		parent.saved.mu.Unlock()
+		defer func() { parent.saved.mu.Lock(); delete(parent.saved.launching, savedApp.ID); parent.saved.mu.Unlock() }()
+		if full {
+			return nil, fmt.Errorf("saved desktop supports up to 64 apps")
+		}
+		storage = filepath.Join(parent.saved.dir, "apps", savedApp.ID)
+	}
+	cmd, desktop, pid, err := startHostedAppWithStorage(ctx, req.Path, nativeLaunchArgs(req.Path, req.Args), mode, req.Package, parentDesktop, isDesktop, storage)
 	if err != nil {
 		return nil, fmt.Errorf("launch %q: %w", req.Path, err)
 	}
-	committed := false
 	defer func() {
 		if !committed {
 			if cmd != nil {
@@ -259,6 +382,16 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		registerWorkerDesktop(uintptr(hwnd), desktop)
 	}
 	inst.Isolation = desktopIsolation(desktop)
+	if isDesktop {
+		inst.Kind, inst.Name, inst.Title = "desktop", "Desktop", "Desktop"
+		inst.saved, inst.SessionID, inst.Title = saved, saved.meta.ID, saved.meta.Name
+		registerDesktopSurface(uintptr(hwnd), desktop)
+	} else {
+		inst.DesktopID = req.Desktop
+		if parent != nil {
+			inst.SessionID, inst.savedAppID = parent.SessionID, savedApp.ID
+		}
+	}
 	inst.DataDir = desktopDataDir(desktop)
 	if mode == "isolated" {
 		inst.TemporaryProfile = true
@@ -272,12 +405,47 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		o.mu.Unlock()
 		return nil, err
 	}
+	if parent != nil && (o.instances[req.Desktop] != parent || parent.Closing || parent.retired.Load()) {
+		releaseWindow(inst)
+		o.mu.Unlock()
+		return nil, fmt.Errorf("desktop closed during launch")
+	}
 	if desktop == nil {
 		isolateWindow(hwnd, m.parentHWND)
 	}
 	o.instances[inst.ID] = inst
+	if parent != nil {
+		fitDesktopApp(parent.HWND, inst.HWND, len(o.order)-1)
+		if savedApp.Bounds != nil {
+			b := savedApp.Bounds
+			_ = desktopWindowAction(parent.desktop, Request{Handle: inst.HWND, Property: "move", X: float64(b.X), Y: float64(b.Y), Width: b.Width, Height: b.Height})
+		}
+		if parent.saved != nil {
+			parent.saved.mu.Lock()
+			savedApp.Stopped = false
+			found := false
+			for i, entry := range parent.saved.meta.Apps {
+				if entry.ID == savedApp.ID {
+					parent.saved.meta.Apps[i] = savedApp
+					found = true
+					break
+				}
+			}
+			if !found {
+				parent.saved.meta.Apps = append(parent.saved.meta.Apps, savedApp)
+			}
+			saveErr := parent.saved.write()
+			parent.saved.mu.Unlock()
+			if saveErr != nil {
+				inst.Error = "Session save failed: " + saveErr.Error()
+			}
+		}
+	}
 	o.order = append(o.order, inst.ID)
 	o.active = inst.ID
+	if parent != nil {
+		checkpointSessionLocked(o, parent)
+	}
 	o.publishSnapshot()
 	o.mu.Unlock()
 	committed = true

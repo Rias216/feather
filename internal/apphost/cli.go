@@ -19,8 +19,16 @@ const AppHelp = `feather app [--connection FILE] [--app ID] <command>
 
   Apps
     mcp                    serve native App Lab tools over MCP stdio
+    desktop [--name NAME] [--width N] [--height N] create a saved desktop
+    sessions               list saved desktops and stable session IDs
+    resume SESSION_ID      reopen a saved desktop, profiles, apps and files
+    rename-session ID NAME rename a saved desktop
+    delete-session ID --confirm permanently delete a stopped saved desktop
+    windows                list an owned desktop's windows and app IDs
+    window HWND [activate|restore|minimize|close] manage a desktop window
     launch [--package DIR] [--overview] [--ready TARGET] [--text] PATH [ARGS...]
                           start in App Lab; --overview waits for compact controls
+                          --desktop ID opens the app in a shared desktop
     list [--full]          list apps; --full includes cached control trees
     connections            list saved endpoint paths without credentials
     diagnostics            read bounded app output and process status
@@ -67,7 +75,7 @@ const AppHelp = `feather app [--connection FILE] [--app ID] <command>
 
   guide                    display the complete guide
 
-  App Lab is an isolated-only workspace. The sidebar is a read-only live viewer;
+  App Lab is an isolated-only workspace. The sidebar supports click/type/zoom;
   agents open apps, control them and exchange files through these commands.
 `
 
@@ -191,6 +199,57 @@ func CLI(args []string) error {
 	}
 
 	switch req.Action {
+	case "desktop":
+		for i := 1; i < len(args); i += 2 {
+			if i+1 >= len(args) || (args[i] != "--width" && args[i] != "--height" && args[i] != "--name") {
+				return fmt.Errorf("desktop accepts --name NAME, --width N and --height N")
+			}
+			if args[i] == "--name" {
+				req.Name = args[i+1]
+				continue
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil {
+				return err
+			}
+			if args[i] == "--width" {
+				req.Width = n
+			} else {
+				req.Height = n
+			}
+		}
+	case "sessions":
+		if len(args) != 1 {
+			return fmt.Errorf("sessions accepts no arguments")
+		}
+	case "resume":
+		if len(args) != 2 {
+			return fmt.Errorf("resume requires a saved session ID")
+		}
+		req.SessionID = args[1]
+	case "rename-session":
+		if len(args) != 3 {
+			return fmt.Errorf("rename-session requires a saved session ID and name")
+		}
+		req.SessionID, req.Name = args[1], args[2]
+	case "delete-session":
+		if len(args) != 3 || args[2] != "--confirm" {
+			return fmt.Errorf("delete-session requires ID --confirm")
+		}
+		req.SessionID, req.Confirm = args[1], true
+	case "windows":
+		if len(args) != 1 {
+			return fmt.Errorf("windows accepts no positional arguments; use --app DESKTOP_ID")
+		}
+	case "window":
+		if len(args) < 2 || len(args) > 3 {
+			return fmt.Errorf("window requires HWND and optional activate|restore|minimize|close")
+		}
+		h, err := strconv.ParseUint(strings.TrimPrefix(args[1], "hwnd:"), 10, 64)
+		if err != nil || h == 0 {
+			return fmt.Errorf("window requires an observed numeric HWND")
+		}
+		req.Handle, req.Property = uintptr(h), arg(2)
 	case "files":
 		if len(args) > 2 {
 			return fmt.Errorf("files accepts one relative app directory")
@@ -287,6 +346,12 @@ func CLI(args []string) error {
 	case "launch":
 		for len(args) > 1 && strings.HasPrefix(args[1], "--") {
 			switch args[1] {
+			case "--desktop":
+				if len(args) < 3 || args[2] == "" {
+					return fmt.Errorf("launch --desktop requires a desktop ID")
+				}
+				req.Desktop = args[2]
+				args = append([]string{args[0]}, args[3:]...)
 			case "--mode":
 				if len(args) < 3 {
 					return fmt.Errorf("launch --mode accepts isolated only")
@@ -764,7 +829,7 @@ func postActionContext(ctx context.Context, endpoint, token string, body []byte)
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 96<<20))
 	if err != nil {
 		return nil, nil, err
 	}

@@ -8,7 +8,11 @@ import (
 	"os/exec"
 )
 
-type privateDesktop struct{ name string }
+type privateDesktop struct {
+	name   string
+	parent *privateDesktop
+	shell  uintptr
+}
 
 func (*privateDesktop) close()                                {}
 func (*privateDesktop) hasProcesses() bool                    { return false }

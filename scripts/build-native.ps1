@@ -6,10 +6,11 @@ if (!(Test-Path -LiteralPath "$framework/csc.exe")) {
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../internal/apphost/native_host.cs')).Path
+$desktopSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../internal/apphost/desktop_shell.cs')).Path
 $icon = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../cmd/feather/icon.ico')).Path
 # The executable embeds the app icon. Invalidate cached workers when its source,
 # icon or build recipe changes, even while an older worker is still running.
-$inputs = @($source, $icon, $PSCommandPath) | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }
+$inputs = @($source, $desktopSource, $icon, $PSCommandPath) | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }
 $hasher = [System.Security.Cryptography.SHA256]::Create()
 try {
     $digest = $hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($inputs -join "`n")))
@@ -27,7 +28,8 @@ if (!(Test-Path -LiteralPath $output)) {
     "/r:$framework/WPF/UIAutomationTypes.dll" `
     "/r:$framework/WPF/WindowsBase.dll" `
     "/r:$framework/System.Drawing.dll" `
-    "/r:$framework/System.Web.Extensions.dll" $source
+    "/r:$framework/System.Windows.Forms.dll" `
+    "/r:$framework/System.Web.Extensions.dll" $source $desktopSource
 if ($LASTEXITCODE -ne 0) { throw 'Native automation worker build failed' }
 }
 # Versioned executables can be built while an earlier worker is running.
