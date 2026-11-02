@@ -268,6 +268,7 @@ type owner struct {
 	token     string
 	id, label string
 	instances map[string]*instanceInternal
+	stopping  map[string]<-chan struct{} // saved desktops whose owned jobs are still being disposed
 	order     []string
 	active    string
 	ctx       context.Context
@@ -276,6 +277,7 @@ type owner struct {
 
 type Manager struct {
 	ID          string
+	registryMu  sync.Mutex // serialize owner replacement/revocation and connection-file updates
 	mu          sync.Mutex
 	owners      map[string]*owner
 	tokens      map[string]*owner
@@ -335,7 +337,9 @@ func (m *Manager) SetParentHWND(h uintptr) {
 }
 
 func (m *Manager) Register(id, label string) map[string]string {
-	m.Revoke(id)
+	m.registryMu.Lock()
+	defer m.registryMu.Unlock()
+	m.revoke(id)
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	token := hex.EncodeToString(b)
@@ -381,8 +385,8 @@ func (m *Manager) Register(id, label string) map[string]string {
 // feather instance that issued its credentials: feather restarts, its port and
 // tokens change, and every FEATHER_APP_URL in inherited environments goes
 // stale through no fault of the caller. Writing each owner's connection to a
-// user-scoped file lets the CLI recover onto the live apphost instead of
-// dying with "unauthorized" or a refused dial.
+// user-scoped file lets the user explicitly select the intended live apphost.
+// An inherited connection is never replaced by another owner's credentials.
 // ---------------------------------------------------------------------------
 
 // connectionDir holds one JSON file per registered owner.
@@ -433,7 +437,7 @@ type Connection struct {
 	Token string `json:"token"`
 }
 
-// LoadConnections reads every persisted connection file, oldest first. Files
+// LoadConnections reads every persisted connection file. Files
 // that do not parse are left in place: the manager removes them on revoke, so
 // a stray file means the feather that wrote it may still be running.
 func LoadConnections() []Connection {
@@ -466,6 +470,12 @@ func LoadConnections() []Connection {
 }
 
 func (m *Manager) Revoke(id string) {
+	m.registryMu.Lock()
+	defer m.registryMu.Unlock()
+	m.revoke(id)
+}
+
+func (m *Manager) revoke(id string) {
 	removeConnectionFile(m.URL + "|" + id)
 	m.mu.Lock()
 	o := m.owners[id]
@@ -498,6 +508,8 @@ func (m *Manager) Revoke(id string) {
 }
 
 func (m *Manager) Close() {
+	m.registryMu.Lock()
+	defer m.registryMu.Unlock()
 	m.mu.Lock()
 	m.closed = true
 	owners := make([]*owner, 0, len(m.owners))
@@ -543,6 +555,13 @@ func (m *Manager) pruneDead() {
 		if !o.mu.TryLock() {
 			continue
 		}
+		for id, done := range o.stopping {
+			select {
+			case <-done:
+				delete(o.stopping, id)
+			default:
+			}
+		}
 		var aliveOrder []string
 		var retiring []*instanceInternal
 		for _, id := range o.order {
@@ -551,6 +570,7 @@ func (m *Manager) pruneDead() {
 				aliveOrder = append(aliveOrder, id)
 			} else if inst != nil {
 				removeSavedAppLocked(o, inst)
+				o.trackSessionStop(inst)
 				inst.retired.Store(true)
 				retiring = append(retiring, inst)
 				if inst.Kind == "desktop" {
@@ -639,7 +659,7 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/mcp" {
-		appMCP(func(ctx context.Context, req Request) (any, error) { return m.Do(ctx, o.id, req) }).ServeHTTP(w, r)
+		appMCP(func(ctx context.Context, req Request) (any, error) { return m.do(ctx, o, req) }).ServeHTTP(w, r)
 		return
 	}
 	if r.Method != "POST" {
@@ -663,10 +683,14 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	if strings.TrimSpace(req.Action) == "" {
+		http.Error(w, "invalid request: action is required", http.StatusBadRequest)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), appRequestTimeout(req))
 	defer cancel()
-	res, err := m.Do(ctx, o.id, req)
+	res, err := m.do(ctx, o, req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -682,7 +706,25 @@ func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
 // outside it, serialized only per-instance; fast paths (frame/key/coordinate
 // input) never wait on either.
 func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result any, err error) {
+	m.mu.Lock()
+	o := m.owners[ownerID]
+	m.mu.Unlock()
+	if o == nil {
+		return nil, fmt.Errorf("unknown owner %q", ownerID)
+	}
+	return m.do(ctx, o, req)
+}
+
+// Retain the authenticated owner identity for the entire request, including
+// nested flow/expect calls. Reusing its textual ID after revocation could route
+// an in-flight old credential into a newly registered owner's apps.
+func (m *Manager) do(ctx context.Context, o *owner, req Request) (result any, err error) {
+	ownerID := o.id
+	alias := req.Action
 	req = normalizeRequest(req)
+	if (alias == "fill" || alias == "set") && !hasTarget(req) {
+		return nil, errors.New("fill requires a target; use type to append at focus")
+	}
 	if err := validateInput(req); err != nil {
 		return nil, err
 	}
@@ -702,12 +744,6 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 		return nil, err
 	}
 	m.pruneDead()
-	m.mu.Lock()
-	o := m.owners[ownerID]
-	m.mu.Unlock()
-	if o == nil {
-		return nil, fmt.Errorf("unknown owner %q", ownerID)
-	}
 	if req.AppFile != "" {
 		if err := validateAppFileInput(req); err != nil {
 			return nil, err
@@ -814,7 +850,22 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 			return nil, errors.New("undock the app before fitting its preview")
 		}
 		inst.pointer.cancel()
-		return map[string]any{"resized": true}, resizeWindowClient(inst.targetHWND, req.Width, req.Height)
+		if err := resizeWindowClient(inst.targetHWND, req.Width, req.Height); err != nil {
+			return nil, err
+		}
+		width, height := windowClientSize(inst.targetHWND)
+		var fitErr error
+		if inst.Kind == "desktop" {
+			fitErr = constrainDesktopWindows(inst.desktop, width, height)
+		}
+		o.mu.Lock()
+		inst.Width, inst.Height = width, height
+		o.publishSnapshot()
+		o.mu.Unlock()
+		if m.OnChange != nil {
+			m.OnChange(ownerID, "resize")
+		}
+		return map[string]any{"resized": true, "width": width, "height": height}, fitErr
 	}
 	if req.Action == "click" && (req.Coordinates || req.X != 0 || req.Y != 0) && !hasTarget(req) {
 		inst, _ := m.instanceFor(o, req.App)
@@ -834,7 +885,7 @@ func (m *Manager) Do(ctx context.Context, ownerID string, req Request) (result a
 	case "import", "export", "files":
 		return m.doFiles(ctx, o, req)
 	case "expect":
-		return m.expectValue(ctx, o.id, req)
+		return m.expectValue(ctx, o, req)
 	case "snapshot":
 		return m.doSnapshot(ctx, o, req)
 	case "session-status":
@@ -896,7 +947,7 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 
 	switch req.Action {
 	case "list":
-		var list []Instance
+		list := make([]Instance, 0, len(o.order))
 		for i, id := range o.order {
 			if in := o.instances[id]; in != nil {
 				cp := in.Instance
@@ -927,6 +978,9 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 			changed = "close"
 			return map[string]any{"closed": activeID, "active": o.active}, nil
 		}
+		if req.Window != 0 && req.Window != uintptr(inst.targetHWND) {
+			return nil, errors.New("app window changed; inspect before closing")
+		}
 		// Post once and retain all ownership, capture and UIA resources. An app
 		// may display a save dialog for arbitrarily long, or cancel closing.
 		if !inst.Closing {
@@ -948,6 +1002,9 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		if inst == nil {
 			return nil, fmt.Errorf("app %q not found", activeID)
 		}
+		if req.Window != 0 && req.Window != uintptr(inst.targetHWND) {
+			return nil, errors.New("app window changed; inspect before cancelling close")
+		}
 		inst.Closing = false
 		if inst.Kind == "desktop" {
 			desktopCancelClose(inst.HWND)
@@ -967,6 +1024,7 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 		if inst != nil {
 			if inst.Kind == "desktop" {
 				checkpointSessionLocked(o, inst)
+				o.trackSessionStop(inst)
 			} else {
 				removeSavedAppLocked(o, inst)
 			}
@@ -1092,8 +1150,11 @@ func (m *Manager) doFrame(o *owner, req Request) (any, error) {
 			}
 		}
 	}
-	if inst.Width != frame.NativeWidth || inst.Height != frame.NativeHeight {
-		inst.Width, inst.Height = frame.NativeWidth, frame.NativeHeight
+	// A capture can finish after a concurrent resize. Its pixels describe the
+	// previous size (or a modal surface), so they cannot update root geometry.
+	width, height := windowClientSize(inst.targetHWND)
+	if width > 0 && height > 0 && (inst.Width != width || inst.Height != height) {
+		inst.Width, inst.Height = width, height
 		o.publishSnapshot()
 	}
 	o.mu.Unlock()
@@ -1144,8 +1205,8 @@ func (m *Manager) doInput(ctx context.Context, o *owner, req Request) (any, erro
 		if hasTarget(req) {
 			return nil, fmt.Errorf("targeted key must use the scoped input path")
 		}
-		if modifiers, key := parseKeyCombo(req.Key); req.UserInput && len(modifiers) > 0 {
-			window := desktopKeyboardWindow(uintptr(inst.targetHWND))
+		if modifiers, key := parseKeyCombo(req.Key); inst.desktop != nil && len(modifiers) > 0 {
+			window := uintptr(activeWindow(nativeHandle(desktopKeyboardWindow(uintptr(inst.targetHWND)))))
 			registerWorkerDesktop(window, inst.desktop)
 			return uiaCall(ctx, "key", map[string]any{"hwnd": window, "vk": key, "modifiers": modifiers})
 		}
@@ -1237,7 +1298,7 @@ func (m *Manager) doScoped(ctx context.Context, o *owner, req Request) (any, err
 		if err := uiaFocus(ctx, uintptr(inst.targetHWND), elem); err != nil {
 			return nil, err
 		}
-		return map[string]any{"key": req.Key, "delivery": "posted"}, sendWindowKey(inst.targetHWND, req.Key)
+		return m.doInput(ctx, o, Request{Action: "key", App: inst.ID, Key: req.Key, UserInput: req.UserInput})
 	case "scroll":
 		elem, err := resolveElement(inst, req, false)
 		if err != nil {
@@ -1375,15 +1436,20 @@ func (m *Manager) scopedGet(ctx context.Context, inst *instanceInternal, req Req
 // Release window/provider locks between read-only probes so an updater can
 // hand off while a caller waits for controls in the replacement window.
 func (m *Manager) waitForControl(ctx context.Context, o *owner, req Request) (any, error) {
+	if req.TimeoutMs < 0 || req.TimeoutMs > 120000 {
+		return nil, errors.New("wait timeoutMs must be between 0 and 120000")
+	}
 	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	selector := req.ElementID
-	if selector == "" {
-		selector = req.Text
+	if !hasTarget(req) && req.Text != "" {
+		parseTarget(&req, req.Text)
+		if err := validateInput(req); err != nil {
+			return nil, err
+		}
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -1406,14 +1472,18 @@ func (m *Manager) waitForControl(ctx context.Context, o *owner, req Request) (an
 			if !isWindowAlive(inst.targetHWND, inst.PID) {
 				return nil, nil
 			}
-			if selector == "" {
+			if !hasTarget(req) {
 				return map[string]any{"found": true, "hwnd": uintptr(inst.targetHWND)}, nil
 			}
 			if err := inst.mu.LockContext(ctx); err != nil {
 				return nil, err
 			}
 			defer inst.mu.Unlock()
-			value, err := uiaCall(ctx, "find", elementPayload(inst, UIElement{ID: selector}, nil))
+			element, err := resolveElement(inst, req, false)
+			if err != nil {
+				return nil, err
+			}
+			value, err := uiaCall(ctx, "find", elementPayload(inst, element, nil))
 			if err != nil && !isWindowAlive(inst.targetHWND, inst.PID) {
 				return nil, nil
 			}

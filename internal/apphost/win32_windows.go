@@ -576,7 +576,7 @@ func invokeElement(ctx context.Context, h nativeHandle, pid int, elem UIElement)
 		if err := validateControlHandle(h, elem.Handle); err != nil {
 			return nil, err
 		}
-		if !strings.EqualFold(controlClass(elem.Handle), "Button") {
+		if nativeControlClass(controlClass(elem.Handle)) != "button" {
 			return nil, err
 		}
 		return map[string]any{"invoked": true}, clickHandle(elem.Handle)
@@ -597,9 +597,13 @@ func typeElement(ctx context.Context, h nativeHandle, pid int, elem UIElement, t
 		if err := validateControlHandle(h, handle); err != nil {
 			return err
 		}
-		class := strings.ToLower(controlClass(handle))
+		class := nativeControlClass(controlClass(handle))
 		if class != "edit" && !strings.HasPrefix(class, "richedit") {
 			return err
+		}
+		style, _, _ := procGetWindowLongW.Call(handle, uintptr(gwlStyle))
+		if style&0x0800 != 0 { // ES_READONLY also applies to multiline/RichEdit controls.
+			return errors.New("control is read-only")
 		}
 		_, err = typeIntoHandle(handle, text)
 	}
@@ -985,6 +989,11 @@ func sendWindowScroll(h nativeHandle, x, y float64, delta int, horizontal bool) 
 	for i := 0; i < steps; i++ {
 		amount := int32(wheelDelta)
 		if delta < 0 {
+			amount = -amount
+		}
+		if horizontal {
+			// Step deltas are positive for left, while WM_MOUSEHWHEEL uses
+			// positive native wheel units for right.
 			amount = -amount
 		}
 		procPostMessageW.Call(target, msg, uintptr(amount)<<16, lParam)

@@ -3,6 +3,7 @@ package apphost
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -10,6 +11,28 @@ import (
 // action acquires/focuses a control. Window-dependent bounds are checked again
 // immediately before native delivery.
 func validateInput(req Request) error {
+	if req.targetSpecified || req.Target != "" {
+		target := req.Target
+		if target == "" || strings.ContainsRune(target, 0) {
+			return fmt.Errorf("control target must be nonempty and cannot contain NUL characters")
+		}
+		switch {
+		case strings.HasPrefix(target, "id:"):
+			if len(target) == 3 {
+				return fmt.Errorf("id target requires an AutomationId or name")
+			}
+		case strings.HasPrefix(target, "role:"):
+			parts := strings.SplitN(target, ":", 3)
+			if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
+				return fmt.Errorf("role target requires role:TYPE:NAME")
+			}
+		case len(target) >= 5 && strings.EqualFold(target[:5], "hwnd:"):
+			handle, err := strconv.ParseUint(target[5:], 10, 64)
+			if err != nil || handle == 0 || uint64(uintptr(handle)) != handle {
+				return fmt.Errorf("hwnd target requires a nonzero native window handle")
+			}
+		}
+	}
 	switch req.Action {
 	case "type":
 		if strings.ContainsRune(req.Text, 0) {
@@ -25,6 +48,9 @@ func validateInput(req Request) error {
 		}
 		if req.Clicks < 0 || req.Clicks > 2 {
 			return fmt.Errorf("clicks must be 1 or 2 (or 0 for default)")
+		}
+		if req.Action == "click" && hasTarget(req) && req.Via != "input" && (req.Button != "" && !strings.EqualFold(req.Button, "left") || req.Clicks > 1) {
+			return fmt.Errorf("native invoke supports one left click; use via input for other mouse input")
 		}
 	case "scroll":
 		if req.Delta < -100 || req.Delta > 100 || req.WheelDelta < -12000 || req.WheelDelta > 12000 {

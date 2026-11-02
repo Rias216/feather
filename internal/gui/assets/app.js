@@ -4233,6 +4233,7 @@ const appSessionName = appHost.querySelector("#app-session-name");
 const appExpandBtn = appHost.querySelector("#app-expand-btn");
 const appFrameStats = appHost.querySelector("#app-frame-stats");
 let activeApp = "", previousApp = "", appSession = "", appOwner = "", appPinnedApp = "";
+let appPendingPin = null;
 let appSequence = 0, appFrameTimer = 0, appFrameWatchdog = 0, lastAppFrame = 0;
 let appFrameTab = "", appFrameRequest = "", appShown = "";
 let appPreviewEnabled = true, appFrameInterval = 100, appDecodeJob = null, appCursorBadgeTimer = 0;
@@ -4329,7 +4330,7 @@ function appSessionRequest(request) {
     if (!appSessionRequests.delete(requestId)) return;
     appSessionMessage.textContent = "The request is still taking time. Check the running desktops before trying again.";
   }, request.action === "resume" ? 121000 : 31000);
-  appSessionRequests.set(requestId, { request, timer, session: appSession });
+  appSessionRequests.set(requestId, { request, timer, session: appSession, owner });
   send({ t: "appAction", session: appSession, owner, requestId, appRequest: request });
   if (request.action !== "sessions") appSessionMessage.textContent = request.action === "resume" ? "Opening desktop and restoring apps…" : "Saving…";
 }
@@ -4374,8 +4375,11 @@ const appById = (id) => allApps().find((app) => app.id === id);
 let appGesture = null, appPressedRoute = null, appControlPending = null, appLastClick = null;
 let appControlQueue = [], appComposing = false, appCommittedText = "", appControlFocused = false;
 
-function appControlRoute() {
+function appControlRoute(request = {}) {
   const app = appById(activeApp), info = appPaintedInfo.get(activeApp);
+  if (request.action === "resize" && app?.kind === "desktop" && app.hwnd && !appHost.hidden && !overview.active) {
+    return { session: appSession, owner: app.owner, app: app.id, window: app.hwnd, surface: app.hwnd };
+  }
   if (!appFrameReady() || !app || !info || appBlank.hidden === false || !appSessions.hidden || appPan) return null;
   return { session: appSession, owner: app.owner, app: app.id, window: app.hwnd, surface: info.surface || app.hwnd };
 }
@@ -4394,7 +4398,7 @@ function pumpAppControl() {
   if (appControlPending) return;
   let job;
   while ((job = appControlQueue.shift())) {
-    if (job.cleanup || sameAppRoute(job.route, appControlRoute())) break;
+    if (job.cleanup || sameAppRoute(job.route, appControlRoute(job.request))) break;
   }
   if (!job) return;
   const requestId = "app-input-" + ++appSequence;
@@ -4409,7 +4413,7 @@ function pumpAppControl() {
     appRequest: { ...job.request, app: job.route.app, window: job.route.window, surface: job.route.surface } });
 }
 
-function sendAppControl(request, route = appControlRoute(), cleanup = false) {
+function sendAppControl(request, route = appControlRoute(request), cleanup = false) {
   if (!route) return false;
   const last = appControlQueue.at(-1);
   if (!cleanup && last && sameAppRoute(last.route, route) &&
@@ -4645,6 +4649,8 @@ function syncAppSidebar(s) {
     clearTimeout(appLibraryTimer); appLibraryTimer = 0;
     for (const job of appSessionRequests.values()) clearTimeout(job.timer);
     appSessionRequests.clear(); appViewPreferences.clear(); appThemeKeys.clear();
+    appSavedList = []; appDeleteConfirm = ""; appPendingPin = null;
+    appSessionMessage.textContent = ""; appSessionName.value = "";
     setHidden(appSessions, true); appSessionsBtn.setAttribute("aria-expanded", "false");
     appSession = side.appSession || "";
     activeApp = previousApp = appOwner = appPinnedApp = "";
@@ -4666,12 +4672,16 @@ function syncAppSidebar(s) {
     if (appFrameTab === app.id) resetAppFrame();
     if (activeApp === app.id) { clearAppPicture(); previousApp = ""; }
   }
-  if (appOwner !== (side.appOwner || "")) { appOwner = side.appOwner || ""; appPinnedApp = ""; }
-  if (!live.has(appPinnedApp)) appPinnedApp = "";
+  if (appOwner !== (side.appOwner || "")) {
+    appOwner = side.appOwner || "";
+    if (appPendingPin?.owner !== appOwner) appPinnedApp = "";
+  }
+  if (appPendingPin && (live.has(appPendingPin.id) || Date.now() >= appPendingPin.until)) appPendingPin = null;
+  if (!live.has(appPinnedApp) && appPendingPin?.id !== appPinnedApp) appPinnedApp = "";
   const owned = apps.filter((app) => app.owner === (appOwner || focusedOwner()));
   const agentActive = owned.find((app) => app.active);
   const desktopView = agentActive?.desktopId && owned.find((app) => app.id === agentActive.desktopId && app.kind === "desktop");
-  activeApp = appPinnedApp || desktopView?.id || agentActive?.id || owned[0]?.id || apps.find((app) => app.active)?.id || apps[0]?.id || "";
+  activeApp = (live.has(appPinnedApp) ? appPinnedApp : "") || desktopView?.id || agentActive?.id || owned[0]?.id || apps.find((app) => app.active)?.id || apps[0]?.id || "";
   if (previousApp !== activeApp) {
     cancelAppInteraction();
     resetAppFrame();
@@ -4698,9 +4708,10 @@ function syncAppSidebar(s) {
   setHidden(appResolution, !desktopPreview);
   if (desktopPreview && selected.width && selected.height) appResolution.value = `${selected.width}x${selected.height}`;
   const storageLabel = appHost.querySelector("#app-storage-label");
-  const storageText = selected?.error?.startsWith("Session save failed:") ? "Save failed" : selected?.sessionId ? "Auto-saved" : "Private workspace";
+  const storageError = [selected?.error, themedDesktop?.error].find(error => error?.startsWith("Session save failed:"));
+  const storageText = storageError ? "Save failed" : selected?.sessionId ? "Auto-saved" : "Private workspace";
   if (storageLabel.textContent !== storageText) storageLabel.textContent = storageText;
-  storageLabel.title = selected?.error || (selected?.sessionId ? "Files and app profiles are saved automatically. Unsaved document edits still need to be saved in the app." : "This standalone app uses temporary storage.");
+  storageLabel.title = storageError || selected?.error || (selected?.sessionId ? "Files and app profiles are saved automatically. Unsaved document edits still need to be saved in the app." : "This standalone app uses temporary storage.");
   if (!appSessions.hidden) renderAppSessions();
   appViewport.setAttribute("aria-label", `Live ${desktopPreview ? "desktop" : "app"} preview. Click to interact; press F6 to return to Feather.`);
   appImage.alt = desktopPreview ? "Live view of the agent's desktop" : "Live view of the agent's app";
@@ -4735,6 +4746,7 @@ appTabsEl.addEventListener("click", (event) => {
   const tab = event.target.closest("[data-app-id]");
   if (!tab || !appById(tab.dataset.appId)) return;
   appPinnedApp = tab.dataset.appId;
+  appPendingPin = null;
   if (state) syncAppSidebar(state);
   scheduleAppFrame(0);
 });
@@ -4787,6 +4799,7 @@ function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null
     // JPEG can encode two slightly different captures to identical bytes.
     // The pixels are already correct, but acknowledge the newer revision.
     if (!appDecodeJob) {
+      if (appPaintedInfo.get(activeApp)?.surface !== frameInfo?.surface) cancelAppInteraction();
       appPaintedInfo.set(activeApp, frameInfo);
       appBaseRevision = frameInfo?.revision || "";
     }
@@ -4900,7 +4913,16 @@ new ResizeObserver(() => {
   const cursor = appById(activeApp)?.cursor;
   if (cursor && !appHost.hidden) updateAppCursor(cursor.x, cursor.y);
 }).observe(appCanvas || appImage);
-new ResizeObserver(() => { if (!appHost.hidden) syncAppZoom(); }).observe(appViewport);
+let appResizeFrame = 0;
+new ResizeObserver(() => {
+  if (appHost.hidden || appResizeFrame) return;
+  // Zoom can add/remove scrollbars and change the observed viewport itself.
+  // Apply layout on the next frame so ResizeObserver can finish delivering.
+  appResizeFrame = requestAnimationFrame(() => {
+    appResizeFrame = 0;
+    if (!appHost.hidden) syncAppZoom();
+  });
+}).observe(appViewport);
 
 Events.On("feather:app", (event) => {
   const data = payload(event);
@@ -4918,6 +4940,7 @@ Events.On("feather:app", (event) => {
       const inst = data.value?.instance || (data.value?.kind === "desktop" ? data.value : null);
       if (inst) {
         appPinnedApp = inst.id;
+        appPendingPin = { id: inst.id, owner: inst.owner || job.owner, until: Date.now() + 10000 };
         if (data.value?.errors?.length) appSessionMessage.textContent = "Desktop opened. " + data.value.errors.join(" · ");
         else { appSessionMessage.textContent = ""; showAppSessions(false); }
       } else {
@@ -4934,13 +4957,13 @@ Events.On("feather:app", (event) => {
     appControlPending = null;
     if (data.error) {
       cancelAppInteraction();
-      if (sameAppRoute(job.route, appControlRoute())) appInputMessage(data.error);
+      if (sameAppRoute(job.route, appControlRoute(job.request))) appInputMessage(data.error);
     } else {
       if (job.request.action === "pointer" && ["up", "cancel"].includes(job.request.phase) && sameAppRoute(job.route, appPressedRoute)) appPressedRoute = null;
-      if (sameAppRoute(job.route, appControlRoute())) appInputMessage();
+      if (sameAppRoute(job.route, appControlRoute(job.request))) appInputMessage();
     }
     pumpAppControl();
-    if (sameAppRoute(job.route, appControlRoute())) { clearTimeout(appFrameTimer); appFrameTimer = 0; scheduleAppFrame(0); }
+    if (sameAppRoute(job.route, appControlRoute(job.request))) { clearTimeout(appFrameTimer); appFrameTimer = 0; scheduleAppFrame(0); }
     return;
   }
   if (!data || data.session !== appSession || data.action !== "frame" || data.requestId !== appFrameRequest || data.app !== appFrameTab) return;

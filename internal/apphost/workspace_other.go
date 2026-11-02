@@ -8,10 +8,12 @@ import (
 	"os/exec"
 )
 
-func desktopFocusedWindow(uintptr, string, map[string]any) {}
-func desktopCancelClose(uintptr)                           {}
-func windowClientSize(nativeHandle) (int, int)             { return 0, 0 }
-func desktopSetTheme(uintptr, []string) error              { return fmt.Errorf("desktop themes require Windows") }
+func desktopFocusedWindow(uintptr, string, map[string]any)    {}
+func desktopKeyboardWindow(hwnd uintptr) uintptr              { return hwnd }
+func desktopCancelClose(uintptr)                              {}
+func windowClientSize(nativeHandle) (int, int)                { return 0, 0 }
+func constrainDesktopWindows(*privateDesktop, int, int) error { return nil }
+func desktopSetTheme(uintptr, []string) error                 { return fmt.Errorf("desktop themes require Windows") }
 
 func desktopShellLaunch(context.Context, int, int) (string, []string, error) {
 	return "", nil, fmt.Errorf("desktop sessions require Windows")

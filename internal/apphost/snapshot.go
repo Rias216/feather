@@ -12,6 +12,7 @@ import (
 
 // Keep the CLI and JSON API vocabulary identical.
 func normalizeRequest(req Request) Request {
+	req.Button = strings.ToLower(req.Button)
 	switch req.Action {
 	case "read":
 		req.Action = "get"
@@ -23,7 +24,7 @@ func normalizeRequest(req Request) Request {
 		req.Action = "key"
 	}
 	switch req.Action {
-	case "get", "type", "click", "focus", "key", "scroll", "expect":
+	case "get", "type", "click", "focus", "key", "scroll", "expect", "wait":
 		if req.Target != "" && !hasTarget(req) {
 			parseTarget(&req, req.Target)
 		}
@@ -100,11 +101,11 @@ func (m *Manager) doSnapshot(ctx context.Context, o *owner, req Request) (any, e
 // Observation for an unknown next state should not return the first transient
 // renderer frame. Poll reads only, with a bounded quiet period. This is control
 // stability, not proof that a background operation has completed.
-func (m *Manager) observeSettled(ctx context.Context, ownerID string, req Request) (any, error) {
+func (m *Manager) observeSettled(ctx context.Context, o *owner, req Request) (any, error) {
 	started, changed := time.Now(), time.Now()
 	var previous string
 	for {
-		value, err := m.Do(ctx, ownerID, req)
+		value, err := m.do(ctx, o, req)
 		if err != nil {
 			return nil, err
 		}
@@ -132,7 +133,14 @@ func filterSnapshot(elements []UIElement, req Request) []UIElement {
 	for _, e := range elements {
 		if req.Overview {
 			switch e.Type {
-			case "Window", "MenuBar", "MenuItem", "Button", "Edit", "ComboBox", "TabItem", "RadioButton", "Slider", "Spinner":
+			case "Window", "MenuBar", "MenuItem", "Button", "Edit", "ComboBox", "TabItem", "CheckBox", "RadioButton", "Slider", "Spinner":
+			case "Document":
+				// Multiline native edits expose TextPattern as a Document, but
+				// remain inputs that launch discovery must include.
+				class := nativeControlClass(e.Class)
+				if class != "edit" && !strings.HasPrefix(class, "richedit") {
+					continue
+				}
 			default:
 				continue
 			}
@@ -182,17 +190,21 @@ func snapshotText(elements []UIElement) string {
 func compactSnapshotText(elements, all []UIElement) string {
 	ids, roles := map[string]int{}, map[string]int{}
 	for _, e := range all {
-		if e.ID != "" {
-			ids[e.ID]++
+		// Native selectors match IDs or names without case sensitivity. Count
+		// each matching control once, including cross-field collisions.
+		for alias := range map[string]bool{strings.ToLower(e.ID): true, strings.ToLower(e.Name): true} {
+			if alias != "" {
+				ids[alias]++
+				roles[strings.ToLower(e.Type)+":"+alias]++
+			}
 		}
-		roles[e.Type+":"+e.Name]++
 	}
 	var text strings.Builder
 	for _, e := range elements {
 		target := e.Ref
-		if e.ID != "" && ids[e.ID] == 1 {
+		if e.ID != "" && ids[strings.ToLower(e.ID)] == 1 {
 			target = "id:" + e.ID
-		} else if e.Name != "" && roles[e.Type+":"+e.Name] == 1 {
+		} else if e.Name != "" && roles[strings.ToLower(e.Type)+":"+strings.ToLower(e.Name)] == 1 {
 			target = "role:" + e.Type + ":" + e.Name
 		}
 		if target == "" {

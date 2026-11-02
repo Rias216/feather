@@ -77,7 +77,10 @@ func parseKeyCombo(combo string) ([]uintptr, uintptr) {
 			case "f12":
 				key = 0x7B
 			default:
-				if len(part) == 1 {
+				// ASCII punctuation does not share its character code with the
+				// Windows virtual key table (for example '[' is VK_LWIN).
+				// Text belongs in type; only letters/digits map directly here.
+				if len(part) == 1 && (part[0] >= 'a' && part[0] <= 'z' || part[0] >= '0' && part[0] <= '9') {
 					key = uintptr(strings.ToUpper(part)[0])
 				}
 			}

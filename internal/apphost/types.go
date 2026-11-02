@@ -71,66 +71,67 @@ type AppPointer struct {
 
 // Request is a structured action sent to the app manager by an agent CLI or the GUI.
 type Request struct {
-	SessionID    string   `json:"sessionId,omitempty"` // saved desktop to resume, rename or delete
-	Name         string   `json:"name,omitempty"`      // desktop/session display name
-	Colors       []string `json:"colors,omitempty"`    // desktop palette: background, surface, text, muted, accent
-	savedSession *sessionLease
-	savedApp     *SavedApp
-	Desktop      string      `json:"desktop,omitempty"`     // launch into this owner's persistent desktop ID
-	Steps        []Request   `json:"steps,omitempty"`       // flow: bounded checked sequence, no nested flows
-	Points       [][]float64 `json:"points,omitempty"`      // stroke: ordered native client [x,y] coordinates
-	Stamp        bool        `json:"stamp,omitempty"`       // stroke: overlapping brush clicks instead of a held drag
-	Spacing      int         `json:"spacing,omitempty"`     // stamp distance in native pixels (default 2)
-	Observe      bool        `json:"observe,omitempty"`     // launch/flow: inspect after success (flow failures always inspect)
-	Ready        string      `json:"ready,omitempty"`       // launch: wait for this enabled target before startup discovery
-	Role         string      `json:"role,omitempty"`        // narrows an exact name/id to a UIA control type
-	Property     string      `json:"property,omitempty"`    // expect: value (default), name or enabled
-	Via          string      `json:"via,omitempty"`         // click: native (default), or explicit input at live UIA bounds
-	Mode         string      `json:"mode,omitempty"`        // isolated private desktop only (default)
-	Package      string      `json:"package,omitempty"`     // explicit application directory to copy into isolation
-	Destination  string      `json:"destination,omitempty"` // explicit import/export destination
-	Action       string      `json:"action"`
-	Confirm      bool        `json:"confirm,omitempty"` // explicit acknowledgement for force-close
-	App          string      `json:"app,omitempty"`
-	Window       uintptr     `json:"window,omitempty"`  // expected HWND for queued viewport actions
-	Surface      uintptr     `json:"surface,omitempty"` // expected captured surface, including modal dialogs
-	UserInput    bool        `json:"-"`                 // GUI input must not appear as the agent's cursor
-	Path         string      `json:"path,omitempty"`
-	Args         []string    `json:"args,omitempty"`
-	Target       string      `json:"target,omitempty"`
-	Mark         int         `json:"mark,omitempty"`
-	ElementID    string      `json:"elementId,omitempty"`
-	Ref          string      `json:"ref,omitempty"`
-	MaxElements  int         `json:"maxElements,omitempty"`
-	Query        string      `json:"query,omitempty"`       // snapshot: case-insensitive text filter
-	Interactive  bool        `json:"interactive,omitempty"` // snapshot: enabled controls with patterns
-	Overview     bool        `json:"overview,omitempty"`    // snapshot: navigation/actions/inputs, without document rows
-	Compact      bool        `json:"compact,omitempty"`     // MCP: one unambiguous selector per control, without redundant geometry
-	Geometry     bool        `json:"geometry,omitempty"`    // include native client bounds in compact snapshots
-	Landmarks    bool        `json:"landmarks,omitempty"`   // screenshot: optional uniform-color region candidates
-	Capture      bool        `json:"capture,omitempty"`     // MCP launch/flow: include pixels in the same tool response
-	Handle       uintptr     `json:"handle,omitempty"`
-	Text         string      `json:"text,omitempty"`
-	AppFile      string      `json:"appFile,omitempty"` // fill: bind a relative private app file to an absolute UI path
-	Commit       string      `json:"commit,omitempty"`  // fill: optional Enter/Tab delivered to this same field
-	Key          string      `json:"key,omitempty"`
-	Button       string      `json:"button,omitempty"`     // left (default), right, middle
-	Phase        string      `json:"phase,omitempty"`      // pointer: down, move, up, cancel
-	Clicks       int         `json:"clicks,omitempty"`     // 1 (default) or 2 for double-click
-	Delta        int         `json:"delta,omitempty"`      // scroll wheel steps, negative = down/right
-	WheelDelta   int         `json:"wheelDelta,omitempty"` // precision wheel units (120 per notch)
-	Shell        string      `json:"shell,omitempty"`      // exec shell: powershell (default), pwsh, cmd
-	TimeoutMs    int         `json:"timeoutMs,omitempty"`
-	Quality      int         `json:"quality,omitempty"` // frame/screenshot JPEG quality
-	MaxWidth     int         `json:"maxWidth,omitempty"`
-	Revision     string      `json:"revision,omitempty"`    // last frame received by this caller
-	Patches      bool        `json:"patches,omitempty"`     // frame: allow lossless patches against revision
-	Coordinates  bool        `json:"coordinates,omitempty"` // allows a click at the client origin
-	Docked       *bool       `json:"docked,omitempty"`
-	X            float64     `json:"x,omitempty"`
-	Y            float64     `json:"y,omitempty"`
-	Width        int         `json:"width,omitempty"`
-	Height       int         `json:"height,omitempty"`
+	SessionID       string   `json:"sessionId,omitempty"` // saved desktop to resume, rename or delete
+	Name            string   `json:"name,omitempty"`      // desktop/session display name
+	Colors          []string `json:"colors,omitempty"`    // desktop palette: background, surface, text, muted, accent
+	savedSession    *sessionLease
+	savedApp        *SavedApp
+	targetSpecified bool
+	Desktop         string      `json:"desktop,omitempty"`     // launch into this owner's persistent desktop ID
+	Steps           []Request   `json:"steps,omitempty"`       // flow: bounded checked sequence, no nested flows
+	Points          [][]float64 `json:"points,omitempty"`      // stroke: ordered native client [x,y] coordinates
+	Stamp           bool        `json:"stamp,omitempty"`       // stroke: overlapping brush clicks instead of a held drag
+	Spacing         int         `json:"spacing,omitempty"`     // stamp distance in native pixels (default 2)
+	Observe         bool        `json:"observe,omitempty"`     // launch/flow: inspect after success (flow failures always inspect)
+	Ready           string      `json:"ready,omitempty"`       // launch: wait for this enabled target before startup discovery
+	Role            string      `json:"role,omitempty"`        // narrows an exact name/id to a UIA control type
+	Property        string      `json:"property,omitempty"`    // expect: value (default), name or enabled
+	Via             string      `json:"via,omitempty"`         // click: native (default), or explicit input at live UIA bounds
+	Mode            string      `json:"mode,omitempty"`        // isolated private desktop only (default)
+	Package         string      `json:"package,omitempty"`     // explicit application directory to copy into isolation
+	Destination     string      `json:"destination,omitempty"` // explicit import/export destination
+	Action          string      `json:"action"`
+	Confirm         bool        `json:"confirm,omitempty"` // explicit acknowledgement for force-close
+	App             string      `json:"app,omitempty"`
+	Window          uintptr     `json:"window,omitempty"`  // expected HWND for queued viewport actions
+	Surface         uintptr     `json:"surface,omitempty"` // expected captured surface, including modal dialogs
+	UserInput       bool        `json:"-"`                 // GUI input must not appear as the agent's cursor
+	Path            string      `json:"path,omitempty"`
+	Args            []string    `json:"args,omitempty"`
+	Target          string      `json:"target,omitempty"`
+	Mark            int         `json:"mark,omitempty"`
+	ElementID       string      `json:"elementId,omitempty"`
+	Ref             string      `json:"ref,omitempty"`
+	MaxElements     int         `json:"maxElements,omitempty"`
+	Query           string      `json:"query,omitempty"`       // snapshot: case-insensitive text filter
+	Interactive     bool        `json:"interactive,omitempty"` // snapshot: enabled controls with patterns
+	Overview        bool        `json:"overview,omitempty"`    // snapshot: navigation/actions/inputs, without document rows
+	Compact         bool        `json:"compact,omitempty"`     // MCP: one unambiguous selector per control, without redundant geometry
+	Geometry        bool        `json:"geometry,omitempty"`    // include native client bounds in compact snapshots
+	Landmarks       bool        `json:"landmarks,omitempty"`   // screenshot: optional uniform-color region candidates
+	Capture         bool        `json:"capture,omitempty"`     // MCP launch/flow: include pixels in the same tool response
+	Handle          uintptr     `json:"handle,omitempty"`
+	Text            string      `json:"text,omitempty"`
+	AppFile         string      `json:"appFile,omitempty"` // fill: bind a relative private app file to an absolute UI path
+	Commit          string      `json:"commit,omitempty"`  // fill: optional Enter/Tab delivered to this same field
+	Key             string      `json:"key,omitempty"`
+	Button          string      `json:"button,omitempty"`     // left (default), right, middle
+	Phase           string      `json:"phase,omitempty"`      // pointer: down, move, up, cancel
+	Clicks          int         `json:"clicks,omitempty"`     // 1 (default) or 2 for double-click
+	Delta           int         `json:"delta,omitempty"`      // scroll wheel steps, negative = down/right
+	WheelDelta      int         `json:"wheelDelta,omitempty"` // precision wheel units (120 per notch)
+	Shell           string      `json:"shell,omitempty"`      // exec shell: powershell (default), pwsh, cmd
+	TimeoutMs       int         `json:"timeoutMs,omitempty"`
+	Quality         int         `json:"quality,omitempty"` // frame/screenshot JPEG quality
+	MaxWidth        int         `json:"maxWidth,omitempty"`
+	Revision        string      `json:"revision,omitempty"`    // last frame received by this caller
+	Patches         bool        `json:"patches,omitempty"`     // frame: allow lossless patches against revision
+	Coordinates     bool        `json:"coordinates,omitempty"` // allows a click at the client origin
+	Docked          *bool       `json:"docked,omitempty"`
+	X               float64     `json:"x,omitempty"`
+	Y               float64     `json:"y,omitempty"`
+	Width           int         `json:"width,omitempty"`
+	Height          int         `json:"height,omitempty"`
 }
 
 // FrameResult is the result of capturing an app's window frame.
@@ -147,6 +148,10 @@ type FrameResult struct {
 	Unchanged    bool            `json:"unchanged,omitempty"`
 	CaptureMs    float64         `json:"captureMs,omitempty"`
 	WorkMs       float64         `json:"workMs,omitempty"` // processing time excluding the synchronous app render wait
+	RenderMs     float64         `json:"renderMs,omitempty"`
+	ResizeMs     float64         `json:"resizeMs,omitempty"`
+	CompareMs    float64         `json:"compareMs,omitempty"`
+	EncodeMs     float64         `json:"encodeMs,omitempty"`
 	Patch        *FramePatch     `json:"patch,omitempty"`
 }
 

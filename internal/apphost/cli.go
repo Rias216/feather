@@ -83,6 +83,7 @@ const AppHelp = `feather app [--connection FILE] [--app ID] <command>
 // element id. A bare integer is a mark; "hwnd:12345" or a large integer is a
 // window handle; anything else is an element name/id.
 func parseTarget(req *Request, tok string) {
+	req.Target, req.targetSpecified = tok, true
 	if parts := strings.SplitN(tok, ":", 3); len(parts) == 3 && parts[0] == "role" {
 		req.Role, req.ElementID = parts[1], parts[2]
 		return
@@ -115,36 +116,42 @@ func parseTarget(req *Request, tok string) {
 }
 
 // parseClickFlags reads trailing --button/--clicks/--double/--right flags.
-func parseClickFlags(req *Request, flags []string) {
+func parseClickFlags(req *Request, flags []string) error {
 	for i := 0; i < len(flags); i++ {
 		switch flags[i] {
 		case "--button", "-b":
-			if i+1 < len(flags) {
-				req.Button = flags[i+1]
-				i++
+			if i+1 >= len(flags) {
+				return fmt.Errorf("%s requires left, right or middle", flags[i])
 			}
+			req.Button = flags[i+1]
+			i++
 		case "--via":
-			if i+1 < len(flags) {
-				req.Via = flags[i+1]
-				i++
-			} else {
-				req.Via = "missing"
+			if i+1 >= len(flags) {
+				return fmt.Errorf("--via requires native or input")
 			}
+			req.Via = flags[i+1]
+			i++
 		case "--clicks", "-c":
-			if i+1 < len(flags) {
-				if n, err := strconv.Atoi(flags[i+1]); err == nil {
-					req.Clicks = n
-				}
-				i++
+			if i+1 >= len(flags) {
+				return fmt.Errorf("%s requires 1 or 2", flags[i])
 			}
+			n, err := strconv.Atoi(flags[i+1])
+			if err != nil || n < 1 || n > 2 {
+				return fmt.Errorf("clicks must be 1 or 2")
+			}
+			req.Clicks = n
+			i++
 		case "--double", "--dbl":
 			req.Clicks = 2
 		case "--right":
 			req.Button = "right"
 		case "--middle":
 			req.Button = "middle"
+		default:
+			return fmt.Errorf("unknown click option %q", flags[i])
 		}
 	}
+	return nil
 }
 func CLI(args []string) error {
 	if len(args) == 1 && args[0] == "mcp" {
@@ -187,6 +194,7 @@ func CLI(args []string) error {
 	}
 
 	req.Action = args[0]
+	command := req.Action
 	req = normalizeRequest(req)
 	snapshotJSON := false
 	textResponse := false
@@ -487,7 +495,7 @@ func CLI(args []string) error {
 			return nil
 		}
 	case "move":
-		if len(args) < 3 {
+		if len(args) != 3 {
 			return fmt.Errorf("move requires x y coordinates")
 		}
 		x, ex := strconv.ParseFloat(args[1], 64)
@@ -508,13 +516,17 @@ func CLI(args []string) error {
 					req.X = x
 					req.Y = y
 					req.Coordinates = true
-					parseClickFlags(&req, args[3:])
+					if err := parseClickFlags(&req, args[3:]); err != nil {
+						return err
+					}
 					break
 				}
 			}
 		}
 		parseTarget(&req, args[1])
-		parseClickFlags(&req, args[2:])
+		if err := parseClickFlags(&req, args[2:]); err != nil {
+			return err
+		}
 	case "type":
 		if len(args) < 2 {
 			return fmt.Errorf("type requires text")
@@ -526,7 +538,7 @@ func CLI(args []string) error {
 			req.Text = strings.Join(args[2:], " ")
 		}
 	case "get":
-		if len(args) < 2 {
+		if len(args) != 2 {
 			return fmt.Errorf("get requires mark, handle, or element name")
 		}
 		parseTarget(&req, args[1])
@@ -535,28 +547,41 @@ func CLI(args []string) error {
 			parseTarget(&req, args[1])
 		}
 	case "wait":
-		if len(args) >= 2 {
-			req.ElementID = strings.Join(args[1:], " ")
-		}
+		var target []string
 		for i := 1; i < len(args); i++ {
-			if (args[i] == "--timeout" || args[i] == "-t") && i+1 < len(args) {
-				if ms, err := strconv.Atoi(args[i+1]); err == nil {
-					req.TimeoutMs = ms
-					if req.ElementID == strings.Join(args[1:], " ") {
-						req.ElementID = strings.Join(args[1:i], " ")
-					}
+			if args[i] == "--timeout" || args[i] == "-t" {
+				if i+1 >= len(args) {
+					return fmt.Errorf("--timeout requires milliseconds between 1 and 120000")
 				}
+				n, err := strconv.Atoi(args[i+1])
+				if err != nil || n < 1 || n > 120000 {
+					return fmt.Errorf("--timeout must be between 1 and 120000")
+				}
+				req.TimeoutMs = n
+				i++
+			} else if strings.HasPrefix(args[i], "--") {
+				return fmt.Errorf("unknown wait option %q", args[i])
+			} else {
+				target = append(target, args[i])
 			}
 		}
+		if len(target) > 0 {
+			parseTarget(&req, strings.Join(target, " "))
+		}
 	case "scroll":
+		if len(args) > 3 {
+			return fmt.Errorf("scroll accepts up|down|left|right and 1–100 steps")
+		}
 		dir, steps := "down", 3
 		if len(args) >= 2 {
 			dir = strings.ToLower(args[1])
 		}
 		if len(args) >= 3 {
-			if n, err := strconv.Atoi(args[2]); err == nil {
-				steps = n
+			n, err := strconv.Atoi(args[2])
+			if err != nil || n < 1 || n > 100 {
+				return fmt.Errorf("scroll steps must be between 1 and 100")
 			}
+			steps = n
 		}
 		switch dir {
 		case "up":
@@ -567,11 +592,13 @@ func CLI(args []string) error {
 		case "right":
 			req.Delta = -steps
 			req.Key = "horizontal"
-		default:
+		case "down":
 			req.Delta = -steps
+		default:
+			return fmt.Errorf("scroll direction must be up, down, left or right")
 		}
 	case "key":
-		if len(args) < 2 {
+		if len(args) < 2 || len(args) > 3 {
 			return fmt.Errorf("key requires key name")
 		}
 		req.Key = arg(1)
@@ -589,6 +616,9 @@ func CLI(args []string) error {
 		}
 		req.Text = strings.Join(rest, " ")
 	case "screenshot":
+		if len(args) > 2 {
+			return fmt.Errorf("screenshot accepts one output path")
+		}
 		if len(args) >= 2 {
 			req.Path = arg(1)
 		}
@@ -635,7 +665,24 @@ func CLI(args []string) error {
 			return fmt.Errorf("resolve screenshot path: %w", err)
 		}
 	}
-	body, _ := json.Marshal(req)
+	fill := command == "fill" || command == "set" || req.Action == "fill" || req.Action == "set"
+	req = normalizeRequest(req)
+	if fill && !hasTarget(req) {
+		return fmt.Errorf("fill requires a target; use type to append at focus")
+	}
+	if err := validateInput(req); err != nil {
+		return err
+	}
+	if err := validateInputRoute(req); err != nil {
+		return err
+	}
+	if err := validateAppFileInput(req); err != nil {
+		return err
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("invalid app request: %w", err)
+	}
 
 	endpoint := os.Getenv("FEATHER_APP_URL")
 	token := os.Getenv("FEATHER_APP_TOKEN")
@@ -650,10 +697,7 @@ func CLI(args []string) error {
 		}
 		endpoint, token = c.URL, c.Token
 	} else if endpoint == "" || token == "" {
-		if c, err := recoverConnection(body); err == nil {
-			endpoint = c.URL
-			token = c.Token
-		}
+		return fmt.Errorf("no inherited app connection; use app connections and explicitly select the intended session with --connection FILE")
 	}
 
 	resp, respBytes, err := postAction(endpoint, token, body)
@@ -838,33 +882,6 @@ func postActionContext(ctx context.Context, endpoint, token string, body []byte)
 		return resp, respBytes, fmt.Errorf("app: %s", strings.TrimSpace(string(respBytes)))
 	}
 	return resp, respBytes, nil
-}
-
-// recoverConnection walks persisted apphost connections and returns the first
-// one that answers this request. Connections whose feather has exited are
-// removed so later calls fail fast.
-func recoverConnection(body []byte) (Connection, error) {
-	conns := LoadConnections()
-	if len(conns) == 0 {
-		return Connection{}, fmt.Errorf("no persisted connections")
-	}
-	var last error
-	for _, c := range conns {
-		// Discovery is read-only even when the caller supplied a mutation.
-		_, _, err := postAction(c.URL, c.Token, []byte(`{"action":"list"}`))
-		if err == nil {
-			return c, nil
-		}
-		last = err
-		// A refused dial or 401 means this feather is gone or has revoked
-		// the owner; drop the stale file. Anything else (the action itself
-		// failing with a 200-turned-error) keeps the connection.
-		if strings.Contains(err.Error(), "connectex") || strings.Contains(err.Error(), "connection refused") ||
-			strings.Contains(err.Error(), "app: unauthorized") {
-			_ = os.Remove(c.Path)
-		}
-	}
-	return Connection{}, last
 }
 
 func printResponse(respBytes []byte) error {

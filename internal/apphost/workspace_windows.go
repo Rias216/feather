@@ -45,6 +45,38 @@ func windowClientSize(hwnd nativeHandle) (int, int) {
 	return int(bounds.Right - bounds.Left), int(bounds.Bottom - bounds.Top)
 }
 
+// A smaller preview resolution must not leave title bars outside the desktop.
+// Minimized apps are fitted by the shell after restore, without restoring them.
+func constrainDesktopWindows(d *privateDesktop, width, height int) error {
+	fit := func(bounds rect) rect {
+		w, h := min(bounds.Right-bounds.Left, int32(width)), min(bounds.Bottom-bounds.Top, int32(height-desktopTaskbarHeight))
+		x, y := min(max(0, bounds.Left), int32(width)-w), min(max(0, bounds.Top), int32(height-desktopTaskbarHeight)-h)
+		return rect{Left: x, Top: y, Right: x + w, Bottom: y + h}
+	}
+	for _, window := range d.windows() {
+		if window.Minimized {
+			// WinForms can replace native restore bounds with its own cached
+			// geometry. Let the shell fit the window after the app restores it.
+			name, _ := windows.UTF16PtrFromString("Feather.FitOnRestore")
+			if ok, _, err := modUser32.NewProc("SetPropW").Call(window.Handle, uintptr(unsafe.Pointer(name)), 1); ok == 0 {
+				return fmt.Errorf("schedule minimized desktop window fit: %w", err)
+			}
+			continue
+		}
+		original := rect{Left: int32(window.X), Top: int32(window.Y), Right: int32(window.X + window.Width), Bottom: int32(window.Y + window.Height)}
+		bounds := fit(original)
+		if zoomed, _, _ := modUser32.NewProc("IsZoomed").Call(window.Handle); zoomed != 0 {
+			bounds = rect{Right: int32(width), Bottom: int32(height - desktopTaskbarHeight)}
+		}
+		if bounds != original {
+			if ok, _, err := procSetWindowPos.Call(window.Handle, 0, uintptr(bounds.Left), uintptr(bounds.Top), uintptr(bounds.Right-bounds.Left), uintptr(bounds.Bottom-bounds.Top), 0x0014); ok == 0 {
+				return fmt.Errorf("fit desktop window: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 func desktopShellLaunch(ctx context.Context, width, height int) (string, []string, error) {
 	path, err := nativeHostExecutable(ctx)
 	return path, []string{"--shell", strconv.Itoa(width), strconv.Itoa(height)}, err

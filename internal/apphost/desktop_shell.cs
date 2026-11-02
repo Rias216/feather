@@ -13,6 +13,7 @@ using System.Windows.Forms;
 sealed class DesktopShell : Form {
     internal const int TaskbarHeight=48;
     [StructLayout(LayoutKind.Sequential)] struct WindowLimits { public Point Reserved,MaxSize,MaxPosition,MinTrack,MaxTrack; }
+    [StructLayout(LayoutKind.Sequential)] struct WindowRect { public int Left,Top,Right,Bottom; }
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern IntPtr OpenJobObject(uint access,bool inherit,string name);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
     [DllImport("kernel32.dll")] static extern bool IsProcessInJob(IntPtr process,IntPtr job,out bool member);
@@ -22,6 +23,8 @@ sealed class DesktopShell : Form {
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindow visit,IntPtr state);
     delegate bool EnumWindow(IntPtr window,IntPtr state);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out WindowRect bounds);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window,StringBuilder text,int count);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window,uint message,IntPtr w,IntPtr l);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window,int command);
@@ -29,6 +32,7 @@ sealed class DesktopShell : Form {
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,uint command);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr window,string name,IntPtr value);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr window,string name);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr window,string name);
     readonly DesktopBar taskbar=new DesktopBar();
     readonly Timer inventoryTimer=new Timer(),animationTimer=new Timer();
     readonly Dictionary<IntPtr,DesktopTaskButton> buttons=new Dictionary<IntPtr,DesktopTaskButton>();
@@ -39,6 +43,7 @@ sealed class DesktopShell : Form {
     Bitmap wallpaper;
     DesktopFrameBuffer sharedFrame;
     bool sharedDirty=true;
+    int visibleWindows;
     bool closing,released;
 
     public DesktopShell(int width,int height,string jobName) {
@@ -63,7 +68,7 @@ sealed class DesktopShell : Form {
         Shown+=(s,e)=>{ SetWindowPos(Handle,new IntPtr(1),0,0,0,0,0x0013);RefreshWindows(); };
         FormClosing+=(s,e)=>{
             RefreshWindows(false);
-            if(buttons.Count>0) {
+            if(visibleWindows>0) {
                 e.Cancel=true;
                 if(!closing) { closing=true;foreach(var h in new List<IntPtr>(buttons.Keys)) PostMessage(h,0x0010,IntPtr.Zero,IntPtr.Zero); }
             }
@@ -180,11 +185,31 @@ sealed class DesktopShell : Form {
 
     void RefreshWindows(bool allowClose=true) {
         var live=new HashSet<IntPtr>();bool changed=false;
+        visibleWindows=0;
+        uint shellPid;GetWindowThreadProcessId(Handle,out shellPid);
         EnumWindows((h,state)=>{
-            if(h==Handle || !IsWindowVisible(h) || GetWindow(h,4)!=IntPtr.Zero) return true;
-            uint pid;GetWindowThreadProcessId(h,out pid);var process=OpenProcess(0x1000,false,pid);bool member=false;
+            if(h==Handle || !IsWindowVisible(h)) return true;
+            WindowRect bounds;
+            if(!GetWindowRect(h,out bounds) || bounds.Right<=bounds.Left || bounds.Bottom<=bounds.Top) return true;
+            uint pid;GetWindowThreadProcessId(h,out pid);
+            if(pid==shellPid) return true; // shell helper/IME windows contain no app work
+            var process=OpenProcess(0x1000,false,pid);bool member=false;
             if(process!=IntPtr.Zero) IsProcessInJob(process,job,out member);
             if(!member) { if(process!=IntPtr.Zero) CloseHandle(process);return true; }
+            // A minimized app may restore its own cached geometry, ignoring
+            // native restore bounds set during a desktop resolution change.
+            if(GetProp(h,"Feather.FitOnRestore")!=IntPtr.Zero && !IsIconic(h)) {
+                int width=Math.Min(bounds.Right-bounds.Left,ClientSize.Width);
+                int height=Math.Min(bounds.Bottom-bounds.Top,ClientSize.Height-TaskbarHeight);
+                int x=Math.Min(Math.Max(0,bounds.Left),ClientSize.Width-width);
+                int y=Math.Min(Math.Max(0,bounds.Top),ClientSize.Height-TaskbarHeight-height);
+                if(SetWindowPos(h,IntPtr.Zero,x,y,width,height,0x0014)) RemoveProp(h,"Feather.FitOnRestore");
+            }
+            // A modal may be the only visible window while its owner is
+            // hidden. It still needs user input even though it has no separate
+            // taskbar button; never close its job based on button count alone.
+            visibleWindows++;
+            if(GetWindow(h,4)!=IntPtr.Zero) { CloseHandle(process);return true; }
             var text=new StringBuilder(512);GetWindowText(h,text,text.Capacity);
             if(text.Length==0) { CloseHandle(process);return true; }
             live.Add(h);DesktopTaskButton button;
@@ -206,7 +231,7 @@ sealed class DesktopShell : Form {
         string time=DateTime.Now.ToString("HH:mm");if(clock.Text!=time) { clock.Text=time;sharedDirty=true; }
         if(changed) { LayoutTasks();Invalidate(); }
         RefreshActive();
-        if(allowClose && closing && buttons.Count==0) { closing=false;Close(); }
+        if(allowClose && closing && visibleWindows==0) { closing=false;Close(); }
     }
 }
 
@@ -312,7 +337,17 @@ sealed class DesktopTaskButton : Button {
         int iconX=Width<100?(Width-20)/2:12;
         if(appIcon!=null) g.DrawImage(appIcon,new Rectangle(iconX,7,18,18));
         else using(var pen=new Pen(DesktopPaint.Muted,1.3f)) { g.DrawRectangle(pen,iconX+2,9,16,14);g.DrawLine(pen,iconX+2,13,iconX+18,13); }
-        if(Width>=100) TextRenderer.DrawText(g,Text,Font,new Rectangle(40,0,Width-51,32),ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.PreserveGraphicsTranslateTransform|TextFormatFlags.PreserveGraphicsClipping);
+        if(Width>=100) {
+            // GDI TextRenderer can lose the nested taskbar/button translation
+            // when painting the shared desktop frame. GDI+ uses the same
+            // transform as the icon, so the live frame keeps its app captions.
+            using(var ink=new SolidBrush(ForeColor)) using(var format=new StringFormat()) {
+                format.LineAlignment=StringAlignment.Center;
+                format.Trimming=StringTrimming.EllipsisCharacter;
+                format.FormatFlags=StringFormatFlags.NoWrap;
+                g.DrawString(Text,Font,ink,new RectangleF(40,0,Width-51,32),format);
+            }
+        }
         using(var line=DesktopPaint.Rounded(new RectangleF(Width/2f-9,Height-3,18,2),1)) using(var ink=new SolidBrush(Color.FromArgb((int)(45+blend*185),DesktopPaint.Accent))) g.FillPath(ink,line);
         if(Focused && ShowFocusCues) using(var pen=new Pen(DesktopPaint.Accent)) using(var ring=DesktopPaint.Rounded(new RectangleF(2,2,Width-5,Height-5),4)) g.DrawPath(pen,ring);
     }

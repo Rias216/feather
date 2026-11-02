@@ -294,6 +294,10 @@ func nativeFrameResult(res map[string]any) *FrameResult {
 		Unchanged:    boolValue(res["unchanged"]),
 		CaptureMs:    num(res["captureMs"]),
 		WorkMs:       num(res["workMs"]),
+		RenderMs:     num(res["renderMs"]),
+		ResizeMs:     num(res["resizeMs"]),
+		CompareMs:    num(res["compareMs"]),
+		EncodeMs:     num(res["encodeMs"]),
 	}
 	if patch, ok := res["patch"].(map[string]any); ok {
 		frame.Patch = &FramePatch{X: int(num(patch["x"])), Y: int(num(patch["y"])), Width: int(num(patch["width"])), Height: int(num(patch["height"])), BaseRevision: str(patch["baseRevision"])}

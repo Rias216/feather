@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -28,6 +29,7 @@ public static class FeatherNativeHost {
     static bool PrivateDesktop;
     static List<IntPtr> ScopeWindows=new List<IntPtr>();
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int count);
+    [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int GetWindowStyle(IntPtr window,int index);
     [DllImport("user32.dll", SetLastError=true)] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
@@ -100,6 +102,7 @@ public static class FeatherNativeHost {
     static string CaptureSettings, CaptureRevision;
     static long CaptureSequence;
     static readonly ImageCodecInfo JpegCodec = FindJpegCodec();
+    static readonly FastPng PngEncoder = new FastPng();
     static ImageCodecInfo FindJpegCodec() {
         foreach(var codec in ImageCodecInfo.GetImageEncoders()) if(codec.MimeType=="image/jpeg") return codec;
         throw new InvalidOperationException("JPEG encoder unavailable");
@@ -250,6 +253,7 @@ public static class FeatherNativeHost {
             }
         }
         renderMs=renderClock.Elapsed.TotalMilliseconds;
+        var stageClock=Stopwatch.StartNew();
         // PrintWindow can reset its DC origin. Crop explicitly, and perform
         // high-quality area reduction in the same native copy when needed.
         if(outWidth==width) {
@@ -259,6 +263,8 @@ public static class FeatherNativeHost {
             if(!StretchBlt(outputSurface.DC,0,0,outWidth,outHeight,full.DC,origin.X-bounds.Left,origin.Y-bounds.Top,width,height,0x00CC0020)) throw new InvalidOperationException("preview resize failed");
         }
         GdiFlush(); // Complete writes before reading the DIB's backing memory.
+            double resizeMs=stageClock.Elapsed.TotalMilliseconds;
+            stageClock.Restart();
             // Compare displayed RGB pixels directly. Reusable integer buffers avoid
             // hashing/copying native-size pixels that never reach the viewer.
             int pixelCount=outWidth*outHeight;
@@ -283,17 +289,10 @@ public static class FeatherNativeHost {
             bool patch=delta && changed && sameSettings && S(r,"revision")==baseRevision &&
                 (long)(right-left)*(bottom-top)<(long)outWidth*outHeight/2 &&
                 (long)(right-left)*(bottom-top)<=262144;
+            double compareMs=stageClock.Elapsed.TotalMilliseconds;
+            stageClock.Restart();
             if(changed || LastFrame==null || (S(r,"revision")!=CaptureRevision && LastFrame.ContainsKey("patch"))) {
-                // GDI leaves the fourth byte undefined. Normalize the backing
-                // pixels too, so PNG clones cannot interpret controls as transparent.
-                if(delta) {
-                    for(int i=0;i<pixelCount;i++) CapturePixels[i]|=unchecked((int)0xff000000);
-                    Marshal.Copy(CapturePixels,0,outputSurface.Pixels,pixelCount);
-                }
                 var region=new Rectangle(left,top,right-left,bottom-top);
-                Bitmap encoded=resized;
-                if(patch) encoded=resized.Clone(region,PixelFormat.Format32bppRgb);
-                try {
                     // Lossless UI/text and small updates; high-color full frames
                     // use JPEG to bound encoding work and transport for video/photos.
                     var colors=new HashSet<int>();
@@ -306,27 +305,33 @@ public static class FeatherNativeHost {
                     }
                     bool png=quality==100 || delta && (patch || colors.Count<=1024);
                     using(var output=new MemoryStream()) {
-                        if(png) encoded.Save(output,ImageFormat.Png);
+                        // Encode opaque RGB directly. GDI+'s PNG encoder and
+                        // bitmap clone made even tiny UI updates expensive.
+                        if(png) PngEncoder.Encode(CapturePixels,outWidth,patch?region:new Rectangle(0,0,outWidth,outHeight),output);
                         if(png && quality!=100 && !patch && output.Length>2*1024*1024) { png=false;output.SetLength(0); }
                         if(!png) {
                             int jpegQuality=quality;
                             do {
                                 output.SetLength(0);
-                                using(var options=new EncoderParameters(1)) { options.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)jpegQuality); encoded.Save(output,JpegCodec,options); }
+                                using(var options=new EncoderParameters(1)) { options.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)jpegQuality); resized.Save(output,JpegCodec,options); }
                                 jpegQuality-=15;
                             } while(delta && output.Length>8*1024*1024 && jpegQuality>=30);
                         }
                         LastFrame=Result("data","data:image/"+(png?"png":"jpeg")+";base64,"+Convert.ToBase64String(output.GetBuffer(),0,(int)output.Length),"width",outWidth,"height",outHeight,"nativeWidth",width,"nativeHeight",height,"revision",CaptureRevision);
                         if(patch) LastFrame["patch"]=Result("x",left,"y",top,"width",region.Width,"height",region.Height,"baseRevision",baseRevision);
                     }
-                } finally { if(patch)encoded.Dispose(); }
             }
+            double encodeMs=stageClock.Elapsed.TotalMilliseconds;
             CaptureSettings=settings;
             var swap=PreviousPixels;PreviousPixels=CapturePixels;CapturePixels=swap;
             var reply=new Dictionary<string,object>(LastFrame);
             if(S(r,"revision")==CaptureRevision) { reply.Remove("data");reply.Remove("patch");reply["unchanged"]=true; }
             reply["captureMs"]=Math.Round(clock.Elapsed.TotalMilliseconds,2);
             reply["workMs"]=Math.Round(Math.Max(0,clock.Elapsed.TotalMilliseconds-renderMs),2);
+            reply["renderMs"]=Math.Round(renderMs,2);
+            reply["resizeMs"]=Math.Round(resizeMs,2);
+            reply["compareMs"]=Math.Round(compareMs,2);
+            reply["encodeMs"]=Math.Round(encodeMs,2);
             return reply;
     }
     static readonly AutomationProperty[] Availability = {
@@ -379,6 +384,7 @@ public static class FeatherNativeHost {
         int visited=0; bool truncated=false;
         var warnings = new List<string>();
         var items = new List<object>();
+        var seen = new HashSet<string>();
         var pending = new Stack<Tuple<AutomationElement,string,int>>();
         var cache = Cache(); var walker = TreeWalker.ControlViewWalker;
         var origin = new Point(); ClientToScreen(RootHandle, ref origin);
@@ -392,9 +398,11 @@ public static class FeatherNativeHost {
         if (Targets.Count>8000) Targets.Clear();
         while (pending.Count>0) {
             var n = pending.Pop(); var e=n.Item1;
-            if (++visited>max || n.Item3>64) { truncated=true; break; }
             string id="";
             try {
+                var runtimeId=e.GetRuntimeId();
+                if(runtimeId!=null && !seen.Add(string.Join(".",runtimeId))) continue;
+                if (++visited>max || n.Item3>64) { truncated=true; break; }
                 var type=Cached(e,AutomationElement.ControlTypeProperty) as ControlType;
                 var bounds=Cached(e,AutomationElement.BoundingRectangleProperty);
                 var rect=bounds is System.Windows.Rect ? (System.Windows.Rect)bounds : System.Windows.Rect.Empty;
@@ -413,7 +421,7 @@ public static class FeatherNativeHost {
                     "width",double.IsInfinity(rect.Width)||double.IsNaN(rect.Width)?0:(int)rect.Width,
                     "height",double.IsInfinity(rect.Height)||double.IsNaN(rect.Height)?0:(int)rect.Height,
                     "value",value as string ?? "","valueKnown",value is string,
-                    "readOnly",Object.Equals(Cached(e,ValuePattern.IsReadOnlyProperty),true),"patterns",Capabilities(e)));
+                    "readOnly",Object.Equals(Cached(e,ValuePattern.IsReadOnlyProperty),true)||NativeEditReadOnly(e),"patterns",Capabilities(e)));
             } catch(Exception ex) {
                 if(!ProviderFailure(ex)) throw;
                 if(id!="") Targets.Remove(id);
@@ -464,14 +472,21 @@ public static class FeatherNativeHost {
             cond=new AndCondition(cond,new PropertyCondition(AutomationElement.ControlTypeProperty,type));
         }
         var matches=new List<AutomationElement>();
-        foreach(AutomationElement candidate in root.FindAll(TreeScope.Descendants,cond)) matches.Add(candidate);
+        // Inspect advertises selectors for the root window as well as children.
+        foreach(AutomationElement candidate in root.FindAll(TreeScope.Subtree,cond)) AddMatch(matches,candidate);
         foreach(var window in DesktopWindows(r)) {
             var desktopRoot=AutomationElement.FromHandle(window);
-            foreach(AutomationElement candidate in desktopRoot.FindAll(TreeScope.Subtree,cond)) matches.Add(candidate);
+            foreach(AutomationElement candidate in desktopRoot.FindAll(TreeScope.Subtree,cond)) AddMatch(matches,candidate);
         }
         if (matches.Count==0) throw new InvalidOperationException("control not found: "+selector);
         if (matches.Count>1) throw new InvalidOperationException("ambiguous control: "+selector+"; inspect and use ref");
         return matches[0];
+    }
+    static void AddMatch(List<AutomationElement> matches,AutomationElement candidate) {
+        // Owned modal windows may also appear beneath their main UIA root.
+        // Only different controls make a selector ambiguous.
+        foreach(var previous in matches) if(Automation.Compare(previous,candidate)) return;
+        matches.Add(candidate);
     }
     // Providers such as Electron acknowledge SetValue before their UI thread
     // publishes the new value. Write exactly once, then poll reads only.
@@ -503,7 +518,12 @@ public static class FeatherNativeHost {
         var handle=new IntPtr((long)(uint)e.Current.NativeWindowHandle);
         if(!HandleInScope(handle)) return IntPtr.Zero;
         var name=new StringBuilder(256);GetClassName(handle,name,256);
-        foreach(string candidate in classes) if(string.Equals(name.ToString(),candidate,StringComparison.OrdinalIgnoreCase)) return handle;
+        string nativeClass=name.ToString();
+        if(nativeClass.StartsWith("WindowsForms10.",StringComparison.OrdinalIgnoreCase)) {
+            int suffix=nativeClass.IndexOf(".app.",StringComparison.OrdinalIgnoreCase);
+            if(suffix>15) nativeClass=nativeClass.Substring(15,suffix-15);
+        }
+        foreach(string candidate in classes) if(string.Equals(nativeClass,candidate,StringComparison.OrdinalIgnoreCase)) return handle;
         return IntPtr.Zero;
     }
     static void FocusPrivateControl(IntPtr handle) {
@@ -519,6 +539,10 @@ public static class FeatherNativeHost {
         } finally { if(attached) AttachThreadInput(from,to,false); }
         var info=new GuiInfo();info.Size=(uint)Marshal.SizeOf(typeof(GuiInfo));
         if(!GetGUIThreadInfo(to,ref info) || info.Focus!=handle) throw new InvalidOperationException("private control focus did not persist after detaching input queue");
+    }
+    static bool NativeEditReadOnly(AutomationElement e) {
+        var handle=PrivateControl(e,"Edit","RichEdit20A","RichEdit20W","RICHEDIT50W","RichEditD2DPT");
+        return handle!=IntPtr.Zero && (GetWindowStyle(handle,-16)&0x0800)!=0;
     }
     // Complete paths without global input. Brushes that poll hardware button
     // state need overlapping clicks, rather than a synthetic held drag.
@@ -675,11 +699,10 @@ public static class FeatherNativeHost {
             var invoked=Result("invoked",true);
             if(!double.IsInfinity(box.X) && !double.IsNaN(box.X) && !double.IsInfinity(box.Y) && !double.IsNaN(box.Y) && box.Width>0 && box.Height>0)
                 invoked["cursor"]=new double[]{box.X-origin.X+box.Width/2,box.Y-origin.Y+box.Height/2};
-            IntPtr native=new IntPtr((long)(uint)e.Current.NativeWindowHandle);
-            var nativeClass=new StringBuilder(256);GetClassName(native,nativeClass,256);
+            IntPtr native=PrivateControl(e,"Button");
             // Resolve/validate the live UIA reference before choosing one native
             // mutation. Classic proxies otherwise activate the input desktop.
-            if(PrivateDesktop && e.Current.ControlType==ControlType.Button && HandleInScope(native) && nativeClass.ToString()=="Button") {
+            if(e.Current.ControlType==ControlType.Button && native!=IntPtr.Zero) {
                 if(!e.Current.IsEnabled) throw new InvalidOperationException("control disabled");
                 if(!PostMessage(native,0x00F5,IntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("button input rejected");
                 return invoked;
@@ -739,5 +762,78 @@ public static class FeatherNativeHost {
             catch(Exception ex) { reply=new Dictionary<string,object>{{"ok",false},{"code",ex is Unsupported ? "unsupported_pattern" : ex is StaleReference || ex is ElementNotAvailableException ? "stale_reference" : ex is ActionRejected ? "action_rejected" : "provider_error"},{"error",ex is ElementNotAvailableException ? "stale control reference; inspect again" : ErrorMessage(ex)}}; }
             Console.WriteLine(Json.Serialize(reply)); Console.Out.Flush();
         }
+    }
+}
+
+// PNG's Sub filter keeps flat UI/text highly compressible. Fast deflate avoids
+// spending a frame budget on compression, and RGB has no undefined GDI alpha.
+// The worker serializes captures, so its scratch buffers can be reused safely.
+sealed class FastPng {
+    static readonly byte[] Signature={137,80,78,71,13,10,26,10};
+    static readonly byte[] IHDR={73,72,68,82},IDAT={73,68,65,84},IEND={73,69,78,68};
+    static readonly uint[] CrcTable=CreateCrcTable();
+    readonly MemoryStream compressed=new MemoryStream();
+    readonly byte[] header=new byte[13];
+    byte[] rows=new byte[0];
+    static uint[] CreateCrcTable() {
+        var table=new uint[256];
+        for(uint i=0;i<256;i++) {
+            uint value=i;
+            for(int j=0;j<8;j++) value=(value&1)!=0?0xedb88320u^(value>>1):value>>1;
+            table[i]=value;
+        }
+        return table;
+    }
+    static void UInt32(Stream output,uint value) {
+        output.WriteByte((byte)(value>>24));output.WriteByte((byte)(value>>16));
+        output.WriteByte((byte)(value>>8));output.WriteByte((byte)value);
+    }
+    static void Chunk(Stream output,byte[] type,byte[] data,int length) {
+        UInt32(output,(uint)length);output.Write(type,0,4);
+        uint crc=0xffffffffu;
+        for(int i=0;i<4;i++) crc=CrcTable[(crc^type[i])&255]^(crc>>8);
+        if(length>0) output.Write(data,0,length);
+        for(int i=0;i<length;i++) crc=CrcTable[(crc^data[i])&255]^(crc>>8);
+        UInt32(output,crc^0xffffffffu);
+    }
+    static uint Adler32(byte[] data,int length) {
+        uint a=1,b=0;
+        for(int start=0;start<length;) {
+            int end=Math.Min(start+5552,length);
+            while(start<end) { a+=data[start++];b+=a; }
+            a%=65521;b%=65521;
+        }
+        return (b<<16)|a;
+    }
+    public void Encode(int[] pixels,int stride,Rectangle area,Stream output) {
+        if(area.Width<=0 || area.Height<=0 || area.X<0 || area.Y<0 || area.Right>stride || (long)area.Bottom*stride>pixels.Length)
+            throw new ArgumentException("invalid PNG region");
+        int length=checked((area.Width*3+1)*area.Height);
+        if(rows.Length<length) rows=new byte[length];
+        int destination=0;
+        for(int y=area.Top;y<area.Bottom;y++) {
+            rows[destination++]=1;
+            int previousR=0,previousG=0,previousB=0;
+            int end=y*stride+area.Right;
+            for(int source=y*stride+area.Left;source<end;source++) {
+                int pixel=pixels[source],r=(pixel>>16)&255,g=(pixel>>8)&255,b=pixel&255;
+                rows[destination++]=unchecked((byte)(r-previousR));
+                rows[destination++]=unchecked((byte)(g-previousG));
+                rows[destination++]=unchecked((byte)(b-previousB));
+                previousR=r;previousG=g;previousB=b;
+            }
+        }
+        compressed.SetLength(0);
+        // DeflateStream emits raw DEFLATE; PNG requires its zlib wrapper.
+        compressed.WriteByte(0x78);compressed.WriteByte(0x01);
+        using(var deflate=new DeflateStream(compressed,CompressionLevel.Fastest,true)) deflate.Write(rows,0,length);
+        UInt32(compressed,Adler32(rows,length));
+        int width=area.Width,height=area.Height;
+        for(int i=0;i<4;i++) { header[3-i]=(byte)(width>>(i*8));header[7-i]=(byte)(height>>(i*8)); }
+        header[8]=8;header[9]=2;
+        output.Write(Signature,0,Signature.Length);
+        Chunk(output,IHDR,header,header.Length);
+        Chunk(output,IDAT,compressed.GetBuffer(),(int)compressed.Length);
+        Chunk(output,IEND,null,0);
     }
 }

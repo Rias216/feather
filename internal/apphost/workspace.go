@@ -25,6 +25,9 @@ func (m *Manager) doDesktopWindow(o *owner, req Request) (any, error) {
 	if inst.retired.Load() {
 		return nil, fmt.Errorf("desktop is closed")
 	}
+	if req.Window != 0 && req.Window != uintptr(inst.targetHWND) {
+		return nil, fmt.Errorf("desktop window changed; inspect before sending input")
+	}
 	if req.Action == "desktop-theme" {
 		return nil, desktopSetTheme(inst.HWND, req.Colors)
 	}

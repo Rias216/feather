@@ -132,7 +132,7 @@ func (m *Manager) doFlow(ctx context.Context, o *owner, req Request) (any, error
 		if step.TimeoutMs > 0 && step.Action != "expect" {
 			stepCtx, cancel = context.WithTimeout(ctx, time.Duration(step.TimeoutMs)*time.Millisecond)
 		}
-		value, err := m.Do(stepCtx, o.id, step)
+		value, err := m.do(stepCtx, o, step)
 		cancel()
 		entry := map[string]any{"step": i + 1, "action": step.Action, "elapsedMs": float64(time.Since(start).Microseconds()) / 1000}
 		if value != nil {
@@ -157,14 +157,14 @@ func (m *Manager) doFlow(ctx context.Context, o *owner, req Request) (any, error
 	// Read fresh state even after a guard/provider failure. This is observation,
 	// never a replay, and uses the current window if a handoff occurred.
 	if status != "complete" || req.Observe || req.Query != "" || req.Path != "" {
-		observe := m.Do
+		observe := m.do
 		// An explicit final expectation already waited for the intended state.
 		// Return one fresh tree, without an extra one-second quiet-period poll.
 		checked := normalizeRequest(req.Steps[len(req.Steps)-1]).Action == "expect"
 		if status == "complete" && req.Observe && req.Path == "" && !checked {
 			observe = m.observeSettled
 		}
-		observation, err := observe(ctx, o.id, Request{Action: "snapshot", App: id, Query: req.Query, MaxElements: req.MaxElements, Interactive: req.Interactive, Overview: req.Overview, Compact: req.Compact, Geometry: req.Geometry, Path: req.Path})
+		observation, err := observe(ctx, o, Request{Action: "snapshot", App: id, Query: req.Query, MaxElements: req.MaxElements, Interactive: req.Interactive, Overview: req.Overview, Compact: req.Compact, Geometry: req.Geometry, Path: req.Path})
 		if err != nil {
 			result["observationError"] = err.Error()
 		} else {
@@ -187,7 +187,7 @@ func validateExpectation(req Request) error {
 
 // Poll reads only; expected text is exact. The app can update asynchronously
 // after an invoke or posted key without another agent/tool round trip.
-func (m *Manager) expectValue(ctx context.Context, ownerID string, req Request) (any, error) {
+func (m *Manager) expectValue(ctx context.Context, o *owner, req Request) (any, error) {
 	property := req.Property
 	if property == "" {
 		property = "value"
@@ -211,7 +211,7 @@ func (m *Manager) expectValue(ctx context.Context, ownerID string, req Request) 
 	read.Action = "get"
 	var actual any
 	for {
-		value, err := m.Do(ctx, ownerID, read)
+		value, err := m.do(ctx, o, read)
 		if err != nil {
 			var provider *nativeError
 			if !errors.As(err, &provider) || !strings.Contains(provider.Message, "control not found:") {

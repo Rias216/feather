@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,13 +42,72 @@ type SavedApp struct {
 	Bounds  *DesktopWindow `json:"bounds,omitempty"`
 }
 
+// 64 Windows command lines can exceed 1 MiB after UTF-8/JSON escaping.
+// Keep one shared bound for reading, writing and launch reservations.
+const savedSessionManifestLimit = 16 << 20
+
 type sessionLease struct {
 	mu        sync.Mutex
 	dir       string
 	meta      SavedSession
 	lock      io.Closer
-	launching map[string]bool
+	closed    chan struct{}
+	launching map[string]SavedApp
 	once      sync.Once
+}
+
+// Reserve under the same lock used to commit manifests. Concurrent launches
+// must count pending new apps as well as saved entries toward the 64-app limit.
+func (s *sessionLease) reserveApp(path string, args []string, pkg string, restore *SavedApp) (SavedApp, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	app := SavedApp{ID: storageID(), Path: path, Args: append([]string(nil), args...), Package: pkg}
+	if restore != nil {
+		app = *restore
+	} else {
+		for _, entry := range s.meta.Apps {
+			_, launching := s.launching[entry.ID]
+			if entry.Stopped && !launching && strings.EqualFold(entry.Path, path) && entry.Package == pkg && slices.Equal(entry.Args, args) {
+				app = entry
+				break
+			}
+		}
+	}
+	if _, launching := s.launching[app.ID]; launching {
+		return SavedApp{}, errors.New("saved app is already launching")
+	}
+	existing := make(map[string]SavedApp, len(s.meta.Apps))
+	for _, entry := range s.meta.Apps {
+		existing[entry.ID] = entry
+	}
+	for id, pending := range s.launching {
+		existing[id] = pending
+	}
+	if _, found := existing[app.ID]; !found && len(existing) >= 64 {
+		return SavedApp{}, errors.New("saved desktop supports up to 64 apps")
+	}
+	existing[app.ID] = app
+	projected := s.meta
+	projected.Apps = make([]SavedApp, 0, len(existing))
+	for _, entry := range existing {
+		projected.Apps = append(projected.Apps, entry)
+	}
+	data, err := marshalSavedSession(projected)
+	// Leave room for checkpointed bounds, timestamps and a later 120-rune name.
+	if err != nil || len(data)+1024+256*len(existing) > savedSessionManifestLimit {
+		return SavedApp{}, errors.New("saved desktop launch configuration exceeds 16 MiB")
+	}
+	if s.launching == nil {
+		s.launching = make(map[string]SavedApp)
+	}
+	s.launching[app.ID] = app
+	return app, nil
+}
+
+func (s *sessionLease) releaseApp(id string) {
+	s.mu.Lock()
+	delete(s.launching, id)
+	s.mu.Unlock()
 }
 
 func sessionStorageDir() (string, error) {
@@ -95,7 +155,14 @@ func readSavedSession(dir string) (SavedSession, error) {
 		return meta, err
 	}
 	defer f.Close()
-	err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&meta)
+	data, err := io.ReadAll(io.LimitReader(f, savedSessionManifestLimit+1))
+	if err != nil {
+		return meta, err
+	}
+	if len(data) > savedSessionManifestLimit {
+		return meta, errors.New("saved desktop manifest exceeds 16 MiB")
+	}
+	err = json.Unmarshal(data, &meta)
 	if err != nil {
 		return meta, err
 	}
@@ -143,7 +210,7 @@ func openSavedSession(id, name string, width, height int) (*sessionLease, error)
 	if err != nil {
 		return nil, fmt.Errorf("session is already open or unavailable: %w", err)
 	}
-	s := &sessionLease{dir: dir, lock: lock}
+	s := &sessionLease{dir: dir, lock: lock, closed: make(chan struct{})}
 	if creating {
 		name = strings.TrimSpace(name)
 		if name == "" {
@@ -161,10 +228,18 @@ func openSavedSession(id, name string, width, height int) (*sessionLease, error)
 	return s, nil
 }
 
+func marshalSavedSession(meta SavedSession) ([]byte, error) {
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err == nil && len(data) > savedSessionManifestLimit {
+		err = errors.New("saved desktop manifest exceeds 16 MiB")
+	}
+	return data, err
+}
+
 // Atomic replacement keeps the last complete manifest on interruption.
 func (s *sessionLease) write() error {
 	s.meta.UpdatedAt = time.Now()
-	data, err := json.MarshalIndent(s.meta, "", "  ")
+	data, err := marshalSavedSession(s.meta)
 	if err != nil {
 		return err
 	}
@@ -192,7 +267,43 @@ func (s *sessionLease) write() error {
 
 func (s *sessionLease) close() {
 	if s != nil {
-		s.once.Do(func() { _ = s.lock.Close() })
+		s.once.Do(func() {
+			_ = s.lock.Close()
+			close(s.closed)
+		})
+	}
+}
+
+// A window may disappear before its owned processes release their profile
+// handles. Keep metadata polling nonblocking, but make a subsequent resume or
+// deletion wait for that specific teardown instead of reporting a spurious
+// "already open" error or racing storage cleanup.
+func (o *owner) trackSessionStop(inst *instanceInternal) {
+	if inst.Kind == "desktop" && inst.saved != nil {
+		if o.stopping == nil {
+			o.stopping = make(map[string]<-chan struct{})
+		}
+		o.stopping[inst.SessionID] = inst.saved.closed
+	}
+}
+
+func (o *owner) awaitSessionStop(ctx context.Context, id string) error {
+	o.mu.Lock()
+	done := o.stopping[id]
+	o.mu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		o.mu.Lock()
+		if o.stopping[id] == done {
+			delete(o.stopping, id)
+		}
+		o.mu.Unlock()
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -230,6 +341,9 @@ func savedSessions() ([]SavedSession, error) {
 }
 
 func (m *Manager) doSavedSession(ctx context.Context, o *owner, req Request) (any, error) {
+	if err := o.awaitSessionStop(ctx, req.SessionID); err != nil {
+		return nil, err
+	}
 	switch req.Action {
 	case "sessions":
 		return savedSessions()
@@ -275,19 +389,22 @@ func (m *Manager) doSavedSession(ctx context.Context, o *owner, req Request) (an
 		}
 		// A running desktop may only be renamed by its owner.
 		o.mu.Lock()
-		defer o.mu.Unlock()
+		defer func() {
+			o.mu.Unlock()
+			if m.OnChange != nil {
+				m.OnChange(o.id, "rename-session")
+			}
+		}()
 		for _, inst := range o.instances {
 			if inst.Kind == "desktop" && inst.SessionID == req.SessionID {
 				s := inst.saved
 				s.mu.Lock()
 				defer s.mu.Unlock()
 				s.meta.Name = name
-				if err := s.write(); err != nil {
-					return nil, err
-				}
 				inst.Title = name
+				err := writeDesktopSession(inst, s)
 				o.publishSnapshot()
-				return s.meta, nil
+				return s.meta, err
 			}
 		}
 		s, err := openSavedSession(req.SessionID, "", 0, 0)
@@ -352,11 +469,7 @@ func checkpointSessionLocked(o *owner, desktop *instanceInternal) {
 		changed = true
 	}
 	if changed {
-		if err := s.write(); err != nil {
-			desktop.Error = "Session save failed: " + err.Error()
-		} else if strings.HasPrefix(desktop.Error, "Session save failed:") {
-			desktop.Error = ""
-		}
+		_ = writeDesktopSession(desktop, s)
 	}
 }
 
@@ -371,10 +484,20 @@ func removeSavedAppLocked(o *owner, inst *instanceInternal) {
 	for i, app := range s.meta.Apps {
 		if app.ID == inst.savedAppID {
 			s.meta.Apps[i].Stopped = true
-			if err := s.write(); err != nil {
-				parent.Error = "Session save failed: " + err.Error()
-			}
+			_ = writeDesktopSession(parent, s)
 			break
 		}
 	}
+}
+
+// Caller holds the owner and session locks. Preserve pending metadata on a
+// failed write, surface the failure on the desktop, and retry at checkpoint.
+func writeDesktopSession(desktop *instanceInternal, s *sessionLease) error {
+	err := s.write()
+	if err != nil {
+		desktop.Error = "Session save failed: " + err.Error()
+	} else if strings.HasPrefix(desktop.Error, "Session save failed:") {
+		desktop.Error = ""
+	}
+	return err
 }

@@ -337,12 +337,16 @@ func (c *privateWorkspace) executable(ctx context.Context, path, packageDir stri
 			return staged, nil
 		}
 	}
-	if err := os.MkdirAll(stage, 0o700); err != nil {
+	// Publish only a complete installation. A cancelled/failed copy must never
+	// leave an executable that a later resume mistakes for a usable package.
+	staging, err := os.MkdirTemp(c.root, ".app-staging-")
+	if err != nil {
 		return "", err
 	}
+	defer os.RemoveAll(staging)
 	remaining := int64(512 << 20)
 	if packageDir == "" {
-		err = copyIsolationFile(ctx, resolved, filepath.Join(stage, filepath.Base(resolved)), &remaining)
+		err = copyIsolationFile(ctx, resolved, filepath.Join(staging, filepath.Base(resolved)), &remaining)
 	} else {
 		count := 0
 		err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -372,11 +376,25 @@ func (c *privateWorkspace) executable(ctx context.Context, path, packageDir stri
 			if err != nil {
 				return err
 			}
-			return copyIsolationFile(ctx, path, filepath.Join(stage, rel), &remaining)
+			return copyIsolationFile(ctx, path, filepath.Join(staging, rel), &remaining)
 		})
 	}
 	if err != nil {
 		return "", fmt.Errorf("stage isolated app: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(stage), 0o700); err != nil {
+		return "", err
+	}
+	// Only an incomplete legacy staging directory can exist here: a valid
+	// retained executable was returned above before starting a replacement.
+	if err := os.RemoveAll(stage); err != nil {
+		return "", err
+	}
+	if err := os.Rename(staging, stage); err != nil {
+		return "", fmt.Errorf("publish isolated app: %w", err)
 	}
 	rel, _ := filepath.Rel(root, resolved)
 	path = filepath.Join(stage, rel)

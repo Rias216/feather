@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -308,29 +306,11 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		if err != nil {
 			return nil, err
 		}
-		savedApp = SavedApp{ID: storageID(), Path: source, Args: originalArgs, Package: req.Package}
-		if req.savedApp != nil {
-			savedApp = *req.savedApp
+		savedApp, err = parent.saved.reserveApp(source, originalArgs, req.Package, req.savedApp)
+		if err != nil {
+			return nil, err
 		}
-		parent.saved.mu.Lock()
-		if req.savedApp == nil {
-			for _, entry := range parent.saved.meta.Apps {
-				if entry.Stopped && !parent.saved.launching[entry.ID] && strings.EqualFold(entry.Path, source) && entry.Package == req.Package && slices.Equal(entry.Args, originalArgs) {
-					savedApp = entry
-					break
-				}
-			}
-		}
-		full := len(parent.saved.meta.Apps) >= 64 && req.savedApp == nil && !savedApp.Stopped
-		if parent.saved.launching == nil {
-			parent.saved.launching = map[string]bool{}
-		}
-		parent.saved.launching[savedApp.ID] = true
-		parent.saved.mu.Unlock()
-		defer func() { parent.saved.mu.Lock(); delete(parent.saved.launching, savedApp.ID); parent.saved.mu.Unlock() }()
-		if full {
-			return nil, fmt.Errorf("saved desktop supports up to 64 apps")
-		}
+		defer parent.saved.releaseApp(savedApp.ID)
 		storage = filepath.Join(parent.saved.dir, "apps", savedApp.ID)
 	}
 	cmd, desktop, pid, err := startHostedAppWithStorage(ctx, req.Path, nativeLaunchArgs(req.Path, req.Args), mode, req.Package, parentDesktop, isDesktop, storage)
@@ -434,11 +414,8 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 			if !found {
 				parent.saved.meta.Apps = append(parent.saved.meta.Apps, savedApp)
 			}
-			saveErr := parent.saved.write()
+			_ = writeDesktopSession(parent, parent.saved)
 			parent.saved.mu.Unlock()
-			if saveErr != nil {
-				inst.Error = "Session save failed: " + saveErr.Error()
-			}
 		}
 	}
 	o.order = append(o.order, inst.ID)
@@ -447,15 +424,18 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		checkpointSessionLocked(o, parent)
 	}
 	o.publishSnapshot()
+	// Pollers can update metadata as soon as this instance is published.
+	// Return a value copied while holding the same lock as those updates.
+	launched := inst.Instance
 	o.mu.Unlock()
 	committed = true
 	if m.OnChange != nil {
 		m.OnChange(ownerID, "launch")
 	}
 	if req.Observe || req.Ready != "" {
-		result := map[string]any{"instance": inst.Instance}
+		result := map[string]any{"instance": launched}
 		if req.Ready != "" {
-			ready, readyErr := m.Do(ctx, ownerID, Request{Action: "expect", App: inst.ID, Target: req.Ready, Property: "enabled", Text: "true", TimeoutMs: 5000})
+			ready, readyErr := m.do(ctx, o, Request{Action: "expect", App: inst.ID, Target: req.Ready, Property: "enabled", Text: "true", TimeoutMs: 5000})
 			result["ready"] = ready
 			if readyErr != nil {
 				// Launch succeeded. Preserve the instance and the read failure;
@@ -468,7 +448,7 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		observeCtx, observeCancel := context.WithTimeout(ctx, 5*time.Second)
 		defer observeCancel()
 		for {
-			value, inspectErr := m.Do(observeCtx, ownerID, Request{Action: "snapshot", App: inst.ID, Overview: req.Overview, Compact: req.Compact, MaxElements: req.MaxElements})
+			value, inspectErr := m.do(observeCtx, o, Request{Action: "snapshot", App: inst.ID, Overview: req.Overview, Compact: req.Compact, MaxElements: req.MaxElements})
 			if inspectErr != nil {
 				result["observationError"] = inspectErr.Error()
 				break
@@ -476,7 +456,7 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 			result["observation"] = value
 			if value.(map[string]any)["matched"].(int) > 1 {
 				if req.Ready == "" {
-					settled, settleErr := m.observeSettled(observeCtx, ownerID, Request{Action: "snapshot", App: inst.ID, Overview: req.Overview, Compact: req.Compact, MaxElements: req.MaxElements})
+					settled, settleErr := m.observeSettled(observeCtx, o, Request{Action: "snapshot", App: inst.ID, Overview: req.Overview, Compact: req.Compact, MaxElements: req.MaxElements})
 					if settleErr != nil {
 						result["observationError"] = settleErr.Error()
 					} else {
@@ -494,5 +474,5 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		}
 		return result, nil
 	}
-	return inst.Instance, nil
+	return launched, nil
 }
