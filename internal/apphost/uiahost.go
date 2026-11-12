@@ -293,14 +293,28 @@ func nativeFrameResult(res map[string]any) *FrameResult {
 		Revision:     str(res["revision"]),
 		Unchanged:    boolValue(res["unchanged"]),
 		CaptureMs:    num(res["captureMs"]),
+		SourceMs:     num(res["sourceMs"]),
+		SourceAgeMs:  num(res["sourceAgeMs"]),
 		WorkMs:       num(res["workMs"]),
 		RenderMs:     num(res["renderMs"]),
+		ProviderMs:   num(res["providerMs"]),
+		ShadowMs:     num(res["shadowMs"]),
 		ResizeMs:     num(res["resizeMs"]),
 		CompareMs:    num(res["compareMs"]),
 		EncodeMs:     num(res["encodeMs"]),
 	}
 	if patch, ok := res["patch"].(map[string]any); ok {
 		frame.Patch = &FramePatch{X: int(num(patch["x"])), Y: int(num(patch["y"])), Width: int(num(patch["width"])), Height: int(num(patch["height"])), BaseRevision: str(patch["baseRevision"])}
+	}
+	if atlas, ok := res["atlas"].(map[string]any); ok {
+		frame.Atlas = &FrameAtlas{BaseRevision: str(atlas["baseRevision"])}
+		if rects, ok := atlas["rects"].([]any); ok {
+			for _, raw := range rects {
+				if r, ok := raw.(map[string]any); ok {
+					frame.Atlas.Rects = append(frame.Atlas.Rects, AtlasRect{X: int(num(r["x"])), Y: int(num(r["y"])), Width: int(num(r["width"])), Height: int(num(r["height"])), SourceX: int(num(r["sourceX"])), SourceY: int(num(r["sourceY"]))})
+				}
+			}
+		}
 	}
 	return frame
 }

@@ -7,8 +7,8 @@ const pictures = [
   { id: "carina", name: "Carina nebula", image: "/backgrounds/carina.webp", credit: "ESO · CC BY 4.0 · Cropped, darkened & textured", source: "https://www.eso.org/public/images/eso1208dc/" },
 ];
 const storageKey = "feather.terminalBackground.v2";
-const defaults = { picture: "tokyo", baseColor: "", strength: 34, halftone: true, texture: "dither", amount: 75, size: 1, fade: 82, vignette: 38, saturation: 85, contrast: 112, position: "center", fit: "cover" };
-const ranges = { strength: [0, 80], amount: [0, 100], size: [1, 6], fade: [0, 100], vignette: [0, 100], saturation: [0, 150], contrast: [50, 180] };
+const defaults = { picture: "tokyo", baseColor: "", strength: 34, halftone: true, texture: "dither", amount: 75, size: 1, fade: 82, vignette: 38, saturation: 85, contrast: 112, position: "center", fit: "cover", bleed: false, spread: 72 };
+const ranges = { strength: [0, 80], amount: [0, 100], size: [1, 6], fade: [0, 100], vignette: [0, 100], saturation: [0, 150], contrast: [50, 180], spread: [16, 160] };
 const escape = value => String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 function profile(value = {}) {
@@ -18,6 +18,7 @@ function profile(value = {}) {
   if (["none", ...pictures.map(p => p.id)].includes(value.picture) || /^user:[\w-]+$/.test(value.picture)) clean.picture = value.picture;
   for (const [name, [min, max]] of Object.entries(ranges)) if (Number.isFinite(value[name])) clean[name] = Math.max(min, Math.min(max, value[name]));
   clean.halftone = value.halftone !== false;
+  clean.bleed = value.bleed === true;
   clean.texture = value.texture === "dots" ? "dots" : "dither";
   if (["top", "center", "bottom"].includes(value.position)) clean.position = value.position;
   if (value.fit === "contain") clean.fit = "contain";
@@ -62,10 +63,16 @@ function imageLibrary() {
 export function createBackgroundPicker({ onChange, showSettings, hideSettings }) {
   const panel = document.getElementById("background-panel");
   panel.hidden = true;
+  const menuBackdrop = document.createElement("div");
+  menuBackdrop.className = "terminal-menu-backdrop";
+  menuBackdrop.hidden = true;
+  menuBackdrop.setAttribute("aria-hidden", "true");
+  menuBackdrop.innerHTML = '<div class="terminal-art"></div>';
+  document.body.prepend(menuBackdrop);
   const custom = new Map(), owners = new Map(), sessions = new Map(), geometry = new Map(), regions = new Map(), library = imageLibrary();
-  const effects = createBackgroundEffects(() => onChange());
+  const effects = createBackgroundEffects(() => notify());
   let preferences = { version: 2, workspace: { ...defaults }, sessions: {}, terminals: {} };
-  let snapshot = null, themeBackground = "#1b1c1e", scope = "workspace", returnFocus = null, importVersion = 0, panelSignature = "", legacyImage = "", canRecover = true;
+  let snapshot = null, themeBackground = "#1b1c1e", scope = "workspace", returnFocus = null, importVersion = 0, panelSignature = "", menuSignature = "", legacyImage = "", canRecover = true;
   function restore(saved) {
     if (saved?.version !== 2) return false;
     preferences = { version: 2, workspace: profile(saved.workspace), sessions: {}, terminals: {} };
@@ -92,6 +99,8 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
     <div class="background-custom"><button id="background-upload" type="button">Choose your own…</button><input id="background-file" type="file" accept="image/jpeg,image/png,image/webp,image/avif" multiple hidden></div>
     <div class="background-presets" role="group" aria-label="Effect presets"><span>Look</span><button type="button" data-background-look="reference">Reference</button><button type="button" data-background-look="subtle">Subtle</button><button type="button" data-background-look="clean">Clean</button></div>
     <div class="background-adjustments">${slider("strength", "Image strength")}
+      <label class="background-texture background-bleed"><span><b>Fade into menus</b><small>Let this image softly extend into the surrounding interface.</small></span><input id="background-bleed" type="checkbox" role="switch" aria-controls="background-spread-controls"></label>
+      <div id="background-spread-controls" hidden>${slider("spread", "Fade distance", " px")}</div>
       <label class="background-texture"><span><b>Texture</b><small>Dithered ink or halftone dots.</small></span><input id="background-halftone" type="checkbox" role="switch"></label>
       <details class="background-effects"><summary>Customize effect</summary>
         <label class="background-select-label" for="background-texture">Pattern<select id="background-texture"><option value="dither">Ordered dither</option><option value="dots">Halftone dots</option></select></label>
@@ -133,7 +142,33 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
       if (snapshot?.status?.zoom) regions.delete(pane.id);
     }
   }
-  function notify() { sharedRegions(); onChange(); }
+  function paintArtwork(element, p, base, effect) {
+    element.style.setProperty("--terminal-bg", base);
+    let hex = base.replace(/^#/, ""); if (hex.length === 3) hex = [...hex].map(c => c + c).join("");
+    element.style.setProperty("--terminal-shade-rgb", [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16)).join(" "));
+    element.classList.toggle("terminal-halftone", p.halftone && !effect.processed);
+    element.style.setProperty("--terminal-wallpaper", effect.source ? `url(${JSON.stringify(effect.source)})` : "none");
+    for (const [name, value] of Object.entries({ strength: p.strength / 100, "texture-amount": p.amount / 100, "texture-size": p.size + "px", fade: p.fade / 100, vignette: p.vignette / 100, saturation: p.saturation / 100, contrast: p.contrast / 100, position: p.position, fit: p.fit })) element.style.setProperty("--terminal-wallpaper-" + name, String(value));
+  }
+  function paintMenuBackground() {
+    const pane = focused() || snapshot?.panes?.find(p => p.kind === "term");
+    const p = pane && effective(pane.id), item = p && picture(p);
+    const active = !!(p?.bleed && p.strength && item?.image);
+    menuBackdrop.hidden = !active;
+    document.body.classList.toggle("terminal-menu-background-enabled", active);
+    if (!active) { effects.release("menus"); return; }
+    const region = regions.get(pane.id) || { left: pane.x, top: pane.iy, width: pane.w, height: pane.y + pane.h - pane.iy };
+    const cellW = snapshot.cellW || 8, cellH = snapshot.cellH || 17;
+    const effect = effects.get(item.image, p, "menus");
+    const position = { left: (snapshot.pad || 0) + region.left * cellW, top: (snapshot.pad || 0) + (snapshot.topInset || 0) + region.top * cellH, width: region.width * cellW, height: region.height * cellH };
+    const signature = JSON.stringify([p, themeBackground, effect.source, effect.processed, position]);
+    if (menuSignature === signature) return;
+    menuSignature = signature;
+    paintArtwork(menuBackdrop, p, p.baseColor || themeBackground, effect);
+    menuBackdrop.style.setProperty("--terminal-menu-spread", p.spread + "px");
+    for (const [name, value] of Object.entries(position)) menuBackdrop.style.setProperty(name, value + "px");
+  }
+  function notify() { sharedRegions(); paintMenuBackground(); onChange(); }
   function message(text = "") { el("message").textContent = text; }
   function save() {
     canRecover = false;
@@ -167,6 +202,9 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
     }
     for (const name of ["texture", "position", "fit"]) { el(name).value = p[name]; el(name).disabled = !active; }
     el("halftone").checked = p.halftone; el("halftone").disabled = !active;
+    el("bleed").checked = p.bleed; el("bleed").disabled = !active || scope === "terminal" && !pane;
+    el("spread-controls").hidden = !p.bleed;
+    el("spread").disabled ||= !p.bleed;
     const item = picture(p), credit = el("credit"); credit.textContent = "";
     if (item?.source) {
       const link = document.createElement("a"); link.href = item.source; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = item.credit; credit.appendChild(link);
@@ -234,6 +272,7 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
   });
   for (const name of ["texture", "position", "fit"]) el(name).addEventListener("change", () => change({ [name]: el(name).value }));
   el("halftone").addEventListener("change", () => change({ halftone: el("halftone").checked }));
+  el("bleed").addEventListener("change", () => change({ bleed: el("bleed").checked }));
   el("upload").addEventListener("click", () => el("file").click());
   el("file").addEventListener("change", async () => {
     const files = [...(el("file").files || [])]; el("file").value = ""; if (!files.length) return;
@@ -301,6 +340,7 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
       for (const terminal of s.terminals || []) if (terminal.sessionID) owners.set(terminal.id, terminal.sessionID);
       for (const pane of s.panes || []) owners.set(pane.id, activeSession());
       sharedRegions();
+      paintMenuBackground();
       if (!panel.hidden && contextSignature() !== panelSignature) { importVersion++; render(); }
       // Random session identities prevent old overrides attaching to a new
       // session with the same name, position, or pane number after app restart.
@@ -322,15 +362,10 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
       if (pane.backgroundSignature !== signature) {
         pane.backgroundSignature = signature;
         const card = pane.card;
-        card.style.setProperty("--terminal-bg", base);
-        let hex = base.replace(/^#/, ""); if (hex.length === 3) hex = [...hex].map(c => c + c).join("");
-        card.style.setProperty("--terminal-shade-rgb", [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16)).join(" "));
+        paintArtwork(card, p, base, effect);
         card.classList.toggle("terminal-background-enabled", active);
-        card.classList.toggle("terminal-halftone", p.halftone && !effect.processed);
-        card.style.setProperty("--terminal-wallpaper", active ? `url(${JSON.stringify(effect.source)})` : "none");
         if (tile) card.style.setProperty("--terminal-backdrop-top", (tile.iy - tile.y) * cellH + "px");
         for (const [name, value] of Object.entries(position)) card.style.setProperty("--terminal-wallpaper-" + name, value);
-        for (const [name, value] of Object.entries({ strength: p.strength / 100, "texture-amount": p.amount / 100, "texture-size": p.size + "px", fade: p.fade / 100, vignette: p.vignette / 100, saturation: p.saturation / 100, contrast: p.contrast / 100, position: p.position, fit: p.fit })) card.style.setProperty("--terminal-wallpaper-" + name, String(value));
       }
       return active;
     },

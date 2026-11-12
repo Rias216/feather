@@ -106,7 +106,7 @@ func (d *privateDesktop) ownsWindow(hwnd uintptr) bool {
 	return ok != 0 && member != 0
 }
 
-// Enumerate topmost first, bounded to this session's owned process job.
+// Enumerate owned windows, then apply the desktop's activation order.
 func (d *privateDesktop) windows() []DesktopWindow {
 	list := []DesktopWindow{}
 	windowEnumeration.Lock()
@@ -131,7 +131,7 @@ func (d *privateDesktop) windows() []DesktopWindow {
 	windowEnumeration.Unlock()
 	defer func() { windowEnumeration.Lock(); delete(windowEnumeration.visitors, key); windowEnumeration.Unlock() }()
 	procEnumDesktopWindows.Call(d.handle, windowEnumerationCallback, key)
-	return list
+	return d.stackWindows(list)
 }
 
 func desktopPayload(hwnd uintptr, payload map[string]any) {
@@ -158,11 +158,17 @@ func desktopWindowAction(d *privateDesktop, req Request) error {
 	case "close":
 		postWindowClose(nativeHandle(req.Handle))
 	case "minimize":
-		modUser32.NewProc("ShowWindowAsync").Call(req.Handle, 6)
-	case "", "activate", "restore":
-		setDesktopActive(d.shell, req.Handle)
-		modUser32.NewProc("ShowWindowAsync").Call(req.Handle, 9)
-		procSetWindowPos.Call(req.Handle, 0, 0, 0, 0, 0, 0x0013)
+		return desktopShellWindowCommand(d.shell, req.Handle, 2)
+	case "restore":
+		return desktopShellWindowCommand(d.shell, req.Handle, 1)
+	case "maximize":
+		return desktopShellWindowCommand(d.shell, req.Handle, 3)
+	case "snap-left":
+		return desktopShellWindowCommand(d.shell, req.Handle, 4)
+	case "snap-right":
+		return desktopShellWindowCommand(d.shell, req.Handle, 5)
+	case "", "activate":
+		return desktopShellWindowCommand(d.shell, req.Handle, 9)
 	case "move":
 		if req.Width < 100 || req.Height < 100 || req.Width > 4096 || req.Height > 4096 || req.X < 0 || req.Y < 0 {
 			return fmt.Errorf("window move requires nonnegative x/y and width/height between 100 and 4096")
@@ -172,7 +178,7 @@ func desktopWindowAction(d *privateDesktop, req Request) error {
 		}
 		modUser32.NewProc("RedrawWindow").Call(req.Handle, 0, 0, 0x0081) // invalidate window and all children
 	default:
-		return fmt.Errorf("window property must be activate, restore, minimize, move or close")
+		return fmt.Errorf("window property must be activate, restore, minimize, maximize, snap-left, snap-right, move or close")
 	}
 	return nil
 }
@@ -184,10 +190,7 @@ func desktopFocusedWindow(hwnd uintptr, method string, res map[string]any) {
 	if value, ok := desktopSurfaces.Load(hwnd); ok {
 		d := value.(*privateDesktop)
 		if handle := uintptr(num(res["window"])); handle != 0 && d.ownsWindow(handle) {
-			setDesktopActive(hwnd, handle)
-			if handle != hwnd {
-				procSetWindowPos.Call(handle, 0, 0, 0, 0, 0, 0x0013)
-			}
+			_ = desktopShellWindowCommand(hwnd, handle, 9)
 		}
 	}
 }
@@ -252,6 +255,13 @@ func desktopPointTarget(hwnd uintptr, x, y float64) (uintptr, float64, float64) 
 
 func desktopActivatePoint(hwnd uintptr, x, y float64) {
 	if _, ok := desktopSurfaces.Load(hwnd); !ok {
+		// A click in an individual app preview also selects that window in
+		// its containing desktop, without changing the agent's target app.
+		if value, registered := workerDesktops.Load(hwnd); registered {
+			if desktop := value.(*privateDesktop); desktop.parent != nil {
+				_ = desktopShellWindowCommand(desktop.parent.shell, hwnd, 9)
+			}
+		}
 		return
 	}
 	var bounds rect
@@ -260,10 +270,9 @@ func desktopActivatePoint(hwnd uintptr, x, y float64) {
 		return
 	} // taskbar selects its own app
 	window, _, _ := desktopPointTarget(hwnd, x, y)
-	setDesktopActive(hwnd, window)
-	if window != hwnd {
-		procSetWindowPos.Call(window, 0, 0, 0, 0, 0, 0x0013)
-	}
+	// Host threads belong to the user's input desktop. Dispatch the raise
+	// to the shell on the target desktop so selection also changes Z-order.
+	_ = desktopShellWindowCommand(hwnd, window, 9)
 }
 
 func desktopCursor(root uintptr, cursor *AppPointer) *AppPointer {

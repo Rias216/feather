@@ -14,6 +14,10 @@ func desktopCancelClose(uintptr)                              {}
 func windowClientSize(nativeHandle) (int, int)                { return 0, 0 }
 func constrainDesktopWindows(*privateDesktop, int, int) error { return nil }
 func desktopSetTheme(uintptr, []string) error                 { return fmt.Errorf("desktop themes require Windows") }
+func setDesktopActive(uintptr, uintptr)                       {}
+func (*Manager) serveDesktopShell(*owner, *instanceInternal)  {}
+func refreshDesktopShell(*instanceInternal)                   {}
+func desktopShortcut(uintptr, string) (bool, error)           { return false, nil }
 
 func desktopShellLaunch(context.Context, int, int) (string, []string, error) {
 	return "", nil, fmt.Errorf("desktop sessions require Windows")

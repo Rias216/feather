@@ -4,8 +4,10 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 // A quiet shell on the private desktop. Task buttons remain native accessible
@@ -24,6 +26,9 @@ sealed class DesktopShell : Form {
     delegate bool EnumWindow(IntPtr window,IntPtr state);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window,uint message,IntPtr w,IntPtr l,uint flags,uint timeout,out UIntPtr result);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out WindowRect bounds);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window,StringBuilder text,int count);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window,uint message,IntPtr w,IntPtr l);
@@ -36,6 +41,18 @@ sealed class DesktopShell : Form {
     readonly DesktopBar taskbar=new DesktopBar();
     readonly Timer inventoryTimer=new Timer(),animationTimer=new Timer();
     readonly Dictionary<IntPtr,DesktopTaskButton> buttons=new Dictionary<IntPtr,DesktopTaskButton>();
+    readonly List<IntPtr> taskOrder=new List<IntPtr>(),hiddenTasks=new List<IntPtr>();
+    readonly Dictionary<IntPtr,Rectangle> restoreBounds=new Dictionary<IntPtr,Rectangle>();
+    readonly DesktopTaskButton start=new DesktopTaskButton(null),showDesktop=new DesktopTaskButton(null);
+    readonly ToolTip tips=new ToolTip();
+    readonly List<DesktopLaunchEntry> apps=new List<DesktopLaunchEntry>();
+    readonly JavaScriptSerializer json=new JavaScriptSerializer { MaxJsonLength=65536 };
+    DesktopLauncher launcher;
+    DesktopPopup desktopMenu,windowMenu;
+    IntPtr beforeShowDesktop;
+    IntPtr beforeLauncher;
+    bool launching;
+    readonly Queue<DesktopLaunchEntry> pendingLaunches=new Queue<DesktopLaunchEntry>();
     readonly Label clock=new Label();
     readonly Font clockFont=new Font("Segoe UI",9f);
     readonly Font wordmarkFont=new Font("Segoe UI",9f,FontStyle.Regular);
@@ -53,8 +70,23 @@ sealed class DesktopShell : Form {
         StartPosition=FormStartPosition.Manual;Location=Point.Empty;ClientSize=new Size(width,height);
         BackColor=DesktopPaint.Background;DoubleBuffered=true;
         taskbar.Dock=DockStyle.Bottom;taskbar.Height=TaskbarHeight;
-        taskbar.Paint+=(s,e)=>PaintBrand(e.Graphics);
         taskbar.Invalidated+=(s,e)=>sharedDirty=true;
+        start.Name="desktopStart";start.AccessibleName="Start";start.Text="feather";start.Brand=true;
+        start.Click+=(s,e)=>ToggleLauncher(false);
+        showDesktop.Name="showDesktop";showDesktop.AccessibleName="Show desktop";showDesktop.Text="";
+        showDesktop.Click+=(s,e)=>ToggleDesktop();
+        foreach(var button in new[]{start,showDesktop}) { button.Invalidated+=(s,e)=>sharedDirty=true;taskbar.Controls.Add(button); }
+        tips.SetToolTip(start,"Start · Ctrl+Esc");tips.SetToolTip(showDesktop,"Show desktop · Win+D");
+        desktopMenu=new DesktopPopup("DesktopMenu");
+        desktopMenu.Add("Files",()=>Launch("files","",null));
+        desktopMenu.Add("Text editor",()=>Launch("editor","",null));
+        desktopMenu.Add("Run application…",()=>ToggleLauncher(true));
+        desktopMenu.Add("Show desktop",()=>ToggleDesktop());
+        desktopMenu.Add("Cascade windows",()=>CascadeWindows());
+        desktopMenu.Add("Refresh",()=>{RefreshWindows();Invalidate(true);});
+        MouseUp+=(s,e)=>{if(e.Button==MouseButtons.Right) ShowDesktopMenu(e.Location);};
+        taskbar.MouseUp+=(s,e)=>{if(e.Button==MouseButtons.Right) ShowDesktopMenu(PointToClient(taskbar.PointToScreen(e.Location)));};
+        taskbar.MouseDown+=(s,e)=>{if(launcher!=null) launcher.Hide();};
         clock.Font=clockFont;clock.ForeColor=DesktopPaint.Muted;
         clock.BackColor=Color.Transparent;clock.TextAlign=ContentAlignment.MiddleRight;clock.TabStop=false;
         taskbar.Controls.Add(clock);Controls.Add(taskbar);
@@ -65,8 +97,9 @@ sealed class DesktopShell : Form {
             foreach(var button in buttons.Values) if(button.Animating) { button.Invalidate();moving=true; }
             if(!moving) animationTimer.Stop();
         };
-        Shown+=(s,e)=>{ SetWindowPos(Handle,new IntPtr(1),0,0,0,0,0x0013);RefreshWindows(); };
+        Shown+=(s,e)=>{ SetProp(Handle,"Feather.Shell",new IntPtr(1));SetProp(Handle,"Feather.ActiveWindow",Handle);SetWindowPos(Handle,new IntPtr(1),0,0,0,0,0x0013);RefreshWindows(); };
         FormClosing+=(s,e)=>{
+            if(launcher!=null) launcher.Hide();
             RefreshWindows(false);
             if(visibleWindows>0) {
                 e.Cancel=true;
@@ -99,17 +132,55 @@ sealed class DesktopShell : Form {
             int x=ClientSize.Width/2,y=(ClientSize.Height-TaskbarHeight)/2;
             DesktopPaint.Feather(e.Graphics,x-14,y-36,28,DesktopPaint.Accent);
             TextRenderer.DrawText(e.Graphics,"A little room to work.",wordmarkFont,new Rectangle(x-180,y+10,360,26),DesktopPaint.Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(e.Graphics,"Open Start to launch an app or browse your files.",wordmarkFont,new Rectangle(x-220,y+42,440,26),DesktopPaint.Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.NoPadding);
         }
     }
 
     protected override void OnResize(EventArgs e) { base.OnResize(e);sharedDirty=true;Invalidate(); }
     protected override void OnInvalidated(InvalidateEventArgs e) { sharedDirty=true;base.OnInvalidated(e); }
-    void PaintBrand(Graphics g) {
-        g.SmoothingMode=SmoothingMode.AntiAlias;
-        DesktopPaint.Feather(g,17,15,18,DesktopPaint.Accent);
-        TextRenderer.DrawText(g,"feather",wordmarkFont,new Rectangle(43,10,66,28),DesktopPaint.Muted,TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.PreserveGraphicsTranslateTransform|TextFormatFlags.PreserveGraphicsClipping);
-    }
     protected override void WndProc(ref Message message) {
+        if(message.Msg==0x004a) {
+            try {
+                var packet=(DesktopBridge.CopyPacket)Marshal.PtrToStructure(message.LParam,typeof(DesktopBridge.CopyPacket));
+                if(packet.Tag.ToInt64()!=DesktopBridge.Tag || packet.Size<2 || packet.Size>131072 || packet.Data==IntPtr.Zero) return;
+                var value=json.Deserialize<Dictionary<string,object>>(Marshal.PtrToStringUni(packet.Data,(int)packet.Size/2).TrimEnd('\0'));
+                if(value.ContainsKey("kind") && message.WParam==IntPtr.Zero) {
+                    string kind=Convert.ToString(value["kind"]);
+                    if(kind=="catalog") {
+                        apps.Clear();
+                        foreach(var entry in (System.Collections.IEnumerable)value["apps"]) {
+                            var item=(Dictionary<string,object>)entry;
+                            var app=new DesktopLaunchEntry { Name=Convert.ToString(item["name"]),Path=Convert.ToString(item["path"]),Args=new string[0] };
+                            if(item.ContainsKey("args")) { var args=new List<string>();foreach(var a in (System.Collections.IEnumerable)item["args"]) args.Add(Convert.ToString(a));app.Args=args.ToArray(); }
+                            apps.Add(app);
+                        }
+                        if(launcher!=null) launcher.SetApps(apps);
+                    } else if(kind=="result") {
+                        launching=false;
+                        string error=Convert.ToString(value["error"]);
+                        if(launcher!=null) launcher.SetStatus(error,false);
+                        if(error.Length>0) { if(launcher==null || !launcher.Visible) ToggleLauncher(false);launcher.SetStatus(error,false); }
+                        if(pendingLaunches.Count>0) {var next=pendingLaunches.Dequeue();Launch(next.Name,next.Path,next.Args);}
+                    }
+                } else if(message.WParam!=IntPtr.Zero && Owned(message.WParam)) {
+                    string action=Convert.ToString(value["action"]),path=value.ContainsKey("path")?Convert.ToString(value["path"]):"";
+                    if(action=="editor" || action=="files" || action=="launch") {
+                        var args=new List<string>();if(value.ContainsKey("args")) foreach(var a in (System.Collections.IEnumerable)value["args"]) args.Add(Convert.ToString(a));
+                        message.Result=Launch(action,path,args.ToArray())?new IntPtr(1):IntPtr.Zero;return;
+                    }
+                }
+                message.Result=new IntPtr(1);
+            } catch(Exception ex) { Console.Error.WriteLine("Desktop message: "+ex.Message); }
+            return;
+        }
+        if(message.Msg==0x8015) { Shortcut(message.WParam.ToInt32());message.Result=new IntPtr(1);return; }
+        if(message.Msg==0x8016) {
+            if(launcher!=null && launcher.Visible && message.WParam!=launcher.Handle) launcher.Hide();
+            if(desktopMenu.Visible && message.WParam!=desktopMenu.Handle) desktopMenu.Hide();
+            if(windowMenu!=null && windowMenu.Visible && message.WParam!=windowMenu.Handle) windowMenu.Hide();
+            return;
+        }
+        if(message.Msg==0x8017) { if(Owned(message.WParam)) WindowAction(message.WParam,message.LParam.ToInt32());message.Result=new IntPtr(1);return; }
         if(message.Msg==0x0024 && message.LParam!=IntPtr.Zero) {
             base.WndProc(ref message);
             var limits=(WindowLimits)Marshal.PtrToStructure(message.LParam,typeof(WindowLimits));
@@ -126,7 +197,8 @@ sealed class DesktopShell : Form {
                 if(sharedDirty) using(var g=Graphics.FromImage(sharedFrame.Image(ClientSize.Width,ClientSize.Height))) {
                     var e=new PaintEventArgs(g,ClientRectangle);OnPaintBackground(e);OnPaint(e);
                     g.TranslateTransform(0,ClientSize.Height-TaskbarHeight);
-                    taskbar.PaintBackground(g);PaintBrand(g);
+                    taskbar.PaintBackground(g);
+                    foreach(var button in new[]{start,showDesktop}) { var state=g.Save();g.TranslateTransform(button.Left,button.Top);button.PaintTask(g);g.Restore(state); }
                     foreach(var button in buttons.Values) {
                         var state=g.Save();g.TranslateTransform(button.Left,button.Top);button.PaintTask(g);g.Restore(state);
                     }
@@ -152,6 +224,8 @@ sealed class DesktopShell : Form {
             DesktopPaint.Background=colors[0];DesktopPaint.Surface=colors[1];DesktopPaint.Text=colors[2];DesktopPaint.Muted=colors[3];DesktopPaint.Accent=colors[4];
             BackColor=colors[0];taskbar.BackColor=colors[1];clock.ForeColor=colors[3];
             foreach(var button in buttons.Values) button.ApplyTheme();
+            start.ApplyTheme();showDesktop.ApplyTheme();
+            if(launcher!=null) launcher.ApplyTheme();
             if(wallpaper!=null) { wallpaper.Dispose();wallpaper=null; }
             Invalidate(true);return;
         }
@@ -161,6 +235,8 @@ sealed class DesktopShell : Form {
         if(disposing && !released) {
             released=true;
             inventoryTimer.Dispose();animationTimer.Dispose();
+            tips.Dispose();desktopMenu.Dispose();if(windowMenu!=null) windowMenu.Dispose();
+            if(launcher!=null) launcher.Dispose();
             foreach(var button in buttons.Values) button.Dispose();buttons.Clear();
             if(wallpaper!=null) { wallpaper.Dispose();wallpaper=null; }
             if(sharedFrame!=null) { sharedFrame.Dispose();sharedFrame=null; }
@@ -170,7 +246,8 @@ sealed class DesktopShell : Form {
     }
 
     void LayoutTasks() {
-        clock.SetBounds(Math.Max(0,taskbar.Width-94),4,72,40);
+        start.SetBounds(9,7,108,34);showDesktop.SetBounds(Math.Max(0,taskbar.Width-23),7,16,34);
+        clock.SetBounds(Math.Max(0,taskbar.Width-114),4,72,40);
         int available=Math.Max(44,taskbar.Width-236),count=Math.Max(1,buttons.Count);
         int width=Math.Min(180,Math.Max(44,(available-(count-1)*6)/count));
         int used=buttons.Count*(width+6)-6;
@@ -180,7 +257,11 @@ sealed class DesktopShell : Form {
 
     void RefreshActive() {
         var active=GetProp(Handle,"Feather.ActiveWindow");
-        foreach(var entry in buttons) if(entry.Value.SelectWindow(entry.Key==active)) animationTimer.Start();
+        foreach(var entry in buttons) {
+            bool selected=entry.Key==active;
+            for(var owner=GetWindow(active,4);!selected && owner!=IntPtr.Zero;owner=GetWindow(owner,4)) selected=owner==entry.Key;
+            if(entry.Value.SelectWindow(selected && !IsIconic(entry.Key))) animationTimer.Start();
+        }
     }
 
     void RefreshWindows(bool allowClose=true) {
@@ -205,6 +286,10 @@ sealed class DesktopShell : Form {
                 int y=Math.Min(Math.Max(0,bounds.Top),ClientSize.Height-TaskbarHeight-height);
                 if(SetWindowPos(h,IntPtr.Zero,x,y,width,height,0x0014)) RemoveProp(h,"Feather.FitOnRestore");
             }
+            // Windows still knows the host monitor's work area. An app can
+            // reapply that geometry after restoring itself asynchronously.
+            if(!IsIconic(h) && IsZoomed(h) && (bounds.Left!=0 || bounds.Top!=0 || bounds.Right!=WorkArea.Width || bounds.Bottom!=WorkArea.Height))
+                SetWindowPos(h,IntPtr.Zero,0,0,WorkArea.Width,WorkArea.Height,0x0014);
             // A modal may be the only visible window while its owner is
             // hidden. It still needs user input even though it has no separate
             // taskbar button; never close its job based on button count alone.
@@ -221,17 +306,182 @@ sealed class DesktopShell : Form {
                 } catch(ArgumentException) {} catch(System.IO.IOException) {} catch(ExternalException) {}
                 button=new DesktopTaskButton(icon);
                 button.Invalidated+=(s,e)=>sharedDirty=true;
-                button.Click+=(s,e)=>{ closing=false;SetProp(Handle,"Feather.ActiveWindow",h);ShowWindowAsync(h,9);SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x0013);RefreshActive(); };
-                buttons[h]=button;taskbar.Controls.Add(button);changed=true;
+                button.Click+=(s,e)=>{
+                    closing=false;
+                    var active=GetProp(Handle,"Feather.ActiveWindow");
+                    if(!IsIconic(h) && IsWindowEnabled(h) && active==h) WindowAction(h,2);else Activate(h);
+                };
+                button.MouseUp+=(s,e)=>{ if(e.Button==MouseButtons.Right) ShowWindowMenu(h,button,e.Location); };
+                buttons[h]=button;taskOrder.Add(h);taskbar.Controls.Add(button);changed=true;
             }
             CloseHandle(process);
-            if(button.Text!=text.ToString()) { button.Text=text.ToString();button.AccessibleName=button.Text; }return true;
+            if(button.Text!=text.ToString()) { button.Text=text.ToString();button.AccessibleName=button.Text;tips.SetToolTip(button,button.Text); }return true;
         },IntPtr.Zero);
-        foreach(var h in new List<IntPtr>(buttons.Keys)) if(!live.Contains(h)) { taskbar.Controls.Remove(buttons[h]);buttons[h].Dispose();buttons.Remove(h);changed=true; }
-        string time=DateTime.Now.ToString("HH:mm");if(clock.Text!=time) { clock.Text=time;sharedDirty=true; }
+        foreach(var h in new List<IntPtr>(buttons.Keys)) if(!live.Contains(h)) { taskbar.Controls.Remove(buttons[h]);buttons[h].Dispose();buttons.Remove(h);taskOrder.Remove(h);hiddenTasks.Remove(h);restoreBounds.Remove(h);changed=true; }
+        string time=DateTime.Now.ToString("HH:mm");if(clock.Text!=time) { clock.Text=time;tips.SetToolTip(clock,DateTime.Now.ToString("dddd, d MMMM yyyy"));sharedDirty=true; }
         if(changed) { LayoutTasks();Invalidate(); }
         RefreshActive();
         if(allowClose && closing && visibleWindows==0) { closing=false;Close(); }
+    }
+
+    bool Owned(IntPtr window) {
+        uint pid;GetWindowThreadProcessId(window,out pid);
+        var process=OpenProcess(0x1000,false,pid);bool member=false;
+        if(process!=IntPtr.Zero) { IsProcessInJob(process,job,out member);CloseHandle(process); }
+        return member;
+    }
+    Rectangle WorkArea { get { return new Rectangle(0,0,ClientSize.Width,ClientSize.Height-TaskbarHeight); } }
+    void Activate(IntPtr window) {
+        if(!Owned(window)) return;
+        if(launcher!=null && window!=launcher.Handle) launcher.Hide();
+        if(window!=desktopMenu.Handle) desktopMenu.Hide();if(windowMenu!=null && window!=windowMenu.Handle) windowMenu.Hide();
+        if(IsIconic(window)) ShowWindowAsync(window,9);
+        if(!IsWindowEnabled(window)) { var popup=GetWindow(window,6);if(popup!=IntPtr.Zero) window=popup; }
+        SetProp(Handle,"Feather.ActiveWindow",window);
+        // Raise on this private desktop's UI thread, keeping the wallpaper
+        // behind the apps even when it or an owned popup receives the click.
+        SetWindowPos(Handle,new IntPtr(1),0,0,0,0,0x0013);
+        if(window!=Handle) SetWindowPos(window,IntPtr.Zero,0,0,0,0,0x0013);
+        RefreshActive();
+    }
+    void RememberBounds(IntPtr window) {
+        if(restoreBounds.ContainsKey(window)) return;
+        WindowRect b;if(GetWindowRect(window,out b)) restoreBounds[window]=Rectangle.FromLTRB(b.Left,b.Top,b.Right,b.Bottom);
+    }
+    void WindowAction(IntPtr window,int action) {
+        // 1 restore, 2 minimize, 3 maximize, 4/5 snap, 6 close, 7 restore/down,
+        // 8 clear the snap geometry when the user manually resizes a window,
+        // 9 activate without changing restored/maximized geometry.
+        if(action==9) {Activate(window);return;}
+        if(action==6) { PostMessage(window,0x0010,IntPtr.Zero,IntPtr.Zero);return; }
+        if(action==8) { restoreBounds.Remove(window);RemoveProp(window,"Feather.Snapped");return; }
+        if(action==7) action=IsZoomed(window) || restoreBounds.ContainsKey(window)?1:2;
+        if(action==2) {
+            ShowWindowAsync(window,6);
+            SetProp(Handle,"Feather.ActiveWindow",Handle);
+            foreach(var h in taskOrder) if(h!=window && !IsIconic(h)) { Activate(h);break; }
+            RefreshActive();return;
+        }
+        if(action>=3 && action<=5 && !IsWindowEnabled(window)) { Activate(window);return; }
+        UIntPtr ignored;
+        if(action==1) {
+            SendMessageTimeout(window,0x0112,new IntPtr(0xf120),IntPtr.Zero,2,250,out ignored);
+            Rectangle b;
+            if(restoreBounds.TryGetValue(window,out b)) {
+                b.Width=Math.Min(b.Width,WorkArea.Width);b.Height=Math.Min(b.Height,WorkArea.Height);
+                b.X=Math.Min(Math.Max(0,b.X),WorkArea.Width-b.Width);b.Y=Math.Min(Math.Max(0,b.Y),WorkArea.Height-b.Height);
+                SetWindowPos(window,IntPtr.Zero,b.X,b.Y,b.Width,b.Height,0x0014);restoreBounds.Remove(window);
+            }
+            RemoveProp(window,"Feather.Snapped");Activate(window);return;
+        }
+        if(action>=3 && action<=5) {
+            RememberBounds(window);
+            SendMessageTimeout(window,0x0112,new IntPtr(action==3?0xf030:0xf120),IntPtr.Zero,2,250,out ignored);
+            var b=WorkArea;
+            if(action!=3) { int half=b.Width/2;b.X=action==4?0:half;b.Width=action==4?half:b.Width-half;SetProp(window,"Feather.Snapped",new IntPtr(action)); }
+            else RemoveProp(window,"Feather.Snapped");
+            SetWindowPos(window,IntPtr.Zero,b.X,b.Y,b.Width,b.Height,0x0014);Activate(window);
+        }
+    }
+    void ToggleDesktop() {
+        if(launcher!=null) launcher.Hide();
+        desktopMenu.Hide();if(windowMenu!=null) windowMenu.Hide();
+        if(hiddenTasks.Count>0) { RestoreDesktop();return; }
+        beforeShowDesktop=GetProp(Handle,"Feather.ActiveWindow");
+        foreach(var h in taskOrder) if(!IsIconic(h) && IsWindowEnabled(h)) { hiddenTasks.Add(h);ShowWindowAsync(h,6); }
+        SetProp(Handle,"Feather.ActiveWindow",Handle);RefreshActive();
+    }
+    void RestoreDesktop() {
+        foreach(var h in hiddenTasks) if(buttons.ContainsKey(h) && IsIconic(h)) ShowWindowAsync(h,9);
+        hiddenTasks.Clear();if(buttons.ContainsKey(beforeShowDesktop)) Activate(beforeShowDesktop);RefreshActive();
+    }
+    void CascadeWindows() {
+        int i=0;foreach(var h in taskOrder) {
+            if(!IsWindowEnabled(h)) continue;
+            WindowAction(h,1);int offset=24*(i++%6),width=Math.Max(240,WorkArea.Width-200),height=Math.Max(160,WorkArea.Height-180);
+            SetWindowPos(h,IntPtr.Zero,32+offset,24+offset,width,height,0x0014);
+        }
+    }
+    void ShowWindowMenu(IntPtr window,Control control,Point point) {
+        if(windowMenu!=null) windowMenu.Dispose();windowMenu=new DesktopPopup("DesktopWindowMenu");
+        string[] labels={"Restore","Minimize","Maximize","Snap left","Snap right","Close"};
+        for(int i=0;i<labels.Length;i++) { int action=i+1;windowMenu.Add(labels[i],()=>WindowAction(window,action)); }
+        var origin=PointToClient(control.PointToScreen(Point.Empty));ShowPopup(windowMenu,new Point(origin.X+point.X,origin.Y-windowMenu.Height));
+    }
+    void ShowDesktopMenu(Point point) {
+        if(launcher!=null) launcher.Hide();
+        ShowPopup(desktopMenu,point);
+    }
+    void ShowPopup(DesktopPopup menu,Point point) {
+        var size=menu.Size;
+        point.X=Math.Max(0,Math.Min(point.X,WorkArea.Width-size.Width));point.Y=Math.Max(0,Math.Min(point.Y,WorkArea.Height-size.Height));
+        var previous=GetProp(Handle,"Feather.ActiveWindow");
+        if(menu.Tag==null) {
+            menu.VisibleChanged+=(s,e)=>{if(!menu.Visible && GetProp(Handle,"Feather.ActiveWindow")==menu.Handle) SetProp(Handle,"Feather.ActiveWindow",(IntPtr)menu.Tag);};
+        }
+        menu.Tag=previous;menu.ShowAt(this,PointToScreen(point));
+        // Showing an owned WinForms popup may raise its wallpaper owner.
+        // Keep the shell behind the apps while its menu stays above them.
+        SetWindowPos(Handle,new IntPtr(1),0,0,0,0,0x0013);SetWindowPos(menu.Handle,IntPtr.Zero,0,0,0,0,0x0013);SetProp(Handle,"Feather.ActiveWindow",menu.Handle);
+    }
+    void ToggleLauncher(bool run) {
+        desktopMenu.Hide();if(windowMenu!=null) windowMenu.Hide();
+        if(launcher==null || launcher.IsDisposed) {
+            launcher=new DesktopLauncher((action,path,args)=>Launch(action,path,args));launcher.SetApps(apps);
+            launcher.FormClosed+=(s,e)=>launcher=null;
+            launcher.VisibleChanged+=(s,e)=>{
+                if(launcher!=null && !launcher.Visible && GetProp(Handle,"Feather.ActiveWindow")==launcher.Handle) {
+                    SetProp(Handle,"Feather.ActiveWindow",Owned(beforeLauncher)?beforeLauncher:Handle);RefreshActive();
+                }
+            };
+        }
+        if(launcher.Visible && !run) { launcher.Hide();return; }
+        if(!launcher.Visible) beforeLauncher=GetProp(Handle,"Feather.ActiveWindow");
+        launcher.SetStatus(launching?"Opening application…":"",launching);
+        launcher.Size=new Size(Math.Min(400,ClientSize.Width-24),Math.Min(470,WorkArea.Height-16));
+        launcher.Location=new Point(10,WorkArea.Height-launcher.Height-8);launcher.Show(this);
+        SetWindowPos(launcher.Handle,IntPtr.Zero,0,0,0,0,0x0013);SetProp(Handle,"Feather.ActiveWindow",launcher.Handle);
+        launcher.SelectSearch(run);SetWindowPos(Handle,new IntPtr(1),0,0,0,0,0x0013);SetWindowPos(launcher.Handle,IntPtr.Zero,0,0,0,0,0x0013);RefreshActive();
+    }
+    bool Launch(string action,string path,string[] args) {
+        desktopMenu.Hide();if(windowMenu!=null) windowMenu.Hide();
+        if(launching) {
+            if(pendingLaunches.Count>=8) return false;
+            pendingLaunches.Enqueue(new DesktopLaunchEntry {Name=action,Path=path,Args=args});return true;
+        }
+        launching=true;
+        if(launcher!=null) { launcher.SetStatus("Opening application…",true);launcher.Hide(); }
+        Console.WriteLine("@feather-shell:"+json.Serialize(new { action=action,path=path,args=args??new string[0] }));Console.Out.Flush();
+        return true;
+    }
+    void Shortcut(int command) {
+        RefreshWindows(false);
+        var active=GetProp(Handle,"Feather.ActiveWindow");
+        switch(command) {
+        case 1:case 2:
+            if(taskOrder.Count==0) return;
+            int index=taskOrder.IndexOf(active);
+            if(index<0) for(int i=0;i<taskOrder.Count;i++) if(GetWindow(active,4)==taskOrder[i]) index=i;
+            int next=(index+(command==1?1:taskOrder.Count-1)+taskOrder.Count)%taskOrder.Count;Activate(taskOrder[next]);return;
+        case 3:ToggleDesktop();return;
+        case 4:Launch("files","",null);return;
+        case 5:ToggleLauncher(true);return;
+        case 10:if(hiddenTasks.Count==0) ToggleDesktop();return;
+        case 11:RestoreDesktop();return;
+        case 12:ToggleLauncher(false);return;
+        case 13:
+            if(launcher!=null && launcher.Visible) { launcher.Hide();SetProp(Handle,"Feather.ActiveWindow",Handle);return; }
+            if(active!=Handle && Owned(active)) {
+                if(!IsWindowEnabled(active)) {var popup=GetWindow(active,6);if(popup!=IntPtr.Zero) active=popup;}
+                WindowAction(active,6);
+            }
+            return;
+        }
+        if(active==Handle || !Owned(active)) return;
+        if(command==6) WindowAction(active,4);
+        if(command==7) WindowAction(active,5);
+        if(command==8) WindowAction(active,3);
+        if(command==9) WindowAction(active,7);
     }
 }
 
@@ -294,6 +544,7 @@ sealed class DesktopBar : Panel {
 }
 
 sealed class DesktopTaskButton : Button {
+    internal bool Brand;
     readonly Bitmap appIcon;
     bool selected,hovered;
     double started,from;
@@ -335,7 +586,8 @@ sealed class DesktopTaskButton : Button {
             using(var border=new Pen(Color.FromArgb((int)(8+blend*11),DesktopPaint.Muted))) g.DrawPath(border,pill);
         }
         int iconX=Width<100?(Width-20)/2:12;
-        if(appIcon!=null) g.DrawImage(appIcon,new Rectangle(iconX,7,18,18));
+        if(Brand) DesktopPaint.Feather(g,13,8,20,DesktopPaint.Accent);
+        else if(appIcon!=null) g.DrawImage(appIcon,new Rectangle(iconX,7,18,18));
         else using(var pen=new Pen(DesktopPaint.Muted,1.3f)) { g.DrawRectangle(pen,iconX+2,9,16,14);g.DrawLine(pen,iconX+2,13,iconX+18,13); }
         if(Width>=100) {
             // GDI TextRenderer can lose the nested taskbar/button translation

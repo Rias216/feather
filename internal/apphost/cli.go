@@ -25,7 +25,8 @@ const AppHelp = `feather app [--connection FILE] [--app ID] <command>
     rename-session ID NAME rename a saved desktop
     delete-session ID --confirm permanently delete a stopped saved desktop
     windows                list an owned desktop's windows and app IDs
-    window HWND [activate|restore|minimize|close] manage a desktop window
+    window HWND [activate|restore|minimize|maximize|snap-left|snap-right|close]
+                          manage a desktop window
     launch [--package DIR] [--overview] [--ready TARGET] [--text] PATH [ARGS...]
                           start in App Lab; --overview waits for compact controls
                           --desktop ID opens the app in a shared desktop
@@ -251,7 +252,7 @@ func CLI(args []string) error {
 		}
 	case "window":
 		if len(args) < 2 || len(args) > 3 {
-			return fmt.Errorf("window requires HWND and optional activate|restore|minimize|close")
+			return fmt.Errorf("window requires HWND and optional activate|restore|minimize|maximize|snap-left|snap-right|close")
 		}
 		h, err := strconv.ParseUint(strings.TrimPrefix(args[1], "hwnd:"), 10, 64)
 		if err != nil || h == 0 {

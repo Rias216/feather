@@ -16,7 +16,7 @@ using System.Windows.Automation;
 [assembly: System.Reflection.AssemblyProduct("feather")]
 [assembly: System.Reflection.AssemblyCompany("Rias216")]
 
-public static class FeatherNativeHost {
+public static partial class FeatherNativeHost {
 	// Match the GUI process's Windows shell identity before creating UIA objects.
 	[DllImport("shell32.dll", CharSet=CharSet.Unicode)] static extern int SetCurrentProcessExplicitAppUserModelID(string id);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr OpenDesktop(string name, uint flags, bool inherit, uint access);
@@ -29,6 +29,8 @@ public static class FeatherNativeHost {
     static bool PrivateDesktop;
     static List<IntPtr> ScopeWindows=new List<IntPtr>();
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int count);
+    delegate bool ChildVisitor(IntPtr window,IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window,ChildVisitor visitor,IntPtr parameter);
     [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int GetWindowStyle(IntPtr window,int index);
     [DllImport("user32.dll", SetLastError=true)] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
@@ -57,9 +59,6 @@ public static class FeatherNativeHost {
     [DllImport("user32.dll")] static extern int FillRect(IntPtr dc,ref Rect rect,IntPtr brush);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window,uint attribute,out Rect bounds,int size);
     [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, uint operation);
-    [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, int sourceWidth, int sourceHeight, uint operation);
-    [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr dc, int mode);
-    [DllImport("gdi32.dll")] static extern bool SetBrushOrgEx(IntPtr dc, int x, int y, IntPtr previous);
     [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
     [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr value);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr value);
@@ -98,11 +97,40 @@ public static class FeatherNativeHost {
         }
         return list;
     }
-    static int[] CapturePixels, PreviousPixels;
+    static int[] CapturePixels, PreviousPixels, AtlasPixels;
+    static readonly PreviewResizer Resizer=new PreviewResizer();
+    static readonly PreviewDamage Damage=new PreviewDamage();
+    static readonly PreviewDamage NativeDamage=new PreviewDamage();
+    static int[] NativePixels,PreviousNativePixels;
+    static string NativeSettings;
     static string CaptureSettings, CaptureRevision;
     static long CaptureSequence;
     static readonly ImageCodecInfo JpegCodec = FindJpegCodec();
     static readonly FastPng PngEncoder = new FastPng();
+    static readonly string CaptureMethod=Environment.GetEnvironmentVariable("FEATHER_APP_CAPTURE_METHOD") ?? "auto";
+    // Only the disposable capture worker's own threads receive the boost.
+    // Hosted applications, UIA/input workers and the machine's policy are unchanged.
+    static readonly bool PrioritizeCapture=Environment.GetEnvironmentVariable("FEATHER_APP_CAPTURE_PRIORITY")!="normal";
+    static bool RenderWindow(IntPtr window,IntPtr dc) { return PrintWindow(window,dc,WindowCaptureFlags(window)); }
+    static uint WindowCaptureFlags(IntPtr window) {
+        // Classic WinForms can paint without a compositor wait. Embedded GPU
+        // controls and unknown providers retain full-content rendering; a
+        // successful classic print can otherwise return a frozen/blank client.
+        var name=new StringBuilder(256);GetClassName(window,name,name.Capacity);
+        bool classic=name.ToString().StartsWith("WindowsForms10.",StringComparison.Ordinal);
+        if(classic && CaptureMethod=="auto") {
+            if((GetWindowStyle(window,-20)&0x00200000)!=0) classic=false;
+            else EnumChildWindows(window,(child,parameter)=>{
+                var kind=new StringBuilder(256);GetClassName(child,kind,kind.Capacity);
+                string value=kind.ToString();
+                if(value.StartsWith("Chrome_",StringComparison.Ordinal) || value.StartsWith("HwndWrapper[",StringComparison.Ordinal) ||
+                    value.StartsWith("WebView",StringComparison.OrdinalIgnoreCase) || value=="Internet Explorer_Server" ||
+                    value=="Intermediate D3D Window" || (GetWindowStyle(child,-20)&0x00200000)!=0) classic=false;
+                return classic;
+            },IntPtr.Zero);
+        }
+        return CaptureMethod=="print" || CaptureMethod=="auto" && classic?0u:2u;
+    }
     static ImageCodecInfo FindJpegCodec() {
         foreach(var codec in ImageCodecInfo.GetImageEncoders()) if(codec.MimeType=="image/jpeg") return codec;
         throw new InvalidOperationException("JPEG encoder unavailable");
@@ -168,8 +196,9 @@ public static class FeatherNativeHost {
     // PrintWindow is synchronous. Capture runs in a separate disposable worker
     // process, so the harness can enforce a deadline without wedging native UIA.
     static Dictionary<string,object> Capture(Dictionary<string,object> r) {
+        if(PrioritizeCapture && Thread.CurrentThread.Priority!=ThreadPriority.AboveNormal)Thread.CurrentThread.Priority=ThreadPriority.AboveNormal;
         var clock=Stopwatch.StartNew();
-        double renderMs=0;
+        double renderMs=0,sourceMs=0,sourceAgeMs=0,providerMs=0,shadowMs=0;
         IntPtr window=new IntPtr(N(r,"hwnd")); Rect client;
         if (!GetClientRect(window,out client)) throw new InvalidOperationException("window unavailable for preview");
         int width=client.Right-client.Left,height=client.Bottom-client.Top;
@@ -181,7 +210,12 @@ public static class FeatherNativeHost {
         int quality=(int)N(r,"quality");if(quality<=0 || quality>100)quality=60;
         int outWidth=(int)N(r,"maxWidth"); if(outWidth<=0 || outWidth>width)outWidth=width;
         int outHeight=Math.Max(1,height*outWidth/width);
+        int cropX=origin.X-bounds.Left,cropY=origin.Y-bounds.Top;
+        if(cropX<0 || cropY<0 || cropX+width>outerWidth || cropY+height>outerHeight) throw new InvalidOperationException(String.Format("app changed size during preview: client {0}x{1} at {2},{3}, outer {4}x{5}",width,height,cropX,cropY,outerWidth,outerHeight));
         bool delta=S(r,"delta").Equals("True",StringComparison.OrdinalIgnoreCase);
+        bool streaming=delta && S(r,"streaming").Equals("True",StringComparison.OrdinalIgnoreCase);
+        var layers=DesktopWindows(r);
+        PrunePreviewSources(window,layers);
         var full=CaptureBitmap(ref CaptureOuter,outerWidth,outerHeight);
         var outputSurface=outWidth==width ? CaptureBitmap(ref CaptureClient,width,height) : CaptureBitmap(ref CaptureScaled,outWidth,outHeight);
         var resized=outputSurface.Image;
@@ -200,13 +234,16 @@ public static class FeatherNativeHost {
                     ShellFrame=new DesktopFrameBuffer(window,false);
                 }
                 ShellFrame.CopyTo(full.Pixels,outerWidth,outerHeight);
-            } else if(!PrintWindow(window,full.DC,2)) throw new InvalidOperationException("app cannot render preview");
+            } else {
+                var providerClock=Stopwatch.StartNew();
+                if(!RenderPreviewSource(window,full,outerWidth,outerHeight,streaming,ref sourceMs,ref sourceAgeMs)) throw new InvalidOperationException("app cannot render preview");
+                providerMs+=providerClock.Elapsed.TotalMilliseconds;
+            }
         }
         finally { RestoreDC(full.DC,saved); }
         // A private desktop is not the input desktop, so a screen BitBlt would
         // capture the human's screen. Composite only the job-owned windows
-        // supplied by the manager, in their real desktop stacking order.
-        var layers=DesktopWindows(r);
+        // supplied by the manager, in the desktop's activation order.
         PruneDesktopLayers(layers);
         for(int i=layers.Count-1;i>=0;i--) {
             Rect layerBounds;
@@ -219,19 +256,18 @@ public static class FeatherNativeHost {
             bool rendered;
             try {
                 // Classic windows can omit their class background from
-                // PrintWindow on a non-input desktop. Ask for the complete
-                // native print pass first; GPU apps then supply their pixels.
+                // PrintWindow on a non-input desktop. Reproduce system-color
+                // class brushes before asking the app for its pixels.
                 var background=IntPtr.Size==8?GetClassLong64(layers[i],-10):GetClassLong32(layers[i],-10);
                 if(background.ToInt64()>0 && background.ToInt64()<=32) {
                     // A system-color class brush is directly reproducible.
                     // Supply the omitted class background without asking the
                     // app to repaint all its controls twice per capture.
                     var area=new Rect { Right=lw,Bottom=lh };FillRect(layer.DC,ref area,background);
-                } else {
-                    UIntPtr printed;
-                    SendPointerTimeout(layers[i],0x0317,layer.DC,new IntPtr(0x1e),2,500,out printed);
                 }
-                rendered=PrintWindow(layers[i],layer.DC,2);
+                var providerClock=Stopwatch.StartNew();
+                rendered=RenderPreviewSource(layers[i],layer,lw,lh,streaming,ref sourceMs,ref sourceAgeMs);
+                providerMs+=providerClock.Elapsed.TotalMilliseconds;
             }
             finally { RestoreDC(layer.DC,layerState); }
             var visible=VisibleWindowBounds(layers[i],layerBounds);
@@ -243,26 +279,58 @@ public static class FeatherNativeHost {
                 // gutters, without moving or changing any app's native geometry.
                 int x=visible.Left-bounds.Left,y=visible.Top-bounds.Top;
                 GdiFlush();
+                var shadowClock=Stopwatch.StartNew();
                 using(var g=Graphics.FromImage(full.Image)) {
                     g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                     g.SetClip(new Rectangle(0,0,outerWidth,height-DesktopShell.TaskbarHeight));
                     for(int spread=8;spread>=2;spread-=2) using(var path=DesktopPaint.Rounded(new RectangleF(x,y+2,visibleWidth,visibleHeight),5))
                         using(var shadow=new Pen(Color.FromArgb(9,0,0,0),spread*2)) g.DrawPath(shadow,path);
                 }
+                shadowMs+=shadowClock.Elapsed.TotalMilliseconds;
                 BitBlt(full.DC,x,y,visibleWidth,visibleHeight,layer.DC,visible.Left-layerBounds.Left,visible.Top-layerBounds.Top,0x00CC0020);
             }
         }
         renderMs=renderClock.Elapsed.TotalMilliseconds;
         var stageClock=Stopwatch.StartNew();
-        // PrintWindow can reset its DC origin. Crop explicitly, and perform
-        // high-quality area reduction in the same native copy when needed.
+        // PrintWindow can reset its DC origin. Crop explicitly; reduce using
+        // area averaging without the HALFTONE compositor round trip.
         if(outWidth==width) {
-            if(!BitBlt(outputSurface.DC,0,0,width,height,full.DC,origin.X-bounds.Left,origin.Y-bounds.Top,0x00CC0020)) throw new InvalidOperationException("preview crop failed");
+            if(!BitBlt(outputSurface.DC,0,0,width,height,full.DC,cropX,cropY,0x00CC0020)) throw new InvalidOperationException("preview crop failed");
+            GdiFlush();
         } else {
-            SetStretchBltMode(outputSurface.DC,4);SetBrushOrgEx(outputSurface.DC,0,0,IntPtr.Zero);
-            if(!StretchBlt(outputSurface.DC,0,0,outWidth,outHeight,full.DC,origin.X-bounds.Left,origin.Y-bounds.Top,width,height,0x00CC0020)) throw new InvalidOperationException("preview resize failed");
+            GdiFlush();
+            bool reduced=false;
+            if(delta) {
+                int count=outerWidth*outerHeight;
+                if(NativePixels==null || NativePixels.Length!=count) {
+                    NativePixels=new int[count];PreviousNativePixels=new int[count];NativeSettings=null;
+                }
+                Marshal.Copy(full.Pixels,NativePixels,0,count);
+                string nativeSettings=window+":"+outerWidth+":"+outerHeight+":"+cropX+":"+cropY+":"+width+":"+height+":"+outWidth+":"+outHeight;
+                bool same=NativeSettings==nativeSettings;
+                NativeDamage.Compare(NativePixels,PreviousNativePixels,outerWidth,outerHeight,same);
+                if(same && NativeDamage.Bounds.Width==0) reduced=true;
+                else if(same && NativeDamage.Regions.Count<=128) {
+                    long area=0;
+                    foreach(var damage in NativeDamage.Regions)area+=(long)damage.Width*damage.Height;
+                    if(area<count/3) {
+                        var clientArea=new Rectangle(cropX,cropY,width,height);
+                        foreach(var damage in NativeDamage.Regions) {
+                            var clipped=Rectangle.Intersect(damage,clientArea);
+                            if(clipped.Width<=0 || clipped.Height<=0)continue;
+                            // Include every output footprint touched by damage.
+                            int left=(clipped.Left-cropX)*outWidth/width,top=(clipped.Top-cropY)*outHeight/height;
+                            int right=((clipped.Right-cropX)*outWidth+width-1)/width,bottom=((clipped.Bottom-cropY)*outHeight+height-1)/height;
+                            Resizer.ResizeRegion(full.Pixels,outerWidth,cropX,cropY,width,height,outputSurface.Pixels,outWidth,outHeight,Rectangle.FromLTRB(left,top,right,bottom));
+                        }
+                        reduced=true;
+                    }
+                }
+                NativeSettings=nativeSettings;
+                var previous=PreviousNativePixels;PreviousNativePixels=NativePixels;NativePixels=previous;
+            } else NativeSettings=null;
+            if(!reduced) Resizer.Resize(full.Pixels,outerWidth,cropX,cropY,width,height,outputSurface.Pixels,outWidth,outHeight);
         }
-        GdiFlush(); // Complete writes before reading the DIB's backing memory.
             double resizeMs=stageClock.Elapsed.TotalMilliseconds;
             stageClock.Restart();
             // Compare displayed RGB pixels directly. Reusable integer buffers avoid
@@ -274,41 +342,39 @@ public static class FeatherNativeHost {
             Marshal.Copy(outputSurface.Pixels,CapturePixels,0,pixelCount);
             string settings=window+":"+width+":"+height+":"+quality+":"+outWidth+":"+delta;
             bool sameSettings=CaptureSettings==settings;
-            int left=outWidth,top=outHeight,right=0,bottom=0;
-            if(sameSettings) {
-                for(int y=0,i=0;y<outHeight;y++) for(int x=0;x<outWidth;x++,i++) {
-                    // GDI does not define the reserved alpha byte.
-                    if(((CapturePixels[i]^PreviousPixels[i])&0x00ffffff)==0) continue;
-                    if(x<left)left=x;if(x>=right)right=x+1;
-                    if(y<top)top=y;if(y>=bottom)bottom=y+1;
-                }
-            } else { left=top=0;right=outWidth;bottom=outHeight; }
+            Damage.Compare(CapturePixels,PreviousPixels,outWidth,outHeight,sameSettings);
+            var region=Damage.Bounds;
             string baseRevision=CaptureRevision;
-            bool changed=right>left;
+            bool changed=region.Width>0;
             if(changed) CaptureRevision=Session+"-frame-"+(++CaptureSequence);
-            bool patch=delta && changed && sameSettings && S(r,"revision")==baseRevision &&
-                (long)(right-left)*(bottom-top)<(long)outWidth*outHeight/2 &&
-                (long)(right-left)*(bottom-top)<=262144;
+            bool canPatch=delta && changed && sameSettings && S(r,"revision")==baseRevision;
+            bool patch=canPatch && (long)region.Width*region.Height<(long)pixelCount/2 && (long)region.Width*region.Height<=262144;
+            int atlasWidth=0,atlasHeight=0;
+            List<Dictionary<string,object>> rectangles=null;
+            bool atlas=canPatch && Damage.Pack(CapturePixels,outWidth,ref AtlasPixels,out atlasWidth,out atlasHeight,out rectangles);
+            if(atlas) patch=false;
             double compareMs=stageClock.Elapsed.TotalMilliseconds;
             stageClock.Restart();
-            if(changed || LastFrame==null || (S(r,"revision")!=CaptureRevision && LastFrame.ContainsKey("patch"))) {
-                var region=new Rectangle(left,top,right-left,bottom-top);
+            if(changed || LastFrame==null || (S(r,"revision")!=CaptureRevision && (LastFrame.ContainsKey("patch") || LastFrame.ContainsKey("atlas")))) {
                     // Lossless UI/text and small updates; high-color full frames
                     // use JPEG to bound encoding work and transport for video/photos.
                     var colors=new HashSet<int>();
-                    if(delta && !patch) {
+                    if(delta && !patch && !atlas) {
                         int step=Math.Max(1,pixelCount/2048);
                         for(int i=0;i<pixelCount;i+=step) {
                             colors.Add(CapturePixels[i]&0x00ffffff);
                             if(colors.Count>1024)break;
                         }
                     }
-                    bool png=quality==100 || delta && (patch || colors.Count<=1024);
+                    bool png=quality==100 || delta && (patch || atlas || colors.Count<=1024);
                     using(var output=new MemoryStream()) {
                         // Encode opaque RGB directly. GDI+'s PNG encoder and
                         // bitmap clone made even tiny UI updates expensive.
-                        if(png) PngEncoder.Encode(CapturePixels,outWidth,patch?region:new Rectangle(0,0,outWidth,outHeight),output);
-                        if(png && quality!=100 && !patch && output.Length>2*1024*1024) { png=false;output.SetLength(0); }
+                        if(png) {
+                            if(atlas) PngEncoder.Encode(AtlasPixels,atlasWidth,new Rectangle(0,0,atlasWidth,atlasHeight),output);
+                            else PngEncoder.Encode(CapturePixels,outWidth,patch?region:new Rectangle(0,0,outWidth,outHeight),output);
+                        }
+                        if(png && quality!=100 && !patch && !atlas && output.Length>2*1024*1024) { png=false;output.SetLength(0); }
                         if(!png) {
                             int jpegQuality=quality;
                             do {
@@ -318,17 +384,22 @@ public static class FeatherNativeHost {
                             } while(delta && output.Length>8*1024*1024 && jpegQuality>=30);
                         }
                         LastFrame=Result("data","data:image/"+(png?"png":"jpeg")+";base64,"+Convert.ToBase64String(output.GetBuffer(),0,(int)output.Length),"width",outWidth,"height",outHeight,"nativeWidth",width,"nativeHeight",height,"revision",CaptureRevision);
-                        if(patch) LastFrame["patch"]=Result("x",left,"y",top,"width",region.Width,"height",region.Height,"baseRevision",baseRevision);
+                        if(patch) LastFrame["patch"]=Result("x",region.X,"y",region.Y,"width",region.Width,"height",region.Height,"baseRevision",baseRevision);
+                        if(atlas) LastFrame["atlas"]=Result("rects",rectangles,"baseRevision",baseRevision);
                     }
             }
             double encodeMs=stageClock.Elapsed.TotalMilliseconds;
             CaptureSettings=settings;
             var swap=PreviousPixels;PreviousPixels=CapturePixels;CapturePixels=swap;
             var reply=new Dictionary<string,object>(LastFrame);
-            if(S(r,"revision")==CaptureRevision) { reply.Remove("data");reply.Remove("patch");reply["unchanged"]=true; }
+            if(S(r,"revision")==CaptureRevision) { reply.Remove("data");reply.Remove("patch");reply.Remove("atlas");reply["unchanged"]=true; }
             reply["captureMs"]=Math.Round(clock.Elapsed.TotalMilliseconds,2);
+            reply["sourceMs"]=Math.Round(sourceMs,2);
+            reply["sourceAgeMs"]=Math.Round(sourceAgeMs,2);
             reply["workMs"]=Math.Round(Math.Max(0,clock.Elapsed.TotalMilliseconds-renderMs),2);
             reply["renderMs"]=Math.Round(renderMs,2);
+            reply["providerMs"]=Math.Round(providerMs,2);
+            reply["shadowMs"]=Math.Round(shadowMs,2);
             reply["resizeMs"]=Math.Round(resizeMs,2);
             reply["compareMs"]=Math.Round(compareMs,2);
             reply["encodeMs"]=Math.Round(encodeMs,2);
@@ -742,11 +813,21 @@ public static class FeatherNativeHost {
     }
     [MTAThread] public static void Main(string[] args) {
         SetCurrentProcessExplicitAppUserModelID("Rias216.Feather");
+        if(args.Length>=1 && (args[0]=="--files" || args[0]=="--editor")) {
+            var app=new Thread(()=>{
+                System.Windows.Forms.Application.EnableVisualStyles();
+                System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+                System.Windows.Forms.Application.Run(args[0]=="--files"?(System.Windows.Forms.Form)new DesktopFiles(args.Length>1?args[1]:null):new DesktopEditor(args.Length>1?args[1]:null));
+            });
+            app.SetApartmentState(ApartmentState.STA);app.Start();app.Join();return;
+        }
         if(args.Length==4 && args[0]=="--shell") {
+            Console.OutputEncoding=new UTF8Encoding(false);
             var shell=new Thread(()=>System.Windows.Forms.Application.Run(new DesktopShell(Int32.Parse(args[1]),Int32.Parse(args[2]),args[3])));
             shell.SetApartmentState(ApartmentState.STA);shell.Start();shell.Join();return;
         }
         if(args.Length==2 && args[0]=="--desktop") {
+            CaptureDesktopName=args[1];
             PrivateDesktop=args[1].StartsWith("Feather-",StringComparison.Ordinal);
             IntPtr desktop=OpenDesktop(args[1],0,false,0x01ff);
             if(desktop==IntPtr.Zero || !SetThreadDesktop(desktop)) {

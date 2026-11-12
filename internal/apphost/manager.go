@@ -36,7 +36,7 @@ Desktop sessions:
   feather app delete-session SESSION_ID --confirm
   feather app launch --desktop DESKTOP_ID PATH [ARGS...]
   feather app --app DESKTOP_ID windows
-  feather app --app DESKTOP_ID window HWND activate|restore|minimize|close
+  feather app --app DESKTOP_ID window HWND activate|restore|minimize|maximize|snap-left|snap-right|close
 
 desktop creates a persistent private desktop with a background and taskbar.
 Launch multiple apps with --desktop ID to work together on that desktop.
@@ -45,7 +45,7 @@ The desktop's snapshot includes controls from all its windows (duplicate names
 require refs), and its screenshot shows the full desktop. Desktop coordinates
 include title bars; app coordinates remain local to that app's client area.
 Use windows for current handles/app IDs/bounds. JSON action window accepts
-handle and property activate|restore|minimize|close, or property move with
+handle and property activate|restore|minimize|maximize|snap-left|snap-right|close, or property move with
 x,y,width,height for outer desktop bounds. Never use an unobserved handle.
 Apps share the desktop's dataDir, file exchange and script working directory;
 their profiles and installations remain separate. Desktop sessions share the
@@ -281,6 +281,7 @@ type Manager struct {
 	mu          sync.Mutex
 	owners      map[string]*owner
 	tokens      map[string]*owner
+	previews    map[string]*previewTicket
 	server      *http.Server
 	URL         string
 	GuidePath   string
@@ -293,9 +294,10 @@ type Manager struct {
 
 func NewManager() *Manager {
 	m := &Manager{
-		ID:     "app" + strconv.Itoa(int(nextManager.Add(1))),
-		owners: map[string]*owner{},
-		tokens: map[string]*owner{},
+		ID:       "app" + strconv.Itoa(int(nextManager.Add(1))),
+		owners:   map[string]*owner{},
+		tokens:   map[string]*owner{},
+		previews: map[string]*previewTicket{},
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err == nil {
@@ -519,6 +521,10 @@ func (m *Manager) Close() {
 	}
 	m.owners = map[string]*owner{}
 	m.tokens = map[string]*owner{}
+	for _, preview := range m.previews {
+		preview.cancel()
+	}
+	m.previews = map[string]*previewTicket{}
 	if m.server != nil {
 		_ = m.server.Close()
 	}
@@ -642,6 +648,10 @@ func (m *Manager) Instances() []Instance {
 }
 
 func (m *Manager) serve(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/preview/") {
+		m.servePreview(w, r)
+		return
+	}
 	if r.URL.Path != "/action" && r.URL.Path != "/mcp" {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -743,7 +753,13 @@ func (m *Manager) do(ctx context.Context, o *owner, req Request) (result any, er
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	m.pruneDead()
+	// A trusted preview is pinned to one owner/root and checks its target under
+	// targetMu below. Global registry/title/session sweeps belong to metadata
+	// refreshes, not every captured image. A missing/replaced root closes the
+	// stream; it never follows an unreviewed replacement window.
+	if !req.streaming {
+		m.pruneDead()
+	}
 	if req.AppFile != "" {
 		if err := validateAppFileInput(req); err != nil {
 			return nil, err
@@ -762,6 +778,9 @@ func (m *Manager) do(ctx context.Context, o *owner, req Request) (result any, er
 	defer stop()
 	if err := o.ctx.Err(); err != nil {
 		return nil, err
+	}
+	if req.Action != "frame" && req.Action != "screenshot" && req.Action != "list" {
+		defer m.wakePreview(o, req.App)
 	}
 	// Keep each action on one window even if a launcher replaces its splash.
 	// Registry actions manage their own lifetime and do not acquire this lock.
@@ -1059,6 +1078,8 @@ func (m *Manager) doRegistry(ctx context.Context, o *owner, ownerID string, req 
 // doFrame streams window frames. It runs outside both locks except for a
 // short window while the GDI capture itself happens, so an idle or hung app
 // cannot stall input or other instances. Each caller supplies its own revision.
+var errFrameBusy = errors.New("app frame capture is already in progress")
+
 func (m *Manager) doFrame(o *owner, req Request) (any, error) {
 	inst, activeID := m.instanceFor(o, req.App)
 	if inst == nil {
@@ -1067,7 +1088,7 @@ func (m *Manager) doFrame(o *owner, req Request) (any, error) {
 
 	if req.Action == "frame" {
 		if !inst.frameMu.TryLock() {
-			return nil, fmt.Errorf("app frame capture is already in progress")
+			return nil, errFrameBusy
 		}
 	} else {
 		inst.frameMu.Lock()
@@ -1122,7 +1143,7 @@ func (m *Manager) doFrame(o *owner, req Request) (any, error) {
 	}
 	window := uintptr(activeWindow(inst.targetHWND))
 	registerWorkerDesktop(window, inst.desktop)
-	frame, err := inst.capCtx.captureFrameDelta(window, quality, maxWidth, revision, req.Action == "frame" && req.Patches)
+	frame, err := inst.capCtx.captureFrameStreaming(window, quality, maxWidth, revision, req.Action == "frame" && req.Patches, req.streaming)
 	if err != nil {
 		return nil, err
 	}
@@ -1204,6 +1225,9 @@ func (m *Manager) doInput(ctx context.Context, o *owner, req Request) (any, erro
 	case "key":
 		if hasTarget(req) {
 			return nil, fmt.Errorf("targeted key must use the scoped input path")
+		}
+		if handled, err := desktopShortcut(uintptr(inst.targetHWND), req.Key); handled {
+			return map[string]any{"key": req.Key, "delivery": "private-desktop"}, err
 		}
 		if modifiers, key := parseKeyCombo(req.Key); inst.desktop != nil && len(modifiers) > 0 {
 			window := uintptr(activeWindow(nativeHandle(desktopKeyboardWindow(uintptr(inst.targetHWND)))))

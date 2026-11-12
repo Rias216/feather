@@ -22,7 +22,7 @@ body { background: var(--bg); }
 #overview-toggle, #sidebar-toggle { background: transparent; border-color: transparent; }
 #overview-toggle:hover, #sidebar-toggle:hover { background: var(--surface-hi); }
 /* Workspace actions share one rhythm, separate from the native window buttons. */
-.app-toolbar { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; --wails-draggable: no-drag; }
+.workspace-toolbar { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; --wails-draggable: no-drag; }
 #appbar .toolbar-control {
   position: relative; display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 7px;
   height: 30px; min-width: 30px; margin: 0; padding: 0 9px; appearance: none;

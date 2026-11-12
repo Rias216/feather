@@ -282,6 +282,7 @@ type inbound struct {
 	Do      string `json:"do"`
 	Agent   string `json:"agent"`
 	URL     string `json:"url"`
+	Origin  string `json:"origin"`
 	Title   string `json:"title"`
 	Loading bool   `json:"loading"`
 	Tab     string `json:"tab"`
@@ -1042,6 +1043,8 @@ func (b *bridge) runAppJob(job appJob) {
 		err = errors.New("this action is unavailable through App Lab's preview")
 	} else if appViewerNeedsWindow(req.Action) && (req.App == "" || req.Window == 0) {
 		err = errors.New("app input requires a selected preview and its window")
+	} else if req.Action == "preview" {
+		value, err = job.Manager.PreparePreview(job.Message.Owner, req, job.Message.Origin)
 	} else {
 		req.UserInput = true
 		value, err = job.Manager.Do(ctx, job.Message.Owner, req)
@@ -1066,7 +1069,7 @@ func (b *bridge) runAppJob(job appJob) {
 
 func appViewerAction(action string) bool {
 	switch action {
-	case "frame", "list", "pointer", "move", "type", "key", "scroll", "resize", "desktop", "sessions", "resume", "rename-session", "delete-session", "close", "cancel-close", "desktop-theme":
+	case "preview", "frame", "list", "pointer", "move", "type", "key", "scroll", "resize", "desktop", "sessions", "resume", "rename-session", "delete-session", "close", "cancel-close", "desktop-theme":
 		return true
 	}
 	return false

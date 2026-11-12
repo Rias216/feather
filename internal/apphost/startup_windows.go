@@ -3,6 +3,7 @@
 package apphost
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -23,6 +24,8 @@ type appStartupTrace struct {
 	exitCode     atomic.Uint32
 	mu           sync.Mutex
 	tail         []byte
+	commands     chan []byte // only the desktop shell has a command transport
+	partial      []byte
 }
 
 const appStartupTailLimit = 16 << 10
@@ -31,6 +34,27 @@ func (t *appStartupTrace) Write(data []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	n := len(data)
+	if t.commands != nil {
+		t.partial = append(t.partial, data...)
+		for {
+			end := bytes.IndexByte(t.partial, '\n')
+			if end < 0 {
+				break
+			}
+			line := t.partial[:end]
+			if bytes.HasPrefix(line, []byte("@feather-shell:")) && len(line) <= 64<<10 {
+				command := bytes.TrimSpace(line[len("@feather-shell:"):])
+				select {
+				case t.commands <- bytes.Clone(command):
+				default: // the UI permits one pending request; never block app output
+				}
+			}
+			t.partial = t.partial[end+1:]
+		}
+		if len(t.partial) > 64<<10 {
+			t.partial = nil
+		}
+	}
 	if n >= appStartupTailLimit {
 		t.tail = append(t.tail[:0], data[n-appStartupTailLimit:]...)
 	} else {
@@ -43,7 +67,7 @@ func (t *appStartupTrace) Write(data []byte) (int, error) {
 	return n, nil
 }
 
-func newAppStartupTrace() (*appStartupTrace, *os.File, windows.Handle, error) {
+func newAppStartupTrace(shell bool) (*appStartupTrace, *os.File, windows.Handle, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, nil, 0, err
@@ -62,6 +86,9 @@ func newAppStartupTrace() (*appStartupTrace, *os.File, windows.Handle, error) {
 		return nil, nil, 0, err
 	}
 	trace := &appStartupTrace{reader: reader, done: make(chan struct{}), exited: make(chan struct{})}
+	if shell {
+		trace.commands = make(chan []byte, 8)
+	}
 	go func() { _, _ = io.Copy(trace, reader); close(trace.done) }()
 	return trace, writer, input, nil
 }

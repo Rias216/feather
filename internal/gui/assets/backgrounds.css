@@ -26,6 +26,15 @@
 .card.kind-term.terminal-background-enabled .term,
 .card.kind-term.terminal-background-enabled .term .xterm-viewport { background: transparent !important; }
 
+/* Blur the same image at its terminal coordinates, so its edges taper into
+ * nearby chrome without painting over text, controls or terminal content. */
+body.terminal-menu-background-enabled { isolation: isolate; }
+.terminal-menu-backdrop { position: fixed; z-index: -1; pointer-events: none; filter: blur(var(--terminal-menu-spread, 72px)); }
+.terminal-menu-backdrop .terminal-art {
+  mask-image: linear-gradient(180deg, #000, rgb(0 0 0 / calc(1 - var(--terminal-wallpaper-fade, .82))) 100%);
+}
+body.terminal-menu-background-enabled :is(#sidebar, #status) { background: color-mix(in srgb, var(--surface) 70%, transparent); }
+
 #background-panel button:focus-visible, #background-panel input:focus-visible, #background-panel a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 #background-panel {
   position: absolute; z-index: 80; top: calc(var(--app-h) + 8px); right: 14px;
@@ -61,7 +70,8 @@
 .background-texture { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
 .background-texture b { display: block; font-size: 12px; font-weight: 500; }
 .background-texture small { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
-#background-halftone { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+#background-panel input[role="switch"] { width: 16px; height: 16px; flex-shrink: 0; accent-color: var(--accent); cursor: pointer; }
+.background-bleed { margin-bottom: 18px; }
 #background-credit { border-top: 1px solid var(--line-soft); padding-top: 13px; margin: 16px 0 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
 #background-credit a { color: inherit; text-decoration: none; }
 #background-credit a:hover { color: var(--text); text-decoration: underline; }

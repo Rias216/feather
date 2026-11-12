@@ -40,6 +40,7 @@ type privateDesktop struct {
 	job       windows.Handle
 	isolation *privateWorkspace
 	trace     *appStartupTrace
+	stack     desktopStack
 	accessMu  sync.Mutex // protects process creation against resource disposal
 	closed    bool
 	once      sync.Once
@@ -188,7 +189,7 @@ func startHostedAppWithStorage(ctx context.Context, path string, args []string, 
 	}
 	var output *os.File
 	var input windows.Handle
-	d.trace, output, input, err = newAppStartupTrace()
+	d.trace, output, input, err = newAppStartupTrace(session)
 	if err != nil {
 		d.close()
 		return nil, nil, 0, fmt.Errorf("capture app startup: %w", err)

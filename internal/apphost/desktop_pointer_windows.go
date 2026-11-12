@@ -5,6 +5,8 @@ package apphost
 import (
 	"fmt"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // Native title bars normally enter a mouse tracking loop on the input desktop.
@@ -15,6 +17,7 @@ type desktopGesture struct {
 	origin       point
 	bounds       rect
 	double       bool
+	moved        bool
 }
 
 func desktopHit(window, root uintptr, x, y float64) uintptr {
@@ -46,20 +49,31 @@ func beginDesktopGesture(root uintptr, req Request) *desktopGesture {
 
 func (g *desktopGesture) toggleMaximize() {
 	zoomed, _, _ := modUser32.NewProc("IsZoomed").Call(g.window)
-	command := uintptr(0xF030) // SC_MAXIMIZE
+	command := uintptr(3)
 	if zoomed != 0 {
-		command = 0xF120 // SC_RESTORE
+		command = 1
 	}
-	sendTimeout(g.window, 0x0112, command, 0, 200)
-	if zoomed == 0 {
-		var area rect
-		procGetClientRect.Call(g.root, uintptr(unsafe.Pointer(&area)))
-		procSetWindowPos.Call(g.window, 0, 0, 0, uintptr(area.Right), uintptr(area.Bottom-desktopTaskbarHeight), 0x0014)
-	}
+	_ = desktopShellWindowCommand(g.root, g.window, command)
 }
 
 func (g *desktopGesture) update(req Request) error {
 	if req.Phase == "up" {
+		if g.hit == 2 && g.moved && !g.double {
+			var area rect
+			procGetClientRect.Call(g.root, uintptr(unsafe.Pointer(&area)))
+			var command uintptr
+			switch {
+			case req.Y <= 10:
+				command = 3
+			case req.X <= 10:
+				command = 4
+			case req.X >= float64(area.Right-11):
+				command = 5
+			}
+			if command != 0 {
+				return desktopShellWindowCommand(g.root, g.window, command)
+			}
+		}
 		if desktopHit(g.window, g.root, req.X, req.Y) == g.hit {
 			switch g.hit {
 			case 8:
@@ -76,6 +90,26 @@ func (g *desktopGesture) update(req Request) error {
 		return nil
 	}
 	dx, dy := int32(req.X)-g.origin.X, int32(req.Y)-g.origin.Y
+	if !g.moved && dx > -4 && dx < 4 && dy > -4 && dy < 4 {
+		return nil
+	}
+	if !g.moved {
+		zoomed, _, _ := modUser32.NewProc("IsZoomed").Call(g.window)
+		name, _ := windows.UTF16PtrFromString("Feather.Snapped")
+		snapped, _, _ := modUser32.NewProc("GetPropW").Call(g.window, uintptr(unsafe.Pointer(name)))
+		if g.hit == 2 && (zoomed != 0 || snapped != 0) {
+			fraction := float64(g.origin.X-g.bounds.Left) / float64(max(1, g.bounds.Right-g.bounds.Left))
+			_ = desktopShellWindowCommand(g.root, g.window, 1)
+			procGetWindowRect.Call(g.window, uintptr(unsafe.Pointer(&g.bounds)))
+			width, height := g.bounds.Right-g.bounds.Left, g.bounds.Bottom-g.bounds.Top
+			g.bounds.Left = max(0, g.origin.X-int32(float64(width)*fraction))
+			g.bounds.Top = max(0, g.origin.Y-16)
+			g.bounds.Right, g.bounds.Bottom = g.bounds.Left+width, g.bounds.Top+height
+		} else if g.hit != 2 {
+			_ = desktopShellWindowCommand(g.root, g.window, 8)
+		}
+	}
+	g.moved = true
 	b := g.bounds
 	var area rect
 	procGetClientRect.Call(g.root, uintptr(unsafe.Pointer(&area)))

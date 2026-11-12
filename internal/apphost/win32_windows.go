@@ -376,6 +376,10 @@ func (c *captureContext) captureFrame(hwnd uintptr, quality, maxWidth int, revis
 }
 
 func (c *captureContext) captureFrameDelta(hwnd uintptr, quality, maxWidth int, revision string, delta bool) (*FrameResult, error) {
+	return c.captureFrameStreaming(hwnd, quality, maxWidth, revision, delta, false)
+}
+
+func (c *captureContext) captureFrameStreaming(hwnd uintptr, quality, maxWidth int, revision string, delta, streaming bool) (*FrameResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -387,7 +391,7 @@ func (c *captureContext) captureFrameDelta(hwnd uintptr, quality, maxWidth int, 
 	c.handles[hwnd] = true
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	res, err := uiaCall(ctx, "capture", map[string]any{"hwnd": hwnd, "quality": quality, "maxWidth": maxWidth, "revision": revision, "delta": delta})
+	res, err := uiaCall(ctx, "capture", map[string]any{"hwnd": hwnd, "quality": quality, "maxWidth": maxWidth, "revision": revision, "delta": delta, "streaming": streaming})
 	if err != nil {
 		return nil, err
 	}
@@ -931,16 +935,9 @@ func sendWindowMouse(h nativeHandle, x, y float64, button string, clicks int) er
 		return nil
 	}
 
-	var down, up uintptr
-	var wp uintptr
-	switch strings.ToLower(button) {
-	case "right":
-		down, up = wmRButtonDown, wmRButtonUp
-	case "middle":
-		down, up = wmMButtonDown, wmMButtonUp
-	default:
-		down, up = wmLButtonDown, wmLButtonUp
-		wp = mkLButton
+	down, up, double, wp, err := pointerMessages(button)
+	if err != nil {
+		return err
 	}
 
 	if strings.EqualFold(clsName, "Button") && (button == "" || strings.EqualFold(button, "left")) {
@@ -954,7 +951,11 @@ func sendWindowMouse(h nativeHandle, x, y float64, button string, clicks int) er
 	sendTimeout(target, wmSetFocus, 0, 0, 500)
 	procPostMessageW.Call(target, wmMouseMove, 0, lParam)
 	for i := 0; i < max(1, clicks); i++ {
-		procPostMessageW.Call(target, down, wp, lParam)
+		message := down
+		if i == 1 {
+			message = double
+		}
+		procPostMessageW.Call(target, message, wp, lParam)
 		procPostMessageW.Call(target, up, 0, lParam)
 	}
 	return nil

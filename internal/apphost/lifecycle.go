@@ -224,6 +224,19 @@ func (m *Manager) keepInstanceWindow(inst *instanceInternal) bool {
 // usable while a JVM, Electron app, or shell launcher creates its first window.
 func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Request) (any, error) {
 	originalArgs := append([]string(nil), req.Args...)
+	builtin := ""
+	if req.Path == "feather:files" || req.Path == "feather:editor" {
+		builtin = req.Path
+		if req.Package != "" {
+			return nil, fmt.Errorf("built-in desktop apps do not accept a package directory")
+		}
+		var err error
+		req.Path, err = nativeHostExecutable(ctx)
+		if err != nil {
+			return nil, err
+		}
+		req.Args = append([]string{"--" + builtin[len("feather:"):]}, req.Args...)
+	}
 	var storage string
 	var savedApp SavedApp
 	var saved = req.savedSession
@@ -306,6 +319,11 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		if err != nil {
 			return nil, err
 		}
+		if builtin != "" {
+			// Resume resolves bundled apps against the current installation,
+			// rather than persisting a versioned native-helper filename.
+			source = builtin
+		}
 		savedApp, err = parent.saved.reserveApp(source, originalArgs, req.Package, req.savedApp)
 		if err != nil {
 			return nil, err
@@ -362,6 +380,11 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 		registerWorkerDesktop(uintptr(hwnd), desktop)
 	}
 	inst.Isolation = desktopIsolation(desktop)
+	if builtin == "feather:files" {
+		inst.Name = "Files"
+	} else if builtin == "feather:editor" {
+		inst.Name = "Text editor"
+	}
 	if isDesktop {
 		inst.Kind, inst.Name, inst.Title = "desktop", "Desktop", "Desktop"
 		inst.saved, inst.SessionID, inst.Title = saved, saved.meta.ID, saved.meta.Name
@@ -421,6 +444,7 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 	o.order = append(o.order, inst.ID)
 	o.active = inst.ID
 	if parent != nil {
+		setDesktopActive(parent.HWND, inst.HWND)
 		checkpointSessionLocked(o, parent)
 	}
 	o.publishSnapshot()
@@ -429,6 +453,12 @@ func (m *Manager) launch(ctx context.Context, o *owner, ownerID string, req Requ
 	launched := inst.Instance
 	o.mu.Unlock()
 	committed = true
+	if isDesktop {
+		m.serveDesktopShell(o, inst)
+	}
+	if parent != nil {
+		refreshDesktopShell(parent)
+	}
 	if m.OnChange != nil {
 		m.OnChange(ownerID, "launch")
 	}

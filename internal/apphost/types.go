@@ -75,6 +75,7 @@ type Request struct {
 	Name            string   `json:"name,omitempty"`      // desktop/session display name
 	Colors          []string `json:"colors,omitempty"`    // desktop palette: background, surface, text, muted, accent
 	savedSession    *sessionLease
+	streaming       bool
 	savedApp        *SavedApp
 	targetSpecified bool
 	Desktop         string      `json:"desktop,omitempty"`     // launch into this owner's persistent desktop ID
@@ -125,7 +126,7 @@ type Request struct {
 	Quality         int         `json:"quality,omitempty"` // frame/screenshot JPEG quality
 	MaxWidth        int         `json:"maxWidth,omitempty"`
 	Revision        string      `json:"revision,omitempty"`    // last frame received by this caller
-	Patches         bool        `json:"patches,omitempty"`     // frame: allow lossless patches against revision
+	Patches         bool        `json:"patches,omitempty"`     // frame: accept lossless patch/atlas updates against revision
 	Coordinates     bool        `json:"coordinates,omitempty"` // allows a click at the client origin
 	Docked          *bool       `json:"docked,omitempty"`
 	X               float64     `json:"x,omitempty"`
@@ -147,12 +148,18 @@ type FrameResult struct {
 	Revision     string          `json:"revision"`
 	Unchanged    bool            `json:"unchanged,omitempty"`
 	CaptureMs    float64         `json:"captureMs,omitempty"`
+	SourceMs     float64         `json:"sourceMs,omitempty"`
+	SourceAgeMs  float64         `json:"sourceAgeMs,omitempty"`
 	WorkMs       float64         `json:"workMs,omitempty"` // processing time excluding the synchronous app render wait
 	RenderMs     float64         `json:"renderMs,omitempty"`
+	ProviderMs   float64         `json:"providerMs,omitempty"`
+	ShadowMs     float64         `json:"shadowMs,omitempty"`
+	DispatchMs   float64         `json:"dispatchMs,omitempty"` // preview capture call, including worker IPC
 	ResizeMs     float64         `json:"resizeMs,omitempty"`
 	CompareMs    float64         `json:"compareMs,omitempty"`
 	EncodeMs     float64         `json:"encodeMs,omitempty"`
 	Patch        *FramePatch     `json:"patch,omitempty"`
+	Atlas        *FrameAtlas     `json:"atlas,omitempty"`
 }
 
 // FramePatch replaces a rectangle in the caller's already-painted base frame.
@@ -163,4 +170,20 @@ type FramePatch struct {
 	Width        int    `json:"width"`
 	Height       int    `json:"height"`
 	BaseRevision string `json:"baseRevision"`
+}
+
+// FrameAtlas packs distant lossless updates into one image and one decode.
+// Every rectangle replaces pixels in the exact BaseRevision of the full canvas.
+type FrameAtlas struct {
+	BaseRevision string      `json:"baseRevision"`
+	Rects        []AtlasRect `json:"rects"`
+}
+
+type AtlasRect struct {
+	X       int `json:"x"`
+	Y       int `json:"y"`
+	Width   int `json:"width"`
+	Height  int `json:"height"`
+	SourceX int `json:"sourceX"`
+	SourceY int `json:"sourceY"`
 }

@@ -17,6 +17,8 @@ func parseKeyCombo(combo string) ([]uintptr, uintptr) {
 				modifiers = append(modifiers, 0x10)
 			case "alt":
 				modifiers = append(modifiers, 0x12)
+			case "win", "windows", "meta":
+				modifiers = append(modifiers, 0x5B)
 			default:
 				return nil, 0 // never turn a misspelled chord into another key
 			}

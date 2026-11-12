@@ -12,7 +12,8 @@ import (
 	"github.com/Rias216/feather/internal/mcp"
 )
 
-const desktopMCPInstructions = `Use action:desktop to create an automatically saved private desktop (optional name, width/height; default 1280×800), then launch with desktop:DESKTOP_ID and path. Each app has its own runtime ID for focused controls; omit desktop for a temporary standalone workspace. Desktop screenshot shows every window and snapshot includes their controls. Duplicate selectors require refs or an app ID. windows returns owned handles/app IDs/outer bounds. window with app, observed handle and property:activate|restore|minimize|close manages a window; move also uses x,y,width,height. Desktop coordinates include title bars; app coordinates are client-local. Apps share files and script working directories with separate profiles. Desktop sessions share the Windows clipboard.
+const desktopMCPInstructions = `Use action:desktop to create an automatically saved private desktop (optional name, width/height; default 1280×800), then launch with desktop:DESKTOP_ID and path. Each app has its own runtime ID for focused controls; omit desktop for a temporary standalone workspace. Desktop screenshot shows every window and snapshot includes their controls. Duplicate selectors require refs or an app ID. windows returns owned handles/app IDs/outer bounds. window with app, observed handle and property:activate|restore|minimize|maximize|snap-left|snap-right|close manages a window; move also uses x,y,width,height. Desktop coordinates include title bars; app coordinates are client-local. Apps share files and script working directories with separate profiles. Desktop sessions share the Windows clipboard.
+The desktop Start menu opens Files, Text editor, installed apps or a chosen executable. These launches are tracked and saved like agent launches. The taskbar minimizes/restores apps, has a Show desktop button and right-click window actions. Drag title bars to the left/right edge to snap or top edge to maximize; dragging away restores normal bounds. Untargeted desktop press accepts Alt+Tab/Alt+Shift+Tab, Ctrl+Esc for Start, Win+E for Files, Win+R for the launcher, Win+D for Show desktop, Win+arrows for window layout and Alt+F4 to close the active app/dialog. These commands remain on the private desktop.
 Desktop files, profiles, launch configuration and window positions survive close, owner shutdown and Feather restart. sessions lists stable saved IDs; resume with sessionId reopens a stopped desktop and returns new runtime IDs and per-app errors. Never repeat successful restores. Closing an app retains its profile for the next matching launch; explicitly closed apps stay stopped on resume. rename-session uses sessionId and name; delete-session requires sessionId and confirm:true and permanently removes stopped-session data. Save document edits inside the app before stopping. Closing a desktop preserves save dialogs. People can click, type, paste, scroll and drag in the viewer, with zoom/pan, quality and resolution controls. Their preview selection never changes the agent's target.
 `
 
@@ -36,7 +37,7 @@ func appCatalog() []mcp.Tool {
 	}
 	properties["mode"] = toolEnum("isolated")
 	properties["target"] = toolString("An observed control selector (id:ID, role:TYPE:NAME or ref:WORKER:ELEMENT).")
-	properties["property"] = toolEnum("value", "name", "enabled", "activate", "restore", "minimize", "move", "close")
+	properties["property"] = toolEnum("value", "name", "enabled", "activate", "restore", "minimize", "maximize", "snap-left", "snap-right", "move", "close")
 	properties["path"] = toolString("Executable for launch, selected host source for import, or relative private app path for files/export.")
 	properties["destination"] = toolString("Relative private app file for import; explicit host destination file for export.")
 	properties["timeoutMs"] = toolInteger("Launch deadline up to 60000 ms; individual UI actions use up to 10000 ms.", 1, 60000)
@@ -149,7 +150,7 @@ func appTools() []mcp.Tool {
 		})},
 		{Name: "app_windows", Description: "List a desktop's owned top-level windows, app IDs and desktop pixel bounds.", InputSchema: mcp.Object(map[string]any{"app": app}, "app"), Annotations: readOnly},
 		{Name: "app_window", Description: "Manage one observed window on an owned desktop. close preserves save dialogs; move sets outer desktop bounds.", InputSchema: mcp.Object(map[string]any{
-			"app": app, "handle": map[string]any{"type": "integer", "minimum": 1}, "property": toolEnum("activate", "restore", "minimize", "move", "close"),
+			"app": app, "handle": map[string]any{"type": "integer", "minimum": 1}, "property": toolEnum("activate", "restore", "minimize", "maximize", "snap-left", "snap-right", "move", "close"),
 			"x": step["x"], "y": step["y"], "width": toolInteger("Outer width for move.", 100, 4096), "height": toolInteger("Outer height for move.", 100, 4096),
 		}, "app", "handle")},
 		{Name: "app_files", Description: "List private app data files. Paths stay inside the app's private data directory.", InputSchema: mcp.Object(map[string]any{"app": app, "path": toolString("Relative directory, default root.")}), Annotations: readOnly},

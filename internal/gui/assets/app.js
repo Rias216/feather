@@ -4191,7 +4191,7 @@ appHost.innerHTML =
   `<div class="app-toolbar" id="app-toolbar" hidden>` +
   `<div class="app-tool-group" aria-label="Preview zoom"><button class="app-tool app-square" id="app-zoom-out" aria-label="Zoom out">−</button><button class="app-tool app-zoom-label" id="app-fit-btn" title="Fit the whole preview">Fit</button><button class="app-tool app-square" id="app-zoom-in" aria-label="Zoom in">+</button><button class="app-tool" id="app-actual-btn" title="Show native pixels at 100%">1:1</button></div>` +
   `<button class="app-tool" id="app-pan-btn" aria-pressed="false" title="Pan the preview by dragging">Pan</button>` +
-  `<span class="app-toolbar-spacer"></span><select class="app-tool" id="app-quality" aria-label="Preview quality"><option value="sharp">Sharp · ≤60 fps</option><option value="smooth">Smooth · ≤60 fps</option><option value="native">Lossless · ≤30 fps</option></select>` +
+  `<span class="app-toolbar-spacer"></span><select class="app-tool" id="app-quality" aria-label="Preview quality"><option value="sharp">Sharp · ≤90 fps</option><option value="smooth">Smooth · ≤90 fps</option><option value="native">Lossless · ≤90 fps</option></select>` +
   `<select class="app-tool" id="app-resolution" aria-label="Desktop resolution" hidden><option value="1280x800">1280 × 800</option><option value="1600x1000">1600 × 1000</option><option value="1920x1080">1920 × 1080</option><option value="2560x1440">2560 × 1440</option><option value="3840x2160">3840 × 2160</option></select></div>` +
   `<section id="app-sessions" class="app-sessions" aria-label="Saved desktop sessions" hidden><div class="app-library-heading"><div><strong>Your desktops</strong><p>Files and app profiles stay here between sessions.</p></div><button id="app-sessions-close" class="app-tool app-square" aria-label="Close saved desktops">×</button></div><form id="app-session-form" class="app-session-form"><input id="app-session-name" aria-label="Desktop name" placeholder="Desktop name" maxlength="120"><button class="app-tool app-primary" type="submit">New desktop</button></form><div class="app-session-current" id="app-session-current" hidden><button class="app-tool" id="app-rename-session">Rename current</button><button class="app-tool" id="app-stop-session">Stop desktop</button></div><p id="app-session-message" class="app-session-message" role="status"></p><div id="app-session-list"></div></section>` +
   `<div class="app-view" id="app-viewport" tabindex="0" aria-label="Live app preview. Click to interact; press F6 to return to Feather.">` +
@@ -4207,7 +4207,7 @@ appHost.innerHTML =
 const appBack = appHost.querySelector(".app-back");
 const appViewport = appHost.querySelector("#app-viewport");
 const appCanvas = appHost.querySelector("#app-canvas");
-const appCtx = appCanvas ? appCanvas.getContext("2d") : null;
+const appCtx = appCanvas ? appCanvas.getContext("2d", { alpha: false, desynchronized: true }) : null;
 const appImage = appHost.querySelector("#app-image");
 const appInput = appHost.querySelector("#app-input");
 const appInputNote = appHost.querySelector("#app-input-note");
@@ -4236,26 +4236,32 @@ let activeApp = "", previousApp = "", appSession = "", appOwner = "", appPinnedA
 let appPendingPin = null;
 let appSequence = 0, appFrameTimer = 0, appFrameWatchdog = 0, lastAppFrame = 0;
 let appFrameTab = "", appFrameRequest = "", appShown = "";
-let appPreviewEnabled = true, appFrameInterval = 100, appDecodeJob = null, appCursorBadgeTimer = 0;
-let appBaseRevision = "", appWorkMs = 0;
+let appPreviewEnabled = true, appFrameInterval = 100, appDecodeJob = null, appQueuedFrame = null, appCursorBadgeTimer = 0;
+let appBaseRevision = "", appWorkMs = 0, appLastChangedFrame = 0;
+let appPreviewChannel = null, appPreviewFallbackUntil = 0;
 const appMotionInterval = 1000 / 60;
 const appViewPreferences = new Map(), appSessionRequests = new Map();
 const appThemeKeys = new Map();
 let appZoom = "fit", appPan = false, appPanGesture = null, appExpanded = false, appSavedList = [], appDeleteConfirm = "";
+let appLayoutKey = "";
 let appStatsStart = 0, appStatsFrames = 0, appLastLatency = 0;
 let appLibraryTimer = 0;
 try { appQuality.value = localStorage.getItem("feather.appQuality") || "sharp"; } catch { appQuality.value = "sharp"; }
 function appStreamOptions() {
-  return ({ smooth: { quality: 82, cap: 1920, fps: 60 }, sharp: { quality: 94, cap: 4096, fps: 60 }, native: { quality: 100, cap: 4096, fps: 30 } })[appQuality.value] || { quality: 94, cap: 4096, fps: 60 };
+  return ({ smooth: { quality: 82, cap: 1920, fps: 90 }, sharp: { quality: 94, cap: 4096, fps: 90 }, native: { quality: 100, cap: 4096, fps: 90 } })[appQuality.value] || { quality: 94, cap: 4096, fps: 90 };
 }
 function appDesktop() {
   const app = appById(activeApp);
   return app?.kind === "desktop" ? app : appById(app?.desktopId);
 }
-function syncAppZoom() {
+function syncAppZoom(force = true) {
   const info = appPaintedInfo.get(activeApp);
   if (!info) return;
-  const view = appViewport.getBoundingClientRect(), width = info.nativeWidth || info.width, height = info.nativeHeight || info.height;
+  const width = info.nativeWidth || info.width, height = info.nativeHeight || info.height;
+  const key = `${activeApp}:${width}:${height}:${appZoom}:${appPan}`;
+  if (!force && key === appLayoutKey) return;
+  appLayoutKey = key;
+  const view = appViewport.getBoundingClientRect();
   const fit = Math.min(Math.max(1, view.width - 32) / width, Math.max(1, view.height - 32) / height, 1);
   const scale = appZoom === "fit" ? fit : appZoom / 100;
   for (const picture of [appCanvas, appImage]) {
@@ -4267,8 +4273,10 @@ function syncAppZoom() {
     const px = Math.round(value) + "px";
     if (appStage.style[key] !== px) appStage.style[key] = px;
   }
-  appZoomLabel.textContent = appZoom === "fit" ? "Fit" : Math.round(appZoom) + "%";
-  appZoomLabel.title = `Fit preview · currently ${Math.round(scale * 100)}% · Ctrl + wheel to zoom`;
+  const label = appZoom === "fit" ? "Fit" : Math.round(appZoom) + "%";
+  const title = `Fit preview · currently ${Math.round(scale * 100)}% · Ctrl + wheel to zoom`;
+  if (appZoomLabel.textContent !== label) appZoomLabel.textContent = label;
+  if (appZoomLabel.title !== title) appZoomLabel.title = title;
   appHost.classList.toggle("app-panning", appPan);
 }
 function setAppZoom(value, anchor = null) {
@@ -4563,7 +4571,8 @@ appViewport.addEventListener("keydown", event => {
   event.preventDefault();
   const key = ({ ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down", " ": "Space" })[event.key] || event.key;
   if (!/^(?:[a-z0-9]|Enter|Backspace|Tab|Escape|Space|Delete|Left|Right|Up|Down|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-2]))$/i.test(key)) return;
-  sendAppControl({ action: "key", key: [event.ctrlKey || event.metaKey ? "Ctrl" : "", event.altKey ? "Alt" : "", event.shiftKey ? "Shift" : "", key].filter(Boolean).join("+") });
+  const desktopKey = appById(activeApp)?.kind === "desktop";
+  sendAppControl({ action: "key", key: [event.ctrlKey || event.metaKey && !desktopKey ? "Ctrl" : "", event.metaKey && desktopKey ? "Win" : "", event.altKey ? "Alt" : "", event.shiftKey ? "Shift" : "", key].filter(Boolean).join("+") });
 });
 appInput.addEventListener("input", event => {
   event.stopPropagation();
@@ -4615,7 +4624,7 @@ appPreviewBtn.addEventListener("click", () => {
   syncAppPlayback();
   resetAppDecode();
   appShown = "";
-  if (!appPreviewEnabled) { clearTimeout(appFrameTimer); appFrameTimer = 0; }
+  if (!appPreviewEnabled) { stopAppPreview(); clearTimeout(appFrameTimer); appFrameTimer = 0; }
   else {
     setAppStreamStatus("Live");
     showAppFrame(appFrames.get(activeApp));
@@ -4631,8 +4640,11 @@ function resetAppFrame() {
 }
 
 function clearAppPicture() {
+  appLayoutKey = "";
+  stopAppPreview();
   resetAppDecode();
   appBaseRevision = "";
+  appLastChangedFrame = Date.now();
   appShown = "";
   if (appImage.getAttribute("src")) appImage.removeAttribute("src");
   if (appCtx) appCtx.clearRect(0, 0, appCanvas.width, appCanvas.height);
@@ -4692,7 +4704,7 @@ function syncAppSidebar(s) {
     appStatsStart = appStatsFrames = 0;
     appFrameStats.textContent = "";
   }
-  if (appHost.hidden) { cancelAppInteraction(); clearTimeout(appFrameTimer); appFrameTimer = 0; return; }
+  if (appHost.hidden) { stopAppPreview(); cancelAppInteraction(); clearTimeout(appFrameTimer); appFrameTimer = 0; return; }
   const selected = appById(activeApp);
   const desktopPreview = selected?.kind === "desktop";
   const themedDesktop = appDesktop();
@@ -4757,6 +4769,7 @@ function appFrameReady() {
 }
 
 function pauseSidebarPreviews() {
+  stopAppPreview();
   cancelAppInteraction();
   cancelBrowserFrame();
   clearTimeout(appFrameTimer);
@@ -4770,11 +4783,12 @@ function resumeSidebarPreviews() {
 }
 
 function scheduleAppFrame(delay = appFrameInterval) {
-  if (!appFrameReady()) { clearTimeout(appFrameTimer); appFrameTimer = 0; return; }
-  if (appFrameTimer || appFrameTab || appDecodeJob) return;
+  if (!appFrameReady()) { stopAppPreview(); clearTimeout(appFrameTimer); appFrameTimer = 0; return; }
+  if (useAppPreviewStream()) { ensureAppPreview(); return; }
+  if (appFrameTimer || appFrameTab || appQueuedFrame) return;
   appFrameTimer = setTimeout(() => {
     appFrameTimer = 0;
-    if (!appFrameReady() || appFrameTab || appDecodeJob) return;
+    if (!appFrameReady() || appFrameTab || appQueuedFrame) return;
     const app = appById(activeApp);
     lastAppFrame = Date.now();
     appFrameTab = activeApp;
@@ -4782,20 +4796,112 @@ function scheduleAppFrame(delay = appFrameInterval) {
     send({ t: "appAction", session: appSession, requestId: appFrameRequest, owner: app.owner, appRequest: {
       action: "frame", app: app.id, ...(app.hwnd ? { window: app.hwnd } : {}),
       maxWidth: Math.min(appStreamOptions().cap, Math.max(320, Math.round((appStreamOptions().quality === 100 ? appPaintedInfo.get(activeApp)?.nativeWidth || 4096 : parseFloat(appCanvas.style.width) || appViewport.getBoundingClientRect().width) * (window.devicePixelRatio || 1)))),
-      quality: appStreamOptions().quality, patches: !!appCtx, revision: appBaseRevision,
+      quality: appStreamOptions().quality, patches: !!appCtx, revision: appDecodeJob?.revision || appBaseRevision,
     } });
     appFrameWatchdog = setTimeout(() => { resetAppFrame(); scheduleAppFrame(); }, 6000);
   }, Math.max(0, delay - (Date.now() - lastAppFrame)));
 }
 
-function resetAppDecode() {
-  if (appDecodeJob) clearTimeout(appDecodeJob.watchdog);
-  appDecodeJob = null;
+function useAppPreviewStream() {
+  return !state?.previewPolling && Date.now() >= appPreviewFallbackUntil &&
+    typeof WebSocket === "function" && typeof Blob === "function" && typeof TextDecoder === "function" &&
+    typeof URL === "function" && typeof URL.createObjectURL === "function" && !!window.location?.origin;
 }
 
-function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null) {
-  if (!src || !appFrameReady()) return;
-  if (!patch && src === appShown) {
+function appPreviewOptions() {
+  const app = appById(activeApp), options = appStreamOptions();
+  return { app: app.id, window: app.hwnd, quality: options.quality, patches: !!appCtx,
+    maxWidth: Math.min(options.cap, Math.max(320, Math.round((options.quality === 100 ? appPaintedInfo.get(activeApp)?.nativeWidth || 4096 : parseFloat(appCanvas.style.width) || appViewport.getBoundingClientRect().width) * (window.devicePixelRatio || 1)))) };
+}
+
+function stopAppPreview() {
+  const channel = appPreviewChannel;
+  appPreviewChannel = null;
+  if (!channel) return;
+  clearTimeout(channel.timer);
+  if (channel.socket) channel.socket.close();
+  resetAppDecode();
+  appBaseRevision = appShown = "";
+}
+
+function failAppPreview(channel) {
+  if (appPreviewChannel !== channel) return;
+  stopAppPreview();
+  appPreviewFallbackUntil = Date.now() + 3000;
+  setAppStreamStatus("Reconnecting");
+  scheduleAppFrame(0);
+}
+
+function ensureAppPreview() {
+  const options = appPreviewOptions(), app = appById(activeApp);
+  const key = JSON.stringify([appSession, app.owner, options]);
+  if (appPreviewChannel?.key === key) return;
+  stopAppPreview(); resetAppFrame(); resetAppDecode();
+  appBaseRevision = appShown = "";
+  appFrames.delete(activeApp); appFrameInfo.delete(activeApp);
+  const channel = { key, app: app.id, owner: app.owner, session: appSession, sequence: 0,
+    requestId: "app-preview-" + ++appSequence, timer: 0, socket: null };
+  appPreviewChannel = channel;
+  channel.timer = setTimeout(() => failAppPreview(channel), 6000);
+  send({ t: "appAction", session: appSession, owner: app.owner, requestId: channel.requestId,
+    origin: window.location.origin, appRequest: { ...options, action: "preview" } });
+}
+
+function openAppPreview(channel, endpoint) {
+  try {
+    const address = new URL(endpoint?.url);
+    if (address.protocol !== "ws:" || address.hostname !== "127.0.0.1" ||
+        !/^\/preview\/[0-9a-f]{64}$/.test(address.pathname) || address.search || address.hash || address.username || address.password) throw new Error("Invalid preview endpoint");
+    const socket = new WebSocket(address.href);
+    channel.socket = socket; socket.binaryType = "arraybuffer";
+    socket.onopen = () => { if (appPreviewChannel === channel) clearTimeout(channel.timer); };
+    socket.onclose = socket.onerror = () => failAppPreview(channel);
+    socket.onmessage = (event) => {
+      if (appPreviewChannel !== channel || appSession !== channel.session || activeApp !== channel.app || !appFrameReady()) return;
+      let release = () => {};
+      try {
+        const bytes = new Uint8Array(event.data), view = new DataView(bytes.buffer);
+        if (bytes.length < 4 || bytes.length > 64 * 1024 * 1024) throw new Error("Invalid preview packet");
+        const size = view.getUint32(0);
+        if (!size || size > 65536 || size + 4 > bytes.length) throw new Error("Invalid preview header");
+        const packet = JSON.parse(new TextDecoder().decode(bytes.subarray(4, size + 4))), frame = packet.frame;
+        if (packet.sequence !== channel.sequence + 1 || !frame?.revision ||
+            ![frame.width, frame.height, frame.nativeWidth, frame.nativeHeight].every(n => Number.isInteger(n) && n > 0 && n <= 4096)) throw new Error("Invalid preview frame");
+        channel.sequence = packet.sequence;
+        const acknowledge = () => {
+          if (appPreviewChannel === channel && socket.readyState === WebSocket.OPEN)
+            socket.send(JSON.stringify({ sequence: packet.sequence, revision: frame.revision }));
+        };
+        let released = false, src = "", blob = null;
+        if (!frame.unchanged) {
+          if (!['image/png', 'image/jpeg'].includes(packet.mime) || bytes.length === size + 4) throw new Error("Missing preview pixels");
+          blob = new Blob([bytes.subarray(size + 4)], { type: packet.mime });
+          src = URL.createObjectURL(blob);
+        }
+        const delivery = { release: () => { if (src && !released) { released = true; URL.revokeObjectURL(src); } },
+          onPaint: acknowledge, onError: () => failAppPreview(channel), imageKey: packet.imageKey || "", blob };
+        release = delivery.release;
+        appFrameTab = channel.app; appFrameRequest = channel.requestId + "-" + packet.sequence;
+        lastAppFrame = Date.now();
+        receiveAppFrame({ session: channel.session, app: channel.app, action: "frame", requestId: appFrameRequest,
+          value: { ...frame, data: src } }, delivery);
+      } catch { release(); failAppPreview(channel); }
+    };
+  } catch { failAppPreview(channel); }
+}
+
+function resetAppDecode(discardQueued = true) {
+  if (appDecodeJob) { clearTimeout(appDecodeJob.watchdog); appDecodeJob.delivery?.release(); }
+  appDecodeJob = null;
+  if (discardQueued) { appQueuedFrame?.delivery?.release(); appQueuedFrame = null; }
+}
+
+function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null, delivery = null) {
+  if (!src || !appFrameReady()) { delivery?.release(); return; }
+  // Capture may run one frame ahead of decoding. Keep one bounded reply and
+  // paint in revision order; a failed decode discards the dependent reply.
+  if (appDecodeJob) { appQueuedFrame = { src, frameInfo, patch, delivery }; return; }
+  if (!patch && (src === appShown || appShown && delivery?.imageKey && delivery.imageKey === appPaintedInfo.get(activeApp)?.imageKey)) {
     // JPEG can encode two slightly different captures to identical bytes.
     // The pixels are already correct, but acknowledge the newer revision.
     if (!appDecodeJob) {
@@ -4803,11 +4909,14 @@ function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null
       appPaintedInfo.set(activeApp, frameInfo);
       appBaseRevision = frameInfo?.revision || "";
     }
+    delivery?.release(); delivery?.onPaint();
+    updateAppFrameStats(false);
     return;
   }
   // A patch is only useful against the exact pixels currently on this canvas.
   if (patch && (!appCtx || !patch.baseRevision || patch.baseRevision !== appBaseRevision)) {
     appBaseRevision = "";
+    delivery?.release(); delivery?.onError();
     scheduleAppFrame(0);
     return;
   }
@@ -4816,25 +4925,35 @@ function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null
   const temp = new Image();
   temp.decoding = "async";
   resetAppDecode();
-  const job = { started: Date.now(), watchdog: 0 };
+  const job = { started: Date.now(), watchdog: 0, revision: shownInfo?.revision || "", delivery };
   appDecodeJob = job;
-  temp.onload = () => {
+  const paintDecoded = image => {
     if (appDecodeJob !== job || appShown !== src || activeApp !== shownApp || appSession !== shownSession) return;
-    if (temp.naturalWidth <= 0 || temp.naturalHeight <= 0) { temp.onerror(); return; }
-    if (patch && (appBaseRevision !== patch.baseRevision ||
-        ![patch.x, patch.y, patch.width, patch.height].every(Number.isInteger) ||
-        patch.x < 0 || patch.y < 0 || patch.width !== temp.naturalWidth || patch.height !== temp.naturalHeight ||
-        patch.x + patch.width > appCanvas.width || patch.y + patch.height > appCanvas.height ||
-        shownInfo?.width !== appCanvas.width || shownInfo?.height !== appCanvas.height)) { temp.onerror(); return; }
-    resetAppDecode();
+    const decodedWidth = image.naturalWidth ?? image.width, decodedHeight = image.naturalHeight ?? image.height;
+    if (decodedWidth <= 0 || decodedHeight <= 0) { temp.onerror(); return; }
+    let rectangles = null;
+    if (patch) {
+      rectangles = patch.rects || [{ ...patch, sourceX: 0, sourceY: 0 }];
+      if (appBaseRevision !== patch.baseRevision ||
+          !Array.isArray(rectangles) || rectangles.length < 1 || rectangles.length > 128 ||
+          shownInfo?.width !== appCanvas.width || shownInfo?.height !== appCanvas.height ||
+          (!patch.rects && (patch.width !== decodedWidth || patch.height !== decodedHeight)) ||
+          rectangles.some(r => ![r.x, r.y, r.width, r.height, r.sourceX, r.sourceY].every(Number.isInteger) ||
+            r.x < 0 || r.y < 0 || r.sourceX < 0 || r.sourceY < 0 || r.width <= 0 || r.height <= 0 ||
+            r.x + r.width > appCanvas.width || r.y + r.height > appCanvas.height ||
+            r.sourceX + r.width > decodedWidth || r.sourceY + r.height > decodedHeight)) { temp.onerror(); return; }
+    }
+    resetAppDecode(false);
     if (appPaintedInfo.get(shownApp)?.surface !== shownInfo?.surface) cancelAppInteraction();
     appPaintedInfo.set(shownApp, shownInfo);
     if (appCanvas && appCtx) {
       if (!patch) {
-        if (appCanvas.width !== temp.naturalWidth) appCanvas.width = temp.naturalWidth;
-        if (appCanvas.height !== temp.naturalHeight) appCanvas.height = temp.naturalHeight;
+        if (appCanvas.width !== decodedWidth) appCanvas.width = decodedWidth;
+        if (appCanvas.height !== decodedHeight) appCanvas.height = decodedHeight;
       }
-      appCtx.drawImage(temp, patch?.x || 0, patch?.y || 0);
+      if (rectangles) {
+        for (const r of rectangles) appCtx.drawImage(image, r.sourceX, r.sourceY, r.width, r.height, r.x, r.y, r.width, r.height);
+      } else appCtx.drawImage(image, 0, 0);
       setHidden(appCanvas, false);
       setHidden(appImage, true);
     } else {
@@ -4842,23 +4961,22 @@ function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null
       setHidden(appImage, false);
     }
     appBaseRevision = shownInfo?.revision || "";
-    syncAppZoom();
+    delivery?.onPaint();
+    syncAppZoom(false);
     const decodeMs = Math.max(0, Date.now() - job.started);
     appFrameInterval = Math.max(1000 / appStreamOptions().fps, Math.ceil(appWorkMs * 1.15 + Math.min(32, decodeMs)));
-    appStatsFrames++;
-    if (!appStatsStart) appStatsStart = Date.now();
-    if (Date.now() - appStatsStart >= 1000) {
-      appFrameStats.textContent = `${Math.round(appStatsFrames * 1000 / (Date.now() - appStatsStart))} fps · ${Math.round(appLastLatency)} ms`;
-      appFrameStats.title = `${shownInfo.nativeWidth} × ${shownInfo.nativeHeight} desktop · ${shownInfo.width} × ${shownInfo.height} stream · measured changed frames and request latency`;
-      appStatsStart = Date.now(); appStatsFrames = 0;
-    }
+    updateAppFrameStats(true);
     setHidden(appBlank, true);
     const cursor = appById(activeApp)?.cursor;
     if (cursor) updateAppCursor(cursor.x, cursor.y);
     setAppStreamStatus("Live");
     appStreamStatus.title += ` · decode and paint: ${Math.round(decodeMs)} ms`;
+    const queued = appQueuedFrame;
+    appQueuedFrame = null;
+    if (queued) showAppFrame(queued.src, queued.frameInfo, queued.patch, queued.delivery);
     scheduleAppFrame();
   };
+  temp.onload = () => paintDecoded(temp);
   temp.onerror = () => {
     if (appDecodeJob !== job || appShown !== src || activeApp !== shownApp || appSession !== shownSession) return;
     resetAppDecode();
@@ -4867,10 +4985,31 @@ function showAppFrame(src, frameInfo = appFrameInfo.get(activeApp), patch = null
     appFrames.delete(shownApp);
     appFrameInfo.delete(shownApp);
     setAppStreamStatus("Reconnecting");
+    delivery?.onError();
     scheduleAppFrame(200);
   };
   job.watchdog = setTimeout(() => temp.onerror(), 6000);
-  temp.src = src;
+  if (delivery?.blob && appCtx && typeof createImageBitmap === "function") {
+    createImageBitmap(delivery.blob).then(bitmap => {
+      try { paintDecoded(bitmap); }
+      finally { bitmap.close(); }
+    }, () => {
+      // Some runtimes expose the API without supporting every image codec.
+      if (appDecodeJob === job) temp.src = src;
+    });
+  } else temp.src = src;
+  scheduleAppFrame();
+}
+
+function updateAppFrameStats(painted) {
+  if (painted) appStatsFrames++;
+  if (!appStatsStart) appStatsStart = Date.now();
+  const elapsed = Date.now() - appStatsStart;
+  if (elapsed < 1000) return;
+  appFrameStats.textContent = appStatsFrames ? `${Math.round(appStatsFrames * 1000 / elapsed)} fps · ${Math.round(appLastLatency)} ms` : `Idle · ${Math.round(appLastLatency)} ms`;
+  const info = appPaintedInfo.get(activeApp);
+  if (info) appFrameStats.title = `${info.nativeWidth} × ${info.nativeHeight} desktop · ${info.width} × ${info.height} stream · measured changed frames and ${appPreviewChannel ? "capture time" : "request latency"}`;
+  appStatsStart = Date.now(); appStatsFrames = 0;
 }
 
 function updateAppCursor(nativeX, nativeY, label = "", triggerRipple = false) {
@@ -4926,6 +5065,13 @@ new ResizeObserver(() => {
 
 Events.On("feather:app", (event) => {
   const data = payload(event);
+  if (data?.action === "preview") {
+    const channel = appPreviewChannel;
+    if (channel && data.requestId === channel.requestId && data.session === channel.session && data.app === channel.app) {
+      if (data.error) failAppPreview(channel); else openAppPreview(channel, data.value);
+    }
+    return;
+  }
   if (data && appSessionRequests.has(data.requestId)) {
     const job = appSessionRequests.get(data.requestId);
     clearTimeout(job.timer); appSessionRequests.delete(data.requestId);
@@ -4966,29 +5112,41 @@ Events.On("feather:app", (event) => {
     if (sameAppRoute(job.route, appControlRoute(job.request))) { clearTimeout(appFrameTimer); appFrameTimer = 0; scheduleAppFrame(0); }
     return;
   }
-  if (!data || data.session !== appSession || data.action !== "frame" || data.requestId !== appFrameRequest || data.app !== appFrameTab) return;
-  const elapsed = Math.max(0, Date.now() - lastAppFrame);
+  receiveAppFrame(data);
+});
+
+function receiveAppFrame(data, delivery = null) {
+  if (!data || data.session !== appSession || data.action !== "frame" || data.requestId !== appFrameRequest || data.app !== appFrameTab) { delivery?.release(); return; }
+  const elapsed = Math.max(0, delivery ? data.value?.captureMs || 0 : Date.now() - lastAppFrame);
   appLastLatency = elapsed;
   resetAppFrame();
   if (!data.error) {
     setAppStreamStatus(appPreviewEnabled ? "Live" : "Paused");
-    appStreamStatus.title = `Preview round trip: ${Math.round(elapsed)} ms · capture: ${Math.round(data.value?.captureMs || 0)} ms`;
+    appStreamStatus.title = delivery ? `Capture: ${Math.round(elapsed)} ms${data.value?.sourceMs > 0 ? ` · app render: ${Math.round(data.value.sourceMs)} ms · image age: ${Math.round(data.value.sourceAgeMs)} ms` : ""}` : `Preview round trip: ${Math.round(elapsed)} ms · capture: ${Math.round(data.value?.captureMs || 0)} ms`;
   } else {
     setAppStreamStatus(appPreviewEnabled ? "Reconnecting" : "Paused");
     appStreamStatus.title = "Waiting for the agent's app to become available";
   }
   if (!data.error && data.value?.unchanged) {
+    delivery?.onPaint();
+    updateAppFrameStats(false);
     if (!appFrames.has(data.app)) appFrameInfo.delete(data.app);
-    appFrameInterval = Math.min(1000, Math.round(appFrameInterval * 1.4) + 16);
+    // A capture between two animation ticks is not an idle desktop. Retain
+    // motion pacing through brief duplicate frames before backing off.
+    appFrameInterval = Date.now() - appLastChangedFrame < 500
+      ? 1000 / appStreamOptions().fps
+      : Math.min(1000, Math.round(appFrameInterval * 1.4) + 16);
     if (appFrameInterval >= 1000) appFrameStats.textContent = "Idle · " + Math.round(elapsed) + " ms";
   } else if (!data.error && data.value?.data && appById(data.app)) {
-    // At most 60 FPS, with headroom for capture/encoding and the last paint.
-    // Start-to-start pacing includes transport and decoding; frames never queue.
+    appLastChangedFrame = Date.now();
+    // Keep headroom above 60 FPS for capture/encoding and the last paint.
+    // Start-to-start pacing includes transport; one dependent reply may wait
+    // for decoding so that capture and paint overlap without building a backlog.
     appWorkMs = Math.max(0, data.value.workMs ?? data.value.captureMs ?? 0);
     appFrameInterval = Math.max(1000 / appStreamOptions().fps, Math.ceil(appWorkMs * 1.15));
-    const src = data.value.data.startsWith("data:") ? data.value.data : "data:image/jpeg;base64," + data.value.data;
-    const info = { width: data.value.width, height: data.value.height, nativeWidth: data.value.nativeWidth, nativeHeight: data.value.nativeHeight, revision: data.value.revision, surface: data.value.surface };
-    if (data.value.patch) {
+    const src = delivery || data.value.data.startsWith("data:") ? data.value.data : "data:image/jpeg;base64," + data.value.data;
+    const info = { width: data.value.width, height: data.value.height, nativeWidth: data.value.nativeWidth, nativeHeight: data.value.nativeHeight, revision: data.value.revision, surface: data.value.surface, imageKey: delivery?.imageKey || "" };
+    if (delivery || data.value.patch || data.value.atlas) {
       // Never cache a patch as a complete image. Returning to a tab requests a
       // full frame if its canvas was cleared, without retaining image chains.
       appFrames.delete(data.app);
@@ -4997,11 +5155,11 @@ Events.On("feather:app", (event) => {
       appFrameInfo.set(data.app, info);
       appFrames.set(data.app, src);
     }
-    if (data.app === activeApp) showAppFrame(src, info, data.value.patch);
+    if (data.app === activeApp) showAppFrame(src, info, data.value.patch || data.value.atlas, delivery);
   }
   if (data.error) appFrameInterval = Math.min(3000, Math.max(400, appFrameInterval * 2));
   scheduleAppFrame();
-});
+}
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) cancelAppInteraction();

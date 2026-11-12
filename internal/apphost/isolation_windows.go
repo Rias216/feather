@@ -300,6 +300,13 @@ func (c *privateWorkspace) executable(ctx context.Context, path, packageDir stri
 		return "", err
 	}
 	if packageDir == "" {
+		// Bundled desktop tools use the current immutable worker executable.
+		// Keeping its hashed name in a mutable per-app installation would make
+		// saved Files/editor windows depend on an obsolete Feather build.
+		if host, hostErr := nativeHostExecutable(ctx); hostErr == nil && strings.EqualFold(host, resolved) {
+			c.code = filepath.Dir(resolved)
+			return resolved, nil
+		}
 		// Reuse installed system code without copying large runtimes or
 		// changing their ACLs. User-installed packages get private copies.
 		for _, base := range []string{os.Getenv("SystemRoot"), os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)")} {

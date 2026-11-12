@@ -38,6 +38,10 @@ func (c *captureContext) captureFrameDelta(h uintptr, quality, maxWidth int, rev
 	return c.capture(h, quality)
 }
 
+func (c *captureContext) captureFrameStreaming(h uintptr, quality, maxWidth int, revision string, delta, streaming bool) (*FrameResult, error) {
+	return c.capture(h, quality)
+}
+
 func dockWindow(target, parent nativeHandle, x, y, w, h int) error {
 	return fmt.Errorf("native window docking is supported on Windows")
 }
