@@ -1,22 +1,16 @@
 // feather — window mode frontend.
 //
-// This file draws and nothing else. Every key, click and wheel notch is handed
-// straight to Go, which routes it through exactly the same session code the
-// terminal frontend uses; what comes back is pane output and a description of
-// what the screen should look like. Keeping all the behaviour on one side is
-// what stops the two modes from drifting apart.
-//
-// Two things here are more than drawing, and both are the same exception: a
-// browser tile's frame and the pointer gestures over the tiles. Neither can be
-// expressed in cells, so the page measures them in pixels and tells Go what it
-// found — which tile was dropped on which edge, where a divider was dragged to.
-// The decision is still Go's every time.
+// Go owns processes, sessions, input routing and layout. The page draws their
+// state and handles local interactions: editing fields, terminal selection and
+// search, browser previews and pointer gestures. Workspace actions go back to
+// the same session code used by the terminal frontend.
 
-import { System, Events, Window } from "/wails/runtime.js";
+import { System, Events, Window, Browser } from "/wails/runtime.js";
 import { createGitPanel } from "/git.js";
 import { createVoicePanel } from "/voice.js";
 import { createBackgroundPicker } from "/backgrounds.js";
 import { createSettings } from "/settings.js";
+import { installChromeControls } from "/controls.js";
 
 // Read lazily: the terminal library is a classic script, and reaching for it at
 // module-evaluation time would tie startup to script ordering.
@@ -47,10 +41,10 @@ for (const canvas of [overviewSurface, overviewLight]) canvas.addEventListener("
 const overview = {
   active: false, inputEpoch: 0, selected: null, hover: null, x: 0, y: 0, scale: 1, fit: 1,
   width: 1, height: 1, tiles: [], groups: [], pointer: null, focus: null,
-  // Everything the animation loop owns: the opening lens, a glide in
-  // progress, the drift left by a flick, where the eye is leaning, and how
+  // Everything the animation loop owns: a glide in progress, the drift left
+  // by a flick, where the eye is leaning, and how
   // far each tile has risen towards the pointer.
-  intro: 1, introAt: 0, last: 0, glide: null, drift: null,
+  last: 0, glide: null, drift: null,
   eyeX: 0, eyeY: 0, eyeAimX: 0, eyeAimY: 0, lifts: new Map(),
 };
 
@@ -108,10 +102,30 @@ function setStyle(node, name, value) {
 function setHidden(node, hidden) {
   if (node.hidden !== hidden) node.hidden = hidden;
 }
+
+function setText(node, value) {
+  const next = String(value ?? "");
+  if (node.textContent !== next) node.textContent = next;
+}
 const statusBar = document.getElementById("status");
 const composer = document.getElementById("composer");
 const overlay = document.getElementById("overlay");
 const probeHost = document.getElementById("probe");
+const interactionFeedback = document.createElement("div");
+interactionFeedback.id = "interaction-feedback";
+interactionFeedback.setAttribute("role", "status");
+interactionFeedback.setAttribute("aria-live", "polite");
+document.body.appendChild(interactionFeedback);
+let interactionFeedbackTimer = 0;
+function announceInteraction(text) {
+  clearTimeout(interactionFeedbackTimer);
+  interactionFeedback.textContent = text;
+  interactionFeedback.classList.add("visible");
+  interactionFeedbackTimer = setTimeout(() => {
+    interactionFeedback.classList.remove("visible");
+    interactionFeedback.textContent = "";
+  }, 3500);
+}
 
 /** id -> { term, card, termEl, title, lastScroll, kind, frame, address, nav } */
 const panes = new Map();
@@ -122,8 +136,14 @@ const early = new Map();
 const outputViewer = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const motionPreference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 const prefersReducedMotion = () => settings.reducedMotion(motionPreference?.matches);
+const surfaceFade = [{ opacity: 0 }, { opacity: 1 }];
+const motionTokens = getComputedStyle(document.documentElement);
+const motionEase = motionTokens.getPropertyValue("--motion-ease").trim() || "cubic-bezier(.2,.8,.2,1)";
+const motionPanel = parseFloat(motionTokens.getPropertyValue("--motion-panel")) || 240;
+const pressHold = parseFloat(motionTokens.getPropertyValue("--motion-press-hold")) || 90;
+const pressRelease = parseFloat(motionTokens.getPropertyValue("--motion-press-release")) || 180;
 const surfaceMotions = new Map();
-function animateSurface(node, frames, duration = 180, done = () => {}) {
+function animateSurface(node, frames, duration = 180, done = () => {}, easing = motionEase) {
   const previous = surfaceMotions.get(node);
   previous?.animation.cancel();
   surfaceMotions.delete(node);
@@ -131,7 +151,7 @@ function animateSurface(node, frames, duration = 180, done = () => {}) {
     done();
     return;
   }
-  const animation = node.animate(frames, { duration, easing: "cubic-bezier(.2,.8,.2,1)", fill: "both" });
+  const animation = node.animate(frames, { duration, easing, fill: "both" });
   const finish = () => {
     if (surfaceMotions.get(node)?.animation !== animation) return;
     surfaceMotions.delete(node);
@@ -141,13 +161,182 @@ function animateSurface(node, frames, duration = 180, done = () => {}) {
   surfaceMotions.set(node, { animation, finish });
   animation.onfinish = finish;
 }
+
+// A fast click still needs a visible acknowledgment. Press ink appears on the
+// first frame, stays briefly, then eases away independently of navigation.
+// Additive shadows preserve selection, primary colors and surface animations.
+const pressFeedback = new Map(), pointerFeedback = new Map(), keyboardFeedback = new Map();
+let lastPointerFeedback = null, pointerFeedbackTimer = 0;
+function pressTarget(event) {
+  const node = event.target?.closest?.('button, [role="button"], summary, a[href], input[role="switch"], #overview .card');
+  if (!node || node.closest('[hidden], [inert], :disabled, [aria-disabled="true"]') ||
+      node.matches('.divider, [role="separator"]') || node.closest("#probe")) return null;
+  return node;
+}
+function clearPressFeedback(node) {
+  const feedback = pressFeedback.get(node);
+  if (!feedback) return;
+  clearTimeout(feedback.timer);
+  feedback.animation.cancel();
+  pressFeedback.delete(node);
+}
+function beginPressFeedback(node) {
+  if (!node?.animate) return;
+  clearPressFeedback(node);
+  const color = getComputedStyle(node).color;
+  const animation = node.animate([
+    { boxShadow: `inset 0 0 0 999px color-mix(in srgb, ${color} 12%, transparent)` },
+    { boxShadow: "inset 0 0 0 999px transparent" },
+  ], { duration: pressRelease, easing: motionEase, composite: "add", fill: "both" });
+  animation.pause();
+  animation.currentTime = 0;
+  const feedback = { animation, started: performance.now(), held: true, timer: 0 };
+  pressFeedback.set(node, feedback);
+  animation.onfinish = () => {
+    if (pressFeedback.get(node) === feedback) clearPressFeedback(node);
+  };
+}
+function releasePressFeedback(node) {
+  const feedback = pressFeedback.get(node);
+  if (!feedback || [...pointerFeedback.values(), ...keyboardFeedback.values()].includes(node)) return;
+  feedback.held = false;
+  clearTimeout(feedback.timer);
+  feedback.timer = setTimeout(() => {
+    if (pressFeedback.get(node) !== feedback) return;
+    if (!node.isConnected || prefersReducedMotion()) clearPressFeedback(node);
+    else feedback.animation.play();
+  }, Math.max(0, pressHold - (performance.now() - feedback.started)));
+}
+document.addEventListener("pointerdown", event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  const node = pressTarget(event);
+  if (!node) return;
+  const previous = pointerFeedback.get(event.pointerId);
+  pointerFeedback.delete(event.pointerId);
+  if (previous) releasePressFeedback(previous);
+  pointerFeedback.set(event.pointerId, node);
+  beginPressFeedback(node);
+}, true);
+for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, event => {
+  const node = pointerFeedback.get(event.pointerId);
+  pointerFeedback.delete(event.pointerId);
+  if (!node) return;
+  lastPointerFeedback = { node, at: performance.now() };
+  clearTimeout(pointerFeedbackTimer);
+  pointerFeedbackTimer = setTimeout(() => { lastPointerFeedback = null; }, 60);
+  releasePressFeedback(node);
+}, true);
+document.addEventListener("keydown", event => {
+  if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || !["Enter", " "].includes(event.key)) return;
+  const node = pressTarget(event);
+  if (!node) return;
+  const key = event.code || event.key, previous = keyboardFeedback.get(key);
+  keyboardFeedback.delete(key);
+  if (previous) releasePressFeedback(previous);
+  keyboardFeedback.set(key, node);
+  beginPressFeedback(node);
+}, true);
+document.addEventListener("keyup", event => {
+  const key = event.code || event.key, node = keyboardFeedback.get(key);
+  keyboardFeedback.delete(key);
+  if (node) releasePressFeedback(node);
+}, true);
+document.addEventListener("click", event => {
+  const node = pressTarget(event);
+  if (!node || pressFeedback.get(node)?.held ||
+      lastPointerFeedback?.node === node && performance.now() - lastPointerFeedback.at < 60) return;
+  beginPressFeedback(node);
+  releasePressFeedback(node);
+}, true);
+window.addEventListener("blur", () => {
+  clearTimeout(pointerFeedbackTimer); lastPointerFeedback = null;
+  pointerFeedback.clear(); keyboardFeedback.clear();
+  for (const node of pressFeedback.keys()) releasePressFeedback(node);
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return;
+  pointerFeedback.clear(); keyboardFeedback.clear();
+  for (const node of pressFeedback.keys()) clearPressFeedback(node);
+});
+// Selection follows a damped spring. Retargeting keeps its current position and
+// velocity, so quick keyboard navigation never restarts a canned transition.
+const markerSprings = new Map();
+let markerSpringFrame = 0;
+function placeMarker(node, values, immediate = false) {
+  let spring = markerSprings.get(node);
+  if (!spring) {
+    spring = { values: { ...values }, target: values, velocity: {}, last: 0 };
+    markerSprings.set(node, spring);
+    immediate = true;
+  }
+  spring.target = values;
+  if (immediate || prefersReducedMotion() || document.body.classList.contains("resizing")) {
+    spring.values = { ...values };
+    spring.velocity = {};
+    spring.last = 0;
+    paintMarker(node, values);
+    return;
+  }
+  if (!markerSpringFrame) markerSpringFrame = requestAnimationFrame(stepMarkerSprings);
+}
+function paintMarker(node, { x = 0, y = 0, width, height }) {
+  setStyle(node, "transform", `translate3d(${x}px, ${y}px, 0)`);
+  if (width != null) setStyle(node, "width", px(width));
+  if (height != null) setStyle(node, "height", px(height));
+  setStyle(node, "opacity", "1");
+}
+function stepMarkerSprings(now) {
+  markerSpringFrame = 0;
+  let moving = false;
+  for (const [node, spring] of markerSprings) {
+    if (!node.isConnected) { markerSprings.delete(node); continue; }
+    const dt = Math.min((now - (spring.last || now - 16)) / 1000, .032);
+    spring.last = now;
+    let settled = true;
+    // Small integration steps keep the spring stable on slower webviews.
+    const steps = Math.ceil(dt / .008), step = dt / steps;
+    for (const [key, target] of Object.entries(spring.target)) {
+      let value = spring.values[key] ?? target, velocity = spring.velocity[key] || 0;
+      for (let i = 0; i < steps; i++) {
+        velocity += ((target - value) * 520 - velocity * 40) * step;
+        value += velocity * step;
+      }
+      if (Math.abs(target - value) < .08 && Math.abs(velocity) < .6) {
+        value = target; velocity = 0;
+      } else settled = false;
+      spring.values[key] = value;
+      spring.velocity[key] = velocity;
+    }
+    paintMarker(node, spring.values);
+    if (settled) spring.last = 0;
+    else moving = true;
+  }
+  if (moving) markerSpringFrame = requestAnimationFrame(stepMarkerSprings);
+}
+function settleMotion() {
+  if (!prefersReducedMotion()) return;
+  for (const [node, feedback] of pressFeedback) {
+    if (feedback.held) feedback.animation.pause();
+    else clearPressFeedback(node);
+  }
+  finishSidebarSizing();
+  finishSidebarMotion();
+  finishSidebarFace();
+  for (const motion of [...surfaceMotions.values()]) motion.finish();
+  cancelAnimationFrame(markerSpringFrame);
+  markerSpringFrame = 0;
+  for (const [node, spring] of markerSprings) placeMarker(node, spring.target, true);
+  if (overview.active) {
+    const target = overview.glide;
+    stopOverviewMotion();
+    if (target) Object.assign(overview, { x: target.x, y: target.y, scale: target.scale });
+    if (overview.selected != null) overview.lifts.set(overview.selected, selectedLift);
+    drawOverviewCamera();
+  }
+}
 motionPreference?.addEventListener?.("change", (event) => {
   for (const pane of panes.values()) pane.term.options.cursorBlink = !prefersReducedMotion();
-  if (prefersReducedMotion()) {
-    finishSidebarMotion();
-    finishSidebarFace();
-    for (const motion of [...surfaceMotions.values()]) motion.finish();
-  }
+  settleMotion();
 });
 /** Which sidebar rows the reader has opened. Purely local: Go does not care. */
 const expanded = new Set();
@@ -155,7 +344,11 @@ const expanded = new Set();
 let cell = { w: 8, h: 17 };
 let state = null;
 let currentTheme = null;
+let themeSnapshot = "";
+const workspaceModals = new Set();
 let menuPaneID = null;
+let menuSessionID = null, menuReturnFocus = null;
+let findPaneID = null;
 let terminalLineHeight = 1.25;
 let measuredFont = "";
 let fontMeasureVersion = 0;
@@ -163,6 +356,9 @@ let sidebarShown = null;
 let sidebarAnimation = null;
 let sidebarFaceAnimation = null;
 let sidebarFace = "";
+let sidebarSession = "";
+let sidebarSizingTarget = null;
+let sidebarSizingTimer = 0;
 const sidebarReturns = new Map();
 let railWidth = 176;
 let railCollapsed = false;
@@ -174,33 +370,43 @@ try {
   }
 } catch { /* Storage may be disabled in an embedded webview. */ }
 
-function updateRailSize() {
+function saveRailSize() {
+  try { localStorage.setItem("feather.sessionRail", JSON.stringify({ width: railWidth, collapsed: railCollapsed })); } catch { /* Optional preference. */ }
+}
+
+function updateRailSize({ persist = true } = {}) {
+  const metrics = windowMetrics();
   const changingMode = rail.classList.contains("compact") !== railCollapsed;
   rail.classList.toggle("compact", railCollapsed);
-  if (changingMode) animateSurface(railList, [{ opacity: .25, transform: "translateX(-4px)" }, { opacity: 1, transform: "none" }], 180);
+  if (changingMode && !document.body.classList.contains("resizing")) animateSurface(railList, surfaceFade);
   const toggle = rail.querySelector("#rail-collapse");
   toggle.setAttribute("aria-expanded", String(!railCollapsed));
   toggle.setAttribute("aria-label", railCollapsed ? "Expand sessions" : "Collapse sessions");
   toggle.title = railCollapsed ? "Expand sessions" : "Collapse sessions";
   railResize.setAttribute("aria-valuenow", String(railCollapsed ? 52 : railWidth));
-  try { localStorage.setItem("feather.sessionRail", JSON.stringify({ width: railWidth, collapsed: railCollapsed })); } catch { /* Optional preference. */ }
-  send({ t: "metrics", ...windowMetrics() });
+  if (persist) saveRailSize();
+  send({ t: "metrics", ...metrics });
 }
 
 const send = (msg) => System.invoke(JSON.stringify(msg));
-const gitPanel = createGitPanel({ send, icon: chromeIcon, animate: animateSurface });
-const voicePanel = createVoicePanel({ send, getState: () => state, openSettings: () => settings.open("voice"), prepareController: () => settings.ensureSaved() });
+const gitPanel = createGitPanel({ send, icon: chromeIcon, animate: animateSurface, openURL: url => Browser.OpenURL(url),
+  onModal: open => setWorkspaceModal("git", open) });
+const voicePanel = createVoicePanel({ send, icon: chromeIcon, animate: animateSurface, getState: () => state, openSettings: () => settings.open("voice"), prepareController: () => settings.ensureSaved() });
 const settings = createSettings({
-  send, getState: () => state,
+  send, icon: chromeIcon, animate: animateSurface, getState: () => state,
+  onVisibility: open => setWorkspaceModal("settings", open),
   onChange() {
+    themeSnapshot = "";
     if (state) applyTheme(state);
     for (const pane of panes.values()) pane.term.options.cursorBlink = !prefersReducedMotion();
+    if (state) settleMotion();
   },
   onTab(tab) { if (tab === "appearance") backgroundPicker.refresh(); },
 });
 const backgroundPicker = createBackgroundPicker({ onChange() {
   if (state) for (const pane of panes.values()) syncPaneBackground(pane, state);
 }, showSettings: () => settings.open("backgrounds"), hideSettings: () => settings.close() });
+const chromeControls = installChromeControls();
 
 // A webview that fails early fails silently, so anything that goes wrong goes
 // back to Go over a channel that does not depend on the runtime bridge working.
@@ -214,7 +420,7 @@ appbar.addEventListener("click", (event) => {
   if (overview.active && !event.target.closest("[data-window]")) return;
   const git = event.target.closest("[data-app-git]");
   if (git) {
-    gitPanel.openBranches();
+    gitPanel.openBranches(git);
     return;
   }
   const command = event.target.closest("[data-cmd]");
@@ -385,6 +591,45 @@ window.addEventListener("resize", () => {
   }, 40);
 });
 
+// Both panel edges follow the latest pointer position once per frame. Persist
+// preferences only after dragging, and flush the last move before releasing.
+function bindPanelResize(handle, move, finish = () => {}) {
+  let frame = 0;
+  let pendingX = null;
+  const flush = () => {
+    frame = 0;
+    if (pendingX === null) return;
+    const x = pendingX;
+    pendingX = null;
+    move(x);
+  };
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    handle.classList.add("dragging");
+    document.body.classList.add("resizing", "panel-resizing");
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    pendingX = event.clientX;
+    if (!frame) frame = requestAnimationFrame(flush);
+  });
+  for (const kind of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    handle.addEventListener(kind, (event) => {
+      if (!handle.classList.contains("dragging")) return;
+      cancelAnimationFrame(frame);
+      flush();
+      handle.classList.remove("dragging");
+      document.body.classList.remove("resizing", "panel-resizing");
+      if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+      finish();
+      // Metadata and title updates are deferred while resizing.
+      if (state) apply(state);
+    });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Applying state
 // ---------------------------------------------------------------------------
@@ -540,6 +785,7 @@ function apply(s) {
   if (!s) return;
   state = s;
   cell = { w: s.cellW || cell.w, h: s.cellH || cell.h };
+  prepareSidebarSizing(s);
 
   const isResizing = document.body.classList.contains("resizing");
   if (isResizing) {
@@ -562,6 +808,8 @@ function apply(s) {
   drawRail(s);
   drawAppContext(s);
   drawSidebar(s, !!sidebarNavigation);
+  if (findPaneID !== null && (s.prompt || s.palette || s.confirmation || s.welcome || s.help?.length || !s.panes?.some(p => p.id === findPaneID))) closeTerminalFind(false);
+  if (menuSessionID !== null && !s.rail?.items?.some(item => item.id === menuSessionID)) closeTileMenu();
   if (menuPaneID !== null && (s.palette || s.prompt || s.confirmation || s.welcome || s.help?.length || !(s.panes || []).some((p) => p.id === menuPaneID))) closeTileMenu();
 
   const active = s.rail?.active ?? 0;
@@ -576,43 +824,78 @@ function apply(s) {
 
 function applyTheme(s) {
   const root = document.documentElement;
-  const t = currentTheme = settings.theme(s.theme);
-  setStyle(root, "--bg", t.background);
-  setStyle(root, "--surface", t.surface);
-  setStyle(root, "--surface-hi", t.surfaceHi);
-  setStyle(root, "--text", t.text);
-  setStyle(root, "--dim", t.dim);
-  setStyle(root, "--accent", t.accent);
-  setStyle(root, "--ok", t.ok);
-  setStyle(root, "--warn", t.warn);
-  setStyle(root, "--error", t.error);
-  setStyle(root, "--terminal-bg", t.terminal.background);
-  setStyle(root, "color-scheme", t.light ? "light" : "dark");
-  setStyle(root, "--plane-depth", t.light ? t.surfaceHi : "#000000");
-  setStyle(root, "--line-weight", (t.contrast ? 50 : t.lineWeight ?? 30) + "%");
-  setStyle(root, "--line-soft-weight", (t.contrast ? 30 : t.lineSoftWeight ?? 15) + "%");
-  setStyle(root, "--line-bright-weight", (t.contrast ? 70 : t.lineBrightWeight ?? 46) + "%");
-  setStyle(root, "--syntax-keyword", t.ansi?.[5] || t.accent);
-  setStyle(root, "--syntax-string", t.ansi?.[2] || t.ok);
-  setStyle(root, "--syntax-number", t.ansi?.[3] || t.warn);
-  setStyle(root, "--syntax-comment", t.dim);
-  for (const [index, name] of ["red", "yellow", "green", "cyan", "blue", "purple"].entries()) setStyle(root, "--identity-" + name, t.identities[index] || "");
-  setStyle(root, "--identity-muted", t.identities.length ? t.dim : "");
-  for (const [name, value] of Object.entries({ bg: s.theme.background, surface: s.theme.surface, text: s.theme.text, accent: s.theme.accent })) setStyle(root, "--config-" + name, value);
-  setStyle(root, "--cell-w", cell.w + "px");
-  setStyle(root, "--cell-h", cell.h + "px");
-  setStyle(root, "--pad", s.pad + "px");
-  if (s.topInset) setStyle(root, "--app-h", s.topInset + "px");
-  if (s.bottomInset) setStyle(root, "--status-h", s.bottomInset + "px");
-  if (s.titleHeight) setStyle(root, "--title-h", s.titleHeight + "px");
-  if (s.contentPadding != null) setStyle(root, "--card-pad", s.contentPadding + "px");
-  if (s.font?.family) setStyle(root, "--font", s.font.family);
-  if (s.font?.size) setStyle(root, "--font-size", s.font.size + "px");
-  shadeGround(t);
+  const snapshot = JSON.stringify([s.theme, s.font, cell.w, cell.h, s.pad,
+    s.topInset, s.bottomInset, s.titleHeight, s.contentPadding]);
+  const changed = snapshot !== themeSnapshot;
+  const t = changed ? settings.theme(s.theme) : currentTheme;
+  if (changed) {
+    themeSnapshot = snapshot;
+    currentTheme = t;
+    setStyle(root, "--bg", t.background);
+    setStyle(root, "--surface", t.surface);
+    setStyle(root, "--surface-hi", t.surfaceHi);
+    setStyle(root, "--text", t.text);
+    setStyle(root, "--dim", t.dim);
+    setStyle(root, "--accent", t.accent);
+    setStyle(root, "--ok", t.ok);
+    setStyle(root, "--warn", t.warn);
+    setStyle(root, "--error", t.error);
+    setStyle(root, "--terminal-bg", t.terminal.background);
+    setStyle(root, "color-scheme", t.light ? "light" : "dark");
+    setStyle(root, "--plane-depth", t.light ? t.surfaceHi : "#000000");
+    setStyle(root, "--line-weight", (t.contrast ? 50 : t.lineWeight ?? 30) + "%");
+    setStyle(root, "--line-soft-weight", (t.contrast ? 30 : t.lineSoftWeight ?? 15) + "%");
+    setStyle(root, "--line-bright-weight", (t.contrast ? 70 : t.lineBrightWeight ?? 46) + "%");
+    setStyle(root, "--syntax-keyword", t.ansi?.[5] || t.accent);
+    setStyle(root, "--syntax-string", t.ansi?.[2] || t.ok);
+    setStyle(root, "--syntax-number", t.ansi?.[3] || t.warn);
+    setStyle(root, "--syntax-comment", t.dim);
+    for (const [index, name] of ["red", "yellow", "green", "cyan", "blue", "purple"].entries()) setStyle(root, "--identity-" + name, t.identities[index] || "");
+    setStyle(root, "--identity-muted", t.identities.length ? t.dim : "");
+    for (const [name, value] of Object.entries({ bg: s.theme.background, surface: s.theme.surface, text: s.theme.text, accent: s.theme.accent })) setStyle(root, "--config-" + name, value);
+    setStyle(root, "--cell-w", cell.w + "px");
+    setStyle(root, "--cell-h", cell.h + "px");
+    setStyle(root, "--pad", s.pad + "px");
+    if (s.topInset) setStyle(root, "--app-h", s.topInset + "px");
+    if (s.bottomInset) setStyle(root, "--status-h", s.bottomInset + "px");
+    if (s.titleHeight) setStyle(root, "--title-h", s.titleHeight + "px");
+    if (s.contentPadding != null) setStyle(root, "--card-pad", s.contentPadding + "px");
+    if (s.font?.family) setStyle(root, "--font", s.font.family);
+    if (s.font?.size) setStyle(root, "--font-size", s.font.size + "px");
+    shadeGround(t);
+  }
   backgroundPicker.update(s, t.terminal.background);
   // Include terminals kept alive in other sessions. Recoloring an existing
   // renderer preserves its buffer, selection, scrollback and input routing.
   for (const pane of panes.values()) syncPaneBackground(pane, s);
+}
+
+function finishSidebarSizing() {
+  clearTimeout(sidebarSizingTimer);
+  sidebarSizingTimer = 0;
+  document.body.classList.remove("sidebar-sizing");
+}
+
+function prepareSidebarSizing(s) {
+  const side = s.sidebar || {};
+  const previous = sidebarSizingTarget;
+  sidebarSizingTarget = { session: s.sessionID, tab: side.tab, open: side.open, width: side.w,
+    cols: s.cols, rows: s.rows, cellWidth: cell.w };
+  // Direct manipulation and session switches stay anchored. Only changing a
+  // tab's preferred width animates the shared edge of panel and terminals.
+  if (!previous || !side.open || !previous.open || previous.session !== s.sessionID ||
+      previous.cols !== s.cols || previous.rows !== s.rows || previous.cellWidth !== cell.w ||
+      document.body.classList.contains("resizing") || overview.active || prefersReducedMotion()) {
+    finishSidebarSizing();
+    return;
+  }
+  if (previous.tab === side.tab || previous.width === side.w) return;
+  clearTimeout(sidebarSizingTimer);
+  document.body.classList.add("sidebar-sizing");
+  // Establish the current rendered geometry before applying the new cell boxes.
+  // CSS retargets an interrupted resize from its displayed position.
+  void getComputedStyle(sidebar).width;
+  sidebarSizingTimer = setTimeout(finishSidebarSizing, motionPanel + 32);
 }
 
 // layoutStage keeps the two halves of the window exactly where Go put them:
@@ -672,20 +955,22 @@ function finishSidebarMotion() {
 function showSidebar(open) {
   if (sidebarShown === open) return;
   const previous = sidebarShown;
+  const current = sidebar.hidden ? null : getComputedStyle(sidebar);
+  const from = current ? { opacity: current.opacity, transform: current.transform } : { opacity: 0, transform: "translateX(8px)" };
   const returnFocus = !open && document.activeElement?.closest?.("#sidebar");
   sidebarShown = open;
   finishSidebarMotion();
   if (!open) finishSidebarFace();
   sidebar.setAttribute("aria-hidden", String(!open));
+  sidebar.inert = !open;
   sidebarToggle.setAttribute("aria-expanded", String(open));
   sidebarToggle.setAttribute("aria-label", open ? "Hide sidebar" : "Show sidebar");
   if (returnFocus) sidebarToggle.focus();
   if ((!open && previous === null) || prefersReducedMotion() || !sidebar.animate) return;
   setHidden(sidebar, false);
   sidebar.classList.add(open ? "opening" : "closing");
-  const frames = [{ opacity: 0, transform: "translateX(24px)" }, { opacity: 1, transform: "none" }];
-  const animation = sidebar.animate(open ? frames : frames.slice().reverse(), {
-    duration: open ? 200 : 140, easing: "cubic-bezier(.2,.8,.2,1)", fill: "both",
+  const animation = sidebar.animate([from, open ? { opacity: 1, transform: "translateX(0)" } : { opacity: 0, transform: "translateX(6px)" }], {
+    duration: open ? 240 : 160, easing: motionEase, fill: "both",
   });
   sidebarAnimation = animation;
   animation.onfinish = () => {
@@ -700,16 +985,21 @@ function finishSidebarFace() {
   sideViews.classList.remove("switching");
 }
 
-function showSidebarFace(face) {
-  if (sidebarFace === face) return;
+function showSidebarFace(face, sessionID) {
+  if (sidebarFace === face && sidebarSession === sessionID) return;
   const previous = sidebarFace;
+  const opacity = sidebarFaceAnimation ? getComputedStyle(sideViews).opacity : .4;
   sidebarFace = face;
+  sidebarSession = sessionID;
   finishSidebarFace();
-  if (!previous || !sidebarShown || prefersReducedMotion() || !sideViews.animate) return;
+  // Session changes leave this surface anchored. Only an actual tab change
+  // needs a content transition; an identity transform can also rebase fixed UI.
+  if (!previous || previous === face || !sidebarShown || prefersReducedMotion() || !sideViews.animate) return;
   sideViews.classList.add("switching");
   const animation = sideViews.animate([
-    { opacity: .25, transform: "translateY(6px)" }, { opacity: 1, transform: "none" },
-  ], { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)", fill: "both" });
+    { opacity },
+    { opacity: 1 },
+  ], { duration: 200, easing: motionEase, fill: "both" });
   sidebarFaceAnimation = animation;
   animation.onfinish = () => {
     if (sidebarFaceAnimation === animation) finishSidebarFace();
@@ -873,11 +1163,8 @@ function tileShade(normal) {
 function overviewCamera(size) {
   domeShape(size);
   const cx = size.w / 2, cy = size.h / 2;
-  // The opening pull-back rides on top of the stored camera instead of inside
-  // it, so panning and zooming stay exact while it is still running.
-  const zoom = overview.intro;
-  const scale = overview.scale * zoom;
-  const originX = cx - (cx - overview.x) * zoom, originY = cy - (cy - overview.y) * zoom;
+  const scale = overview.scale;
+  const originX = overview.x, originY = overview.y;
   // The eye leans with the pointer. Nothing rotates and nothing at the apex
   // moves; the rim swings by a few pixels, which is the whole difference
   // between a picture of a curve and a surface you are standing in front of.
@@ -1005,6 +1292,7 @@ function openOverview() {
   if (overview.active || overviewBlocked(state) || dividerLayer.classList.contains("resizing") || sideResize.classList.contains("dragging")) return;
   overview.focus = document.activeElement;
   closeTileMenu();
+  closeTerminalFind(false);
   cancelDrag();
   dragging = false;
   overview.active = true;
@@ -1019,10 +1307,9 @@ function openOverview() {
   setHidden(overviewViewport, false);
   overviewWorld.appendChild(cards);
   cards.inert = true;
-  drawOverview(state);
+  drawOverview(state, false);
+  if (overview.selected != null) overview.lifts.set(overview.selected, selectedLift);
   fitOverview();
-  startOverviewIntro();
-  // The selected tile has to rise even when the opening animation is off.
   overviewAnimate();
   overviewViewport.focus({ preventScroll: true });
 }
@@ -1059,7 +1346,7 @@ function selectOverview(id = overview.selected) {
   send({ t: "overviewSelect", id });
 }
 
-function drawOverview(s) {
+function drawOverview(s, drawCamera = true) {
   const groups = s.overview || [];
   const projected = new Map(overview.tiles.map((tile) => [tile.id, tile]));
   const columns = Math.max(1, Math.ceil(Math.sqrt(groups.length)));
@@ -1107,7 +1394,7 @@ function drawOverview(s) {
       drawTitle(pane, p);
       const contentW = Math.max(1, pane.cols * cell.w);
       const contentH = Math.max(1, pane.rows * cell.h);
-      const top = s.titleHeight || 48, padding = s.contentPadding || 14;
+      const top = s.titleHeight ?? 48, padding = s.contentPadding ?? 14;
       const scale = Math.max(.001, Math.min((box.w - padding * 2) / contentW, (box.h - top - padding * 2) / contentH, 1));
       setStyle(termEl, "width", px(contentW));
       setStyle(termEl, "height", px(contentH));
@@ -1130,47 +1417,17 @@ function drawOverview(s) {
   const count = document.getElementById("overview-count");
   const label = `${groups.length} ${groups.length === 1 ? "session" : "sessions"} · ${visible.size} ${visible.size === 1 ? "tile" : "tiles"}`;
   if (count.textContent !== label) count.textContent = label;
-  drawOverviewCamera();
+  if (drawCamera) drawOverviewCamera();
 }
 
-// The dome only reads as one curved surface once you have seen it move, so
-// opening the overview is a step back from the desk rather than a cut. The
-// animation lives in overview.intro and any input snaps it to its end.
-function startOverviewIntro() {
-  overview.intro = 1;
-  overview.introAt = 0;
-  if (prefersReducedMotion()) return;
-  overview.intro = 1.16;
-  overview.introAt = Date.now();
-  overviewAnimate();
-  drawOverviewCamera();
-}
-
-function settleOverviewIntro() {
-  if (!overview.introAt && overview.intro === 1) return;
-  overview.intro = 1;
-  overview.introAt = 0;
-  drawOverviewCamera();
-}
-
-function advanceIntro(now) {
-  if (!overview.introAt) return false;
-  const t = Math.min(1, (now - overview.introAt) / 520);
-  overview.intro = 1 + .16 * Math.pow(1 - t, 3);
-  if (t < 1) return true;
-  overview.intro = 1;
-  overview.introAt = 0;
-  return false;
-}
-
-// One loop drives everything that moves in here: the opening step back, the eye
-// leaning after the pointer, a tile rising under it, a glide between two
+// One loop drives everything that moves in here: the eye leaning after the
+// pointer, a tile rising under it, a glide between two
 // framings, and the drift left behind by a flick. They share a frame, so the
 // dome is redrawn once however many of them happen to be running.
 let overviewLoop = null;
 
 function overviewAnimate() {
-  if (overviewLoop || !overview.active) return;
+  if (overviewLoop || !overview.active || workspaceModals.size) return;
   const token = overviewLoop = {};
   overview.last = Date.now();
   const step = () => {
@@ -1178,7 +1435,7 @@ function overviewAnimate() {
     const now = Date.now();
     const dt = Math.max(1, Math.min(64, now - overview.last));
     overview.last = now;
-    const running = [advanceIntro(now), advanceGlide(now), advanceDrift(dt), advanceEye(dt), advanceLift(dt)].some(Boolean);
+    const running = [advanceGlide(now), advanceDrift(dt), advanceEye(dt), advanceLift(dt)].some(Boolean);
     drawOverviewCamera();
     if (running) requestAnimationFrame(step);
     else overviewLoop = null;
@@ -1192,8 +1449,6 @@ function stopOverviewMotion() {
   overview.drift = null;
   overview.hover = null;
   overview.lifts.clear();
-  overview.intro = 1;
-  overview.introAt = 0;
   overview.eyeX = overview.eyeY = overview.eyeAimX = overview.eyeAimY = 0;
 }
 
@@ -1293,7 +1548,6 @@ function overviewFitScale(size) {
 }
 
 function fitOverview(animate = false) {
-  settleOverviewIntro();
   const size = overviewSize();
   overview.fit = overviewFitScale(size);
   const to = { scale: overview.fit };
@@ -1309,7 +1563,6 @@ function fitOverview(animate = false) {
 }
 
 function zoomOverview(factor, x, y, animate = false) {
-  settleOverviewIntro();
   overview.drift = null;
   const size = overviewSize();
   domeShape(size);
@@ -1341,7 +1594,7 @@ function drawOverviewCamera() {
   // Live terminal bytes and title updates do not move the scenery. Only
   // projection, lighting, scene or selection changes need another canvas draw.
   const inputs = [size.w, size.h, window.devicePixelRatio || 1, overview.x, overview.y,
-    overview.scale, overview.fit, overview.intro, overview.eyeX, overview.eyeY,
+    overview.scale, overview.fit, overview.eyeX, overview.eyeY,
     overview.width, overview.height, overview.selected, overview.hover,
     overview.groups.length, overview.tiles.length, ...Object.values(ground)];
   for (const group of overview.groups) inputs.push(group.x, group.y, group.w, group.h, group.active);
@@ -1527,11 +1780,14 @@ function drawOverviewSurface(camera) {
 // reason to pay for it once per tile.
 function drawOverviewShadows(ctx, camera) {
   const standing = overview.tiles.filter((tile) => tile.frame && tile.fade > .01);
-  if (!standing.length || !("filter" in ctx)) return;
+  if (!standing.length) return;
   const cast = (tiles, spread) => {
     if (!tiles.length) return;
     ctx.save();
-    ctx.filter = `blur(${Math.max(4, Math.min(30, spread)).toFixed(1)}px)`;
+    // A canvas filter isolates the entire viewport for every cast. A native
+    // shadow blurs only the silhouettes, keeping panning within a frame.
+    ctx.shadowColor = ground.shadow;
+    ctx.shadowBlur = Math.max(4, Math.min(30, spread)) * Math.min(2, window.devicePixelRatio || 1);
     ctx.fillStyle = ground.shadow;
     ctx.beginPath();
     for (const tile of tiles) {
@@ -1707,10 +1963,8 @@ overviewViewport.addEventListener("pointerdown", (e) => {
   e.stopPropagation();
   overviewViewport.focus({ preventScroll: true });
   overviewViewport.setPointerCapture(e.pointerId);
-  // Read the hit against what is on screen right now, then land the opening
-  // animation: settling first would move the tiles out from under the press.
+  // Resolve the tile against the currently displayed camera before panning.
   const hit = overviewHit(e)?.id;
-  settleOverviewIntro();
   overview.glide = null;
   overview.drift = null;
   overview.pointer = {
@@ -1819,7 +2073,11 @@ function syncPanes(s) {
 
     const box = tileBox(p);
     const { card } = pane;
-    const revealed = card.hidden;
+    const revealed = card.hidden || pane.leaving;
+    const interrupted = pane.leaving ? getComputedStyle(card) : null;
+    const from = interrupted ? { opacity: interrupted.opacity } : null;
+    pane.leaving = false;
+    card.inert = false;
     setHidden(card, false);
     if (card.classList.contains("overview-selected")) card.classList.remove("overview-selected");
     if (card.getAttribute("aria-label") !== null) card.removeAttribute("aria-label");
@@ -1834,6 +2092,16 @@ function syncPanes(s) {
 
     if (!document.body.classList.contains("resizing")) drawTitle(pane, p);
     syncTerm(pane, p, revealed);
+    if (revealed && !document.body.classList.contains("resizing")) {
+      const fresh = !pane.presented;
+      // Terminal text stays on its pixel grid throughout a switch. The rail's
+      // spring supplies the spatial cue while the live terminal fades in place.
+      animateSurface(card, [
+        from || { opacity: 0 },
+        { opacity: 1 },
+      ], fresh ? 280 : 210);
+    }
+    pane.presented = true;
   }
 
   // A pane missing from this session's list may still be running in another
@@ -1843,13 +2111,24 @@ function syncPanes(s) {
   const alive = new Set(s.alive || []);
   for (const id of [...panes.keys()]) {
     if (seen.has(id)) continue;
-    if (alive.has(id)) {
-      const pane = panes.get(id);
-      if (!pane.card.hidden) pane.card.hidden = true;
-      if (document.activeElement === pane.term?.textarea) pane.term.blur();
+    const pane = panes.get(id);
+    if (document.activeElement === pane.term?.textarea) pane.term.blur();
+    if (pane.card.hidden) {
+      if (!alive.has(id)) disposePane(id);
       continue;
     }
-    disposePane(id);
+    if (pane.leaving) continue;
+    pane.leaving = true;
+    pane.card.inert = true;
+    const current = getComputedStyle(pane.card);
+    animateSurface(pane.card, [
+      { opacity: current.opacity },
+      { opacity: 0 },
+    ], 130, () => {
+      pane.leaving = false;
+      if (state?.alive?.includes(id)) setHidden(pane.card, true);
+      else disposePane(id);
+    }, "cubic-bezier(.4,0,1,1)");
   }
 }
 
@@ -1887,9 +2166,12 @@ function syncPaneBackground(pane, s) {
 }
 
 function disposePane(id) {
+  if (findPaneID === id) closeTerminalFind(false);
   const pane = panes.get(id);
   if (!pane) return;
   pane.disposed = true;
+  surfaceMotions.get(pane.card)?.animation.cancel();
+  surfaceMotions.delete(pane.card);
   backgroundPicker.release(id);
   clearTimeout(pane.outputWatchdog);
   clearTimeout(pane.ackTimer);
@@ -1897,6 +2179,7 @@ function disposePane(id) {
   pane.card.remove();
   panes.delete(id);
   early.delete(id);
+  terminalScrolls.delete(id);
 }
 
 function syncTerm(pane, p, revealed) {
@@ -1916,7 +2199,7 @@ function syncTerm(pane, p, revealed) {
 
   // xterm only draws its cursor when it believes it has focus, and feather
   // decides who is focused, not the DOM.
-  if (p.focused && !typingInChrome()) {
+  if (p.focused && !typingInChrome() && !workspaceModals.size) {
     if (document.activeElement !== term.textarea) term.focus();
   } else if (document.activeElement === term.textarea) term.blur();
 }
@@ -1958,9 +2241,9 @@ function observeViewport(pane) {
 
 function createPane(p, s) {
   const card = document.createElement("div");
-  card.className = "card kind-" + p.kind + " entering";
+  card.className = "card kind-" + p.kind;
+  card.id = `terminal-${p.id}`;
   card.hidden = true;
-  setTimeout(() => card.classList.remove("entering"), 240);
   card.dataset.id = String(p.id);
 
   const title = document.createElement("div");
@@ -2089,16 +2372,17 @@ function drawTitle(pane, p) {
   const selected = String(p.marked || p.focused);
   if (pane.title.getAttribute("aria-label") !== label) pane.title.setAttribute("aria-label", label);
   if (pane.title.getAttribute("aria-pressed") !== selected) pane.title.setAttribute("aria-pressed", selected);
+  pane.title.title = "Double-click header to zoom · Double-click name or F2 to rename · Right-click for actions";
   if (!renderChanged(pane.title, [p.id, p.n, p.marked, p.bell, p.exited, p.activity,
     p.scroll, p.exitCode, p.label, p.title, p.name, p.dir, menuPaneID === p.id])) return;
   const badges = [];
   if (p.marked) badges.push(`<i class="badge mark" title="marked for a shared prompt">◉</i>`);
   if (p.bell) badges.push(`<i class="badge bell" title="rang the bell">▲</i>`);
   else if (!p.exited) badges.push(`<i class="badge live${p.activity ? " activity" : ""}" title="${p.activity ? "producing output" : "running"}">●</i>`);
-  if (p.scroll > 0) badges.push(`<i class="badge scroll" title="scrolled back">↑${p.scroll}</i>`);
+  if (p.scroll > 0) badges.push(`<button class="badge scroll" data-tile="${p.id}" data-do="live" title="Return to live output" aria-label="Return to live output">↑${p.scroll}</button>`);
   if (p.exited) {
     badges.push(
-      `<i class="badge exit${p.exitCode === 0 ? " clean" : ""}" title="the program finished">exit ${p.exitCode}</i>`,
+      `<button class="badge exit${p.exitCode === 0 ? " clean" : ""}" data-tile="${p.id}" data-do="restart" title="Restart this terminal" aria-label="Restart this terminal">exit ${p.exitCode}</button>`,
     );
   }
 
@@ -2112,11 +2396,12 @@ function drawTitle(pane, p) {
   const sub = p.name ? agent : shellAgent ? "shell" : runningTitle;
   const hint = [p.name ? runningTitle : "", p.dir || ""].filter(Boolean).join(" · ");
 
-  const html =
+  if (!pane.titleParts) {
+    paint(pane.title,
     `<span class="grip" data-grip="${p.id}" title="Click to select · Ctrl-click to select multiple · Drag to move">` +
     `<b class="num" title="Terminal ${p.n}">${p.n}</b>` +
     `<span class="terminal-caption"><span class="name">${esc(name)}</span>` +
-    (sub ? `<span class="sub" title="${esc(hint)}">${esc(sub)}</span>` : "") + `</span>` +
+    `<span class="sub"></span></span>` +
     `</span>` +
     `<span class="badges">${badges.join("")}</span>` +
     `<span class="tools">` +
@@ -2126,14 +2411,32 @@ function drawTitle(pane, p) {
     `aria-label="Split ${esc(name)} below">${chromeIcon("rows")}</button>` +
     `<button class="tool tile-menu-trigger" data-menu="${p.id}" title="Tile actions" ` +
     `aria-label="Actions for ${esc(name)}" aria-haspopup="menu" aria-expanded="false">${chromeIcon("more")}</button>` +
-    `</span>`;
-
-  const focused = document.activeElement === pane.title.querySelector(".tile-menu-trigger");
-  const replaced = paint(pane.title, html);
-  const trigger = pane.title.querySelector(".tile-menu-trigger");
+    `</span>`);
+    pane.titleParts = {
+      number: pane.title.querySelector(".num"), name: pane.title.querySelector(".name"),
+      sub: pane.title.querySelector(".sub"), badges: pane.title.querySelector(".badges"),
+      beside: pane.title.querySelector('[data-do="splitBeside"]'),
+      below: pane.title.querySelector('[data-do="splitBelow"]'),
+      trigger: pane.title.querySelector(".tile-menu-trigger"),
+    };
+  }
+  // Activity and scroll badges change while the pointer or keyboard is on a
+  // control. Keep those controls mounted so their press and focus survive.
+  const parts = pane.titleParts;
+  setText(parts.number, p.n);
+  parts.number.title = `Terminal ${p.n}`;
+  if (!parts.name.querySelector("input")) setText(parts.name, name);
+  parts.name.title = "Double-click to rename tile · F2";
+  setText(parts.sub, sub);
+  setHidden(parts.sub, !sub);
+  parts.sub.title = hint;
+  paint(parts.badges, badges.join(""));
+  parts.beside.setAttribute("aria-label", `Split ${name} beside`);
+  parts.below.setAttribute("aria-label", `Split ${name} below`);
+  parts.trigger.setAttribute("aria-label", `Actions for ${name}`);
+  const trigger = parts.trigger;
   const isOpen = String(menuPaneID === p.id);
   if (trigger?.getAttribute("aria-expanded") !== isOpen) trigger?.setAttribute("aria-expanded", isOpen);
-  if (replaced && focused) trigger?.focus();
 }
 
 // Go sends "agent · what it is running". The agent's name is the heading; the
@@ -2181,8 +2484,8 @@ function menuAction(p, action, icon, label, extra = "") {
     `${chromeIcon(icon)}<span>${label}</span></button>`;
 }
 
-function openTileMenu(id, anchor) {
-  if (menuPaneID === id) {
+function openTileMenu(id, anchor, point = null, terminal = false) {
+  if (menuPaneID === id && !point) {
     closeTileMenu();
     return;
   }
@@ -2190,7 +2493,15 @@ function openTileMenu(id, anchor) {
   if (!p) return;
   closeTileMenu();
   menuPaneID = id;
+  menuReturnFocus = anchor;
+  tileMenu.setAttribute("aria-label", terminal ? "Terminal actions" : "Tile actions");
+  const local = (action, icon, label, disabled = false) =>
+    `<button class="menu-action" role="menuitem" data-terminal-action="${action}"${disabled ? " disabled" : ""}>${chromeIcon(icon)}<span>${label}</span></button>`;
   paint(tileMenu,
+    (terminal ? local("copy", "rows", "Copy selection", !panes.get(id)?.term.hasSelection()) +
+      local("paste", "prompt", "Paste") + local("selectAll", "select", "Select all") + local("find", "search", "Find in terminal") +
+      `<div class="menu-separator" role="separator"></div>` : "") +
+    menuAction(p, "rename", "pencil", "Rename tile") +
     menuAction(p, "mark", "mark", p.marked ? "Unmark tile" : "Mark for shared prompt") +
     menuAction(p, "splitBeside", "columns", "Split beside") +
     menuAction(p, "splitBelow", "rows", "Split below") +
@@ -2199,28 +2510,195 @@ function openTileMenu(id, anchor) {
     `<div class="menu-separator" role="separator"></div>` +
     menuAction(p, "close", "close", "Close tile", "danger"));
   anchor.setAttribute("aria-expanded", "true");
+  positionContextMenu(anchor, point);
+}
+
+function positionContextMenu(anchor, point = null) {
   setHidden(tileMenu, false);
   const box = anchor.getBoundingClientRect();
   const menu = tileMenu.getBoundingClientRect();
-  setStyle(tileMenu, "left", px(Math.max(8, Math.min(box.right - menu.width, window.innerWidth - menu.width - 8))));
-  setStyle(tileMenu, "top", px(Math.max(8, Math.min(box.bottom + 8, window.innerHeight - menu.height - 8))));
-  tileMenu.querySelector(".menu-action")?.focus();
+  setStyle(tileMenu, "left", px(Math.max(8, Math.min(point?.x ?? box.right - menu.width, window.innerWidth - menu.width - 8))));
+  setStyle(tileMenu, "top", px(Math.max(8, Math.min(point?.y ?? box.bottom + 8, window.innerHeight - menu.height - 8))));
+  tileMenu.querySelector(".menu-action:not(:disabled)")?.focus();
 }
 
 function closeTileMenu(restoreFocus = false) {
-  if (menuPaneID === null) return;
-  const trigger = panes.get(menuPaneID)?.title.querySelector(".tile-menu-trigger");
+  if (tileMenu.hidden) return;
+  const trigger = menuReturnFocus;
   trigger?.setAttribute("aria-expanded", "false");
   menuPaneID = null;
+  menuSessionID = null;
+  menuReturnFocus = null;
   setHidden(tileMenu, true);
   if (restoreFocus) trigger?.focus();
 }
 
 tileMenu.addEventListener("click", (event) => {
+  const terminal = event.target.closest("[data-terminal-action]");
+  if (terminal) {
+    const id = menuPaneID, pane = panes.get(id), action = terminal.dataset.terminalAction;
+    closeTileMenu();
+    if (!pane) return;
+    if (action === "find") openTerminalFind(id);
+    else if (action === "selectAll") { pane.term.selectAll(); pane.term.focus(); }
+    else if (action === "copy") { copySelection(pane); pane.term.focus(); }
+    else if (action === "paste") pasteClipboard(pane);
+    return;
+  }
+  const session = event.target.closest("[data-session-menu]");
+  if (session) {
+    const id = menuSessionID, action = session.dataset.sessionMenu;
+    const row = [...railList.querySelectorAll("[data-session]")].find(row => row.dataset.sessionId === id);
+    closeTileMenu();
+    if (!row) return;
+    if (action === "rename") beginSessionRename(row);
+    else if (action === "earlier" || action === "later") {
+      const rows = [...railList.querySelectorAll("[data-session]")];
+      const target = rows[rows.indexOf(row) + (action === "later" ? 1 : -1)];
+      if (target) send({ t: "session", do: "move", sessionId: id, text: target.dataset.sessionId, dir: action === "later" ? "after" : "before" });
+    } else send({ t: "session", do: action, sessionId: id });
+    return;
+  }
   const action = event.target.closest("[data-tile]");
   if (!action) return;
-  send({ t: "tile", id: Number(action.dataset.tile), do: action.dataset.do });
+  const id = Number(action.dataset.tile);
   closeTileMenu();
+  if (action.dataset.do === "rename") beginTileRename(id);
+  else send({ t: "tile", id, do: action.dataset.do });
+});
+
+function beginTileRename(id) {
+  const pane = panes.get(id), p = state?.panes.find(p => p.id === id);
+  const label = pane?.titleParts?.name;
+  if (!p || !label || label.querySelector("input")) return;
+  const sessionId = state.sessionID, generation = p.generation, before = p.name || p.label || "";
+  const field = document.createElement("input");
+  field.className = "tile-rename"; field.value = before; field.maxLength = 80;
+  field.setAttribute("aria-label", "Tile name"); field.spellcheck = false;
+  label.replaceChildren(field); field.focus(); field.select();
+  let done = false;
+  const finish = commit => {
+    if (done) return;
+    done = true;
+    const text = field.value.trim();
+    label.textContent = before;
+    renderedInputs.delete(pane.title);
+    if (commit && text && text !== before) send({ t: "tile", id, do: "rename", text, sessionId, generation });
+    if (state?.sessionID === sessionId) pane.term.focus();
+  };
+  field.addEventListener("keydown", event => {
+    event.stopPropagation();
+    if (["Enter", "Escape"].includes(event.key)) { event.preventDefault(); finish(event.key === "Enter"); }
+  });
+  field.addEventListener("blur", () => finish(true));
+}
+
+function closeTerminalFind(restoreFocus = true) {
+  const pane = panes.get(findPaneID);
+  pane?.cancelFind?.();
+  pane?.findBar?.remove();
+  if (pane) { pane.findBar = null; pane.findNext = null; pane.cancelFind = null; pane.term.clearSelection(); }
+  findPaneID = null;
+  if (restoreFocus) pane?.term.focus();
+}
+
+function openTerminalFind(id = focusedPane()?.id) {
+  const pane = panes.get(id);
+  if (!pane || overview.active) return;
+  if (findPaneID === id) { pane.findBar.querySelector("input").select(); return; }
+  closeTerminalFind(false);
+  findPaneID = id;
+  const bar = document.createElement("form");
+  bar.className = "terminal-find"; bar.setAttribute("role", "search"); bar.setAttribute("aria-label", "Find in terminal");
+  bar.innerHTML = `<input type="search" aria-label="Find in terminal" placeholder="Find in terminal" autocomplete="off" spellcheck="false"><output aria-live="polite"></output>` +
+    `<button type="button" data-find="previous" title="Previous match · Shift+Enter" aria-label="Previous match">↑</button>` +
+    `<button type="submit" title="Next match · Enter" aria-label="Next match">↓</button>` +
+    `<button type="button" data-find="close" title="Close search · Escape" aria-label="Close search">${chromeIcon("close")}</button>`;
+  pane.card.appendChild(bar); pane.findBar = bar;
+  const input = bar.querySelector("input"), count = bar.querySelector("output");
+  input.value = pane.term.getSelection().split(/[\r\n]/)[0] || "";
+  let matches = [], selected = -1, timer = 0;
+  pane.cancelFind = () => clearTimeout(timer);
+  const scan = () => {
+    matches = [];
+    const query = input.value, buffer = pane.term.buffer.active;
+    if (!query) return;
+    const needle = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+    let text = "", cells = [];
+    for (let y = 0; y < buffer.length; y++) {
+      const line = buffer.getLine(y), wrapped = buffer.getLine(y + 1)?.isWrapped;
+      if (!line) continue;
+      // Keep cell coordinates as text is assembled: wide characters and soft
+      // wraps must still select the same cells as the text the user searched.
+      let fragment = "", positions = [];
+      for (let x = 0; x < pane.term.cols; x++) {
+        const cell = line.getCell(x);
+        if (!cell || cell.getWidth() === 0) continue;
+        const chars = cell.getChars() || " ";
+        fragment += chars;
+        for (let i = 0; i < chars.length; i++) positions.push({ x, y, width: cell.getWidth() });
+      }
+      if (!wrapped) { fragment = fragment.trimEnd(); positions.length = fragment.length; }
+      text += fragment; cells.push(...positions);
+      if (wrapped) continue;
+      for (const match of text.matchAll(needle)) {
+        const start = cells[match.index], end = cells[match.index + match[0].length - 1];
+        if (start && end) matches.push({ ...start, length: (end.y - start.y) * pane.term.cols + end.x - start.x + end.width });
+      }
+      text = ""; cells = [];
+    }
+  };
+  const show = (direction = 0) => {
+    clearTimeout(timer); scan();
+    if (!matches.length) {
+      selected = -1; pane.term.clearSelection();
+      count.textContent = input.value ? "No matches" : "";
+    } else {
+      selected = direction ? (selected + direction + matches.length) % matches.length :
+        Math.max(0, matches.findIndex(match => match.y >= pane.term.buffer.active.viewportY));
+      const match = matches[selected], scroll = Math.max(0, pane.term.buffer.active.baseY - match.y);
+      pane.term.select(match.x, match.y, match.length);
+      pane.term.scrollToLine(match.y);
+      pane.lastScroll = scroll;
+      send({ t: "scrollTo", id, sessionId: state.sessionID, generation: pane.generation, y: scroll, shift: true });
+      count.textContent = `${selected + 1} / ${matches.length}`;
+    }
+    for (const button of bar.querySelectorAll('button:not([data-find="close"])')) button.disabled = !matches.length;
+  };
+  pane.findNext = direction => show(direction);
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => show(), 80); });
+  bar.addEventListener("submit", event => { event.preventDefault(); show(1); });
+  bar.addEventListener("click", event => {
+    const action = event.target.closest("[data-find]")?.dataset.find;
+    if (action === "close") { clearTimeout(timer); closeTerminalFind(); }
+    if (action === "previous") show(-1);
+  });
+  bar.addEventListener("keydown", event => {
+    event.stopPropagation();
+    if (event.key === "Escape") { event.preventDefault(); clearTimeout(timer); closeTerminalFind(); }
+    if (event.key === "Enter") { event.preventDefault(); show(event.shiftKey ? -1 : 1); }
+    if (event.key === "F3") { event.preventDefault(); show(event.shiftKey ? -1 : 1); }
+  });
+  show(); input.focus(); input.select();
+}
+
+cards.addEventListener("dblclick", event => {
+  if (overview.active || event.target.closest("button,input")) return;
+  const header = event.target.closest(".title");
+  if (!header) return;
+  event.preventDefault(); cancelDrag();
+  const id = Number(header.closest(".card").dataset.id);
+  if (event.target.closest(".name")) beginTileRename(id);
+  else send({ t: "tile", id, do: "zoom" });
+});
+
+cards.addEventListener("contextmenu", event => {
+  if (overview.active || event.target.closest("input")) return;
+  const p = paneAt(event), header = event.target.closest(".title");
+  if (!p) return;
+  event.preventDefault();
+  if (!header && p.wantMouse && !event.shiftKey) return;
+  openTileMenu(p.id, panes.get(p.id).titleParts.trigger, { x: event.clientX, y: event.clientY }, !header);
 });
 
 document.addEventListener("pointerdown", (event) => {
@@ -2244,8 +2722,11 @@ function drawDividers(s) {
     if (!node) {
       node = document.createElement("button");
       node.innerHTML = "<i></i>";
-      node.tabIndex = -1;
-      node.title = "drag to resize · double-click to even out";
+      node.tabIndex = 0;
+      node.setAttribute("role", "separator");
+      node.setAttribute("aria-valuemin", "0");
+      node.setAttribute("aria-valuemax", "100");
+      node.title = "Drag or use arrow keys to resize · Shift for larger steps · Double-click to balance";
       dividerNodes.set(key, node);
       dividerLayer.appendChild(node);
     }
@@ -2256,6 +2737,12 @@ function drawDividers(s) {
     node.classList.toggle("is-down", d.dir === "down");
     node.dataset.id = d.id;
     node.dataset.dir = d.dir;
+    const horizontal = d.dir === "down", area = s.tileArea;
+    const primary = s.panes.find(p => p.id === d.id);
+    node.setAttribute("aria-orientation", horizontal ? "horizontal" : "vertical");
+    node.setAttribute("aria-label", `Resize ${primary?.name || primary?.label || "terminal"}`);
+    node.setAttribute("aria-controls", `terminal-${d.id}`);
+    node.setAttribute("aria-valuenow", String(Math.round(100 * (horizontal ? d.y - area.y : d.x - area.x) / Math.max(1, horizontal ? area.h : area.w))));
     setStyle(node, "left", px(d.x * cell.w));
     setStyle(node, "top", px(d.y * cell.h));
     setStyle(node, "width", px(d.w * cell.w));
@@ -2269,7 +2756,7 @@ function drawDividers(s) {
 }
 
 let lastDragCell = null;
-let dragQueued = false;
+let dragFrame = 0;
 let pendingDragX = 0;
 let pendingDragY = 0;
 
@@ -2282,7 +2769,8 @@ dividerLayer.addEventListener("pointerdown", (e) => {
   dividerLayer.classList.add("resizing");
   document.body.classList.add("resizing");
   lastDragCell = toCell(e);
-  dragQueued = false;
+  cancelAnimationFrame(dragFrame);
+  dragFrame = 0;
   send({ t: "dragStart", id: Number(handle.dataset.id), dir: handle.dataset.dir });
 });
 
@@ -2291,13 +2779,12 @@ dividerLayer.addEventListener("pointermove", (e) => {
   if (!handle?.classList.contains("dragging")) return;
   e.preventDefault();
   const at = toCell(e);
-  if (lastDragCell && lastDragCell.x === at.x && lastDragCell.y === at.y) return;
   pendingDragX = at.x;
   pendingDragY = at.y;
-  if (dragQueued) return;
-  dragQueued = true;
-  requestAnimationFrame(() => {
-    dragQueued = false;
+  if (lastDragCell && lastDragCell.x === at.x && lastDragCell.y === at.y) return;
+  if (dragFrame) return;
+  dragFrame = requestAnimationFrame(() => {
+    dragFrame = 0;
     if (lastDragCell && lastDragCell.x === pendingDragX && lastDragCell.y === pendingDragY) return;
     lastDragCell = { x: pendingDragX, y: pendingDragY };
     send({ t: "dragTo", x: pendingDragX, y: pendingDragY });
@@ -2311,8 +2798,9 @@ for (const kind of ["pointerup", "pointercancel", "lostpointercapture"]) {
     handle.classList.remove("dragging");
     dividerLayer.classList.remove("resizing");
     document.body.classList.remove("resizing");
-    if (dragQueued) {
-      dragQueued = false;
+    if (dragFrame) {
+      cancelAnimationFrame(dragFrame);
+      dragFrame = 0;
       if (!lastDragCell || lastDragCell.x !== pendingDragX || lastDragCell.y !== pendingDragY) {
         lastDragCell = { x: pendingDragX, y: pendingDragY };
         send({ t: "dragTo", x: pendingDragX, y: pendingDragY });
@@ -2328,6 +2816,21 @@ dividerLayer.addEventListener("dblclick", (e) => {
   if (!e.target.closest(".divider")) return;
   e.preventDefault();
   send({ t: "cmd", do: "even" });
+});
+
+dividerLayer.addEventListener("keydown", event => {
+  const handle = event.target.closest(".divider");
+  if (!handle || !["normal", "scroll"].includes(state?.status?.mode)) return;
+  const horizontal = handle.dataset.dir === "down";
+  const keys = horizontal ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+  if (!keys.includes(event.key)) return;
+  event.preventDefault(); event.stopPropagation();
+  const d = state.dividers.find(d => d.id === Number(handle.dataset.id) && d.dir === handle.dataset.dir);
+  const p = state.panes.find(p => p.id === d?.id);
+  if (!p) return;
+  const step = (event.shiftKey ? 5 : 1) * (event.key === keys[0] ? -1 : 1);
+  send({ t: "tile", do: "resize", id: p.id, sessionId: state.sessionID, generation: p.generation,
+    dir: d.dir, x: d.x - 1 + (horizontal ? 0 : step), y: d.y - 1 + (horizontal ? step : 0) });
 });
 
 // ---------------------------------------------------------------------------
@@ -2485,7 +2988,7 @@ function hideGhost() {
 cards.addEventListener("pointerdown", (e) => {
   if (overview.active) return;
   const header = e.target.closest?.(".title");
-  if (!header || e.target.closest?.("button") || e.button !== 0) return;
+  if (!header || e.target.closest?.("button,input") || e.button !== 0) return;
   e.preventDefault();
   const id = Number(header.closest(".card").dataset.id);
   send({ t: "select", id, ctrl: !!e.ctrlKey, meta: !!e.metaKey });
@@ -2496,6 +2999,8 @@ cards.addEventListener("pointerdown", (e) => {
 });
 
 cards.addEventListener("click", e => {
+  const badge = e.target.closest(".badge[data-tile]");
+  if (badge) { flushTerminalScroll(); send({ t: "tile", id: Number(badge.dataset.tile), do: badge.dataset.do }); return; }
   // Accessibility activation has no pointerdown. Physical clicks are already
   // selected above, before any drag, so never toggle their selection twice.
   if (overview.active || e.detail !== 0 || e.target.closest?.("button")) return;
@@ -2537,6 +3042,8 @@ const railList = rail.querySelector("#rail-list");
 const railFoot = rail.querySelector("#rail-foot");
 const railFloor = rail.querySelector("#rail-floor");
 const railResize = rail.querySelector("#rail-resize");
+rail.title = "Double-click empty space for a new session · Right-click a session for actions";
+railList.title = "Drag sessions to reorder · Alt+Up/Down to move · Double-click empty space for a new session";
 rail.classList.toggle("compact", railCollapsed);
 rail.querySelector("#rail-collapse").setAttribute("aria-expanded", String(!railCollapsed));
 rail.querySelector("#rail-collapse").setAttribute("aria-label", railCollapsed ? "Expand sessions" : "Collapse sessions");
@@ -2544,24 +3051,15 @@ rail.querySelector("#rail-collapse").addEventListener("click", () => {
   railCollapsed = !railCollapsed;
   updateRailSize();
 });
-railResize.addEventListener("pointerdown", (event) => {
-  event.preventDefault();
-  railResize.setPointerCapture(event.pointerId);
-  document.body.classList.add("resizing");
-});
-railResize.addEventListener("pointermove", (event) => {
-  if (!railResize.hasPointerCapture(event.pointerId)) return;
-  const width = event.clientX - (state?.pad || 0);
-  railCollapsed = width < 100;
-  if (!railCollapsed) railWidth = Math.round(Math.max(140, Math.min(320, width)));
-  updateRailSize();
-});
-for (const kind of ["pointerup", "pointercancel", "lostpointercapture"]) {
-  railResize.addEventListener(kind, (event) => {
-    if (railResize.hasPointerCapture(event.pointerId)) railResize.releasePointerCapture(event.pointerId);
-    document.body.classList.remove("resizing");
-  });
-}
+bindPanelResize(railResize, (x) => {
+  const width = x - (state?.pad || 0);
+  const collapsed = width < 100;
+  const nextWidth = collapsed ? railWidth : Math.round(Math.max(140, Math.min(320, width)));
+  if (collapsed === railCollapsed && nextWidth === railWidth) return;
+  railCollapsed = collapsed;
+  railWidth = nextWidth;
+  updateRailSize({ persist: false });
+}, saveRailSize);
 railResize.addEventListener("dblclick", () => {
   railCollapsed = !railCollapsed;
   updateRailSize();
@@ -2577,8 +3075,31 @@ railResize.addEventListener("keydown", (event) => {
 });
 const railMarker = document.createElement("span");
 railMarker.className = "rail-marker";
+railMarker.setAttribute("aria-hidden", "true");
 railList.appendChild(railMarker);
 const railRows = new Map();
+const railRowObserver = new ResizeObserver(scheduleRailMarker);
+let activeRailSession = "";
+let railMarkerTarget = null;
+
+function animateRailRow(row, opening) {
+  const style = getComputedStyle(row);
+  const full = Object.fromEntries(["height", "paddingTop", "paddingBottom", "marginBottom", "borderTopWidth", "borderBottomWidth", "opacity", "transform"].map(key => [key, style[key]]));
+  full.minHeight = "0px";
+  const folded = { height: "0px", minHeight: "0px", paddingTop: "0px", paddingBottom: "0px", marginBottom: "0px", borderTopWidth: "0px", borderBottomWidth: "0px", opacity: 0, transform: "translateX(-6px)" };
+  if (opening && railList.scrollHeight > railList.clientHeight + 1) {
+    animateSurface(row, [{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }], 180);
+    return;
+  }
+  if (opening) row.dataset.motionHeight = full.height;
+  row.classList.add("rail-moving");
+  animateSurface(row, opening ? [folded, full] : [full, folded], opening ? 210 : 150, () => {
+    delete row.dataset.motionHeight;
+    row.classList.remove("rail-moving");
+    if (!opening) { railRowObserver.unobserve(row); row.remove(); }
+    scheduleRailMarker();
+  });
+}
 
 function drawRail(s) {
   const strip = s.rail || { open: false };
@@ -2586,25 +3107,52 @@ function drawRail(s) {
   // A repaint mid-rename would take the field out from under the typing.
   if (railList.querySelector(".rail-rename")) return;
 
-  const seen = new Set();
+  const keys = new Set((strip.items || []).map((item, i) => item.id || String(i)));
   let markerChanged = false;
+  const revealNewRows = railRows.size > 0;
+  let returnFocus = false;
+  for (const [key, row] of railRows) {
+    if (keys.has(key)) continue;
+    returnFocus ||= row.contains(document.activeElement);
+    row.classList.remove("on");
+    row.classList.add("retiring");
+    row.inert = true;
+    row.setAttribute("aria-hidden", "true");
+    delete row.dataset.session;
+    delete row.dataset.sessionId;
+    railRows.delete(key);
+    animateRailRow(row, false);
+    markerChanged = true;
+  }
   let cursor = railMarker.nextElementSibling;
   (strip.items || []).forEach((item, i) => {
-    seen.add(i);
-    let row = railRows.get(i);
+    while (cursor?.classList.contains("retiring")) cursor = cursor.nextElementSibling;
+    const key = item.id || String(i);
+    let row = railRows.get(key);
+    const created = !row;
     if (!row) {
       row = document.createElement("div");
+      row.className = "rail-row";
+      row.draggable = true;
       row.setAttribute("role", "button");
       row.tabIndex = 0;
-      railRows.set(i, row);
+      row.innerHTML =
+        `<span class="rail-symbol">${chromeIcon("folder")}</span>` +
+        `<span class="rail-initial" aria-hidden="true"></span>` +
+        `<span class="rail-copy"><span class="rail-name"></span><span class="rail-context"></span></span>` +
+        `<span class="rail-tail"><span class="rail-count"></span><span class="rail-row-actions">` +
+        `<span class="rail-action rail-rename-trigger" data-session-rename role="button" tabindex="0" title="Rename session · F2">${chromeIcon("pencil")}</span>` +
+        `<span class="rail-action rail-x" data-session-close role="button" tabindex="0" title="Close session">${chromeIcon("close")}</span>` +
+        `</span></span>`;
+      railRows.set(key, row);
     }
     const inputs = [i, item.id, item.active, item.name, item.tiles, item.dir, item.waiting, item.busy, item.bell, item.branch, (item.states || []).join(",")];
     if (renderChanged(row, inputs)) {
       markerChanged = true;
-      row.className = `rail-row${item.active ? " on" : ""}`;
+      row.classList.toggle("on", item.active);
       row.dataset.session = String(i);
       row.dataset.sessionId = item.id || "";
-      row.setAttribute("title", `${item.name} · ${item.tiles} terminals · ${item.dir} · Double-click or press F2 to rename`);
+      row.setAttribute("title", `${item.name} · ${item.tiles} terminals · ${item.dir} · Double-click or F2 to rename · Drag to reorder`);
       row.setAttribute("aria-label", `${item.name}, ${item.tiles} terminals${item.waiting ? `, ${item.waiting} waiting` : ""}`);
       row.setAttribute("aria-current", item.active ? "page" : "false");
       setStyle(row, "--i", String(i));
@@ -2616,38 +3164,45 @@ function drawRail(s) {
         .slice(0, 12)
         .map((status) => `<i class="bar ${status}"></i>`)
         .join("");
+      // Keep action elements mounted when activity changes, so keyboard focus
+      // and a pointer already over a control survive incoming status updates.
+      row.querySelector(".rail-symbol").className = `rail-symbol${item.waiting ? " waiting" : item.busy ? " busy" : ""}`;
+      row.querySelector(".rail-initial").textContent = (item.name || String(i + 1)).slice(0, 2).toUpperCase();
+      paint(row.querySelector(".rail-name"), esc(item.name) + (item.bell ? `<i class="rail-bell" title="rang the bell">▲</i>` : ""));
       paint(
-        row,
-        `<span class="rail-symbol${item.waiting ? " waiting" : item.busy ? " busy" : ""}">${chromeIcon("folder")}</span>` +
-        `<span class="rail-initial" aria-hidden="true">${esc((item.name || String(i + 1)).slice(0, 2).toUpperCase())}</span>` +
-        `<span class="rail-copy">` +
-        `<span class="rail-name">${esc(item.name)}` +
-        (item.bell ? `<i class="rail-bell" title="rang the bell">▲</i>` : "") +
-        `</span>` +
-        `<span class="rail-context">` +
+        row.querySelector(".rail-context"),
         (item.branch
           ? `${chromeIcon("branch")}<span class="rail-branch">${esc(item.branch)}</span>`
           : "") +
-        `<span class="rail-bars">${bars}</span>` +
-        `</span>` +
-        `</span>` +
-        `<span class="rail-count">${item.tiles}</span>` +
-        `<span class="rail-rename-trigger" data-session-rename="${i}" role="button" tabindex="0" aria-label="Rename ${esc(item.name)}" title="Rename session · F2">${chromeIcon("pencil")}</span>` +
-        `<span class="rail-x" data-session-close="${i}" role="button" tabindex="0" aria-label="Close ${esc(item.name)}" ` +
-        `title="close this session and everything running in it">×</span>`,
+        `<span class="rail-bars">${bars}</span>`,
       );
+      row.querySelector(".rail-count").textContent = item.tiles;
+      const rename = row.querySelector("[data-session-rename]");
+      rename.dataset.sessionRename = String(i);
+      rename.setAttribute("aria-label", `Rename ${item.name}`);
+      const close = row.querySelector("[data-session-close]");
+      close.dataset.sessionClose = String(i);
+      close.setAttribute("aria-label", `Close ${item.name}`);
     }
     if (row !== cursor) {
       railList.insertBefore(row, cursor);
       markerChanged = true;
     }
+    if (created) railRowObserver.observe(row);
     cursor = row.nextElementSibling;
+    if (created && revealNewRows) animateRailRow(row, true);
   });
-  for (const [index, row] of railRows) {
-    if (seen.has(index)) continue;
-    row.remove();
-    railRows.delete(index);
-    markerChanged = true;
+  if (returnFocus) railList.querySelector(".rail-row.on")?.focus({ preventScroll: true });
+  const activeRow = railList.querySelector(".rail-row.on");
+  if (activeRow && activeRow.dataset.sessionId !== activeRailSession) {
+    activeRailSession = activeRow.dataset.sessionId;
+    const top = activeRow.offsetTop;
+    const bottom = top + (parseFloat(activeRow.dataset.motionHeight) || activeRow.offsetHeight);
+    const visibleTop = railList.scrollTop, visibleBottom = visibleTop + railList.clientHeight;
+    if (top < visibleTop || bottom > visibleBottom) railList.scrollTo({
+      top: top < visibleTop ? top : bottom - railList.clientHeight,
+      behavior: prefersReducedMotion() ? "instant" : "smooth",
+    });
   }
 
   if (markerChanged) scheduleRailMarker();
@@ -2695,10 +3250,21 @@ function moveRailMarker() {
   const active = railList.querySelector(".rail-row.on");
   if (!marker || !active) return;
   const top = active.offsetTop;
-  const height = active.offsetHeight;
-  setStyle(marker, "transform", `translateY(${top}px)`);
-  setStyle(marker, "height", px(height));
-  setStyle(marker, "opacity", "1");
+  const height = Math.round(parseFloat(active.dataset.motionHeight) || active.offsetHeight);
+  if (railMarkerTarget?.top === top && railMarkerTarget.height === height) return;
+  const previous = railMarkerTarget;
+  const current = previous && getComputedStyle(marker);
+  const from = current && { transform: current.transform, height: current.height };
+  railMarkerTarget = { top, height };
+  paintMarker(marker, { y: top, height });
+  if (!previous || prefersReducedMotion() || document.body.classList.contains("resizing")) {
+    surfaceMotions.get(marker)?.finish();
+    return;
+  }
+  // A short, non-overshooting glide lands exactly on the row. Retarget from
+  // the visible position without the spring's long settling tail.
+  animateSurface(marker, [from, { transform: marker.style.transform, height: marker.style.height }],
+    150, () => {}, "cubic-bezier(.2,.7,.2,1)");
 }
 
 let railMarkerFrame = 0;
@@ -2713,7 +3279,7 @@ new ResizeObserver(scheduleRailMarker).observe(railList);
 
 rail.addEventListener("mousedown", (e) => {
   if (e.target.closest(".rail-rename,#rail-collapse,#rail-resize")) return;
-  e.preventDefault();
+  if (e.button !== 0 || !e.target.closest("[data-session]")) e.preventDefault();
 });
 
 rail.addEventListener("click", (e) => {
@@ -2738,11 +3304,87 @@ rail.addEventListener("click", (e) => {
 // Double-clicking a name edits it in place. A session called "session 3" is a
 // session you will have to open to remember the point of.
 rail.addEventListener("dblclick", (e) => {
+  if (e.target.closest(".rail-action,input")) return;
   const row = e.target.closest("[data-session]");
-  if (!row) return;
+  if (!row) {
+    if (e.target === railList || e.target === rail) { e.preventDefault(); send({ t: "session", do: "new" }); }
+    return;
+  }
   e.preventDefault();
   beginSessionRename(row);
 });
+
+rail.addEventListener("contextmenu", event => {
+  const row = event.target.closest("[data-session]");
+  if (!row || event.target.closest("input")) return;
+  event.preventDefault(); openSessionMenu(row, { x: event.clientX, y: event.clientY });
+});
+
+function openSessionMenu(row, point = null) {
+  closeTileMenu(); menuSessionID = row.dataset.sessionId; menuReturnFocus = row;
+  tileMenu.setAttribute("aria-label", "Session actions");
+  const rows = [...railList.querySelectorAll("[data-session]")], index = rows.indexOf(row);
+  paint(tileMenu, [["new", "plus", "New session"], ["rename", "pencil", "Rename session"],
+    ["earlier", "back", "Move up", index === 0], ["later", "forward", "Move down", index === rows.length - 1], ["close", "close", "Close session"]]
+    .map(([action, icon, label, disabled]) => `<button class="menu-action${action === "close" ? " danger" : ""}" role="menuitem" data-session-menu="${action}"${disabled ? " disabled" : ""}>${chromeIcon(icon)}<span>${label}</span></button>`).join(""));
+  positionContextMenu(row, point);
+}
+
+railList.addEventListener("keydown", event => {
+  if (event.target.closest("input")) return;
+  const row = event.target.closest("[data-session]");
+  if (!row) return;
+  if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") {
+    event.preventDefault(); event.stopPropagation(); openSessionMenu(row); return;
+  }
+  if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+  event.preventDefault(); event.stopPropagation();
+  const rows = [...railList.querySelectorAll("[data-session]")], index = rows.indexOf(row);
+  const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 :
+    (index + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+  if (event.altKey && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+    const target = rows[index + (event.key === "ArrowDown" ? 1 : -1)];
+    if (target) send({ t: "session", do: "move", sessionId: row.dataset.sessionId, text: target.dataset.sessionId, dir: event.key === "ArrowDown" ? "after" : "before" });
+    return;
+  }
+  rows[next]?.focus(); rows[next]?.click();
+});
+
+railList.addEventListener("auxclick", event => {
+  const row = event.target.closest("[data-session]");
+  if (event.button !== 1 || !row || event.target.closest("input")) return;
+  event.preventDefault(); send({ t: "session", do: "close", sessionId: row.dataset.sessionId });
+});
+
+let draggedSessionID = null;
+function clearSessionDrop() {
+  for (const row of railList.querySelectorAll(".session-drop-before,.session-drop-after")) row.classList.remove("session-drop-before", "session-drop-after");
+}
+railList.addEventListener("dragstart", event => {
+  const row = event.target.closest("[data-session]");
+  if (!row || event.target.closest("input,.rail-action") || railList.querySelector("input")) { event.preventDefault(); return; }
+  closeTileMenu(); draggedSessionID = row.dataset.sessionId;
+  event.dataTransfer.setData("application/x-feather-session", draggedSessionID);
+  event.dataTransfer.effectAllowed = "move";
+});
+railList.addEventListener("dragover", event => {
+  if (!draggedSessionID) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = "move";
+  clearSessionDrop();
+  const row = event.target.closest("[data-session]");
+  if (!row || row.dataset.sessionId === draggedSessionID) return;
+  const box = row.getBoundingClientRect();
+  row.classList.add(event.clientY > box.top + box.height / 2 ? "session-drop-after" : "session-drop-before");
+});
+railList.addEventListener("drop", event => {
+  if (!draggedSessionID) return;
+  event.preventDefault();
+  const row = event.target.closest("[data-session]");
+  if (row && row.dataset.sessionId !== draggedSessionID) send({ t: "session", do: "move", sessionId: draggedSessionID, text: row.dataset.sessionId, dir: row.classList.contains("session-drop-after") ? "after" : "before" });
+  clearSessionDrop(); draggedSessionID = null;
+});
+railList.addEventListener("dragleave", event => { if (!railList.contains(event.relatedTarget)) clearSessionDrop(); });
+railList.addEventListener("dragend", () => { clearSessionDrop(); draggedSessionID = null; });
 
 function beginSessionRename(row) {
   if (!row) return;
@@ -2768,7 +3410,7 @@ function beginSessionRename(row) {
     const name = field.value.trim();
     field.remove();
     label.textContent = commit && name ? name : before;
-    painted.delete(row);
+    painted.delete(label);
     renderedInputs.delete(row);
     if (commit && name && name !== before) send({ t: "session", do: "rename", index, sessionId, text: name });
     // Whatever happened, the next frame draws the rail from state again.
@@ -2790,6 +3432,7 @@ function beginSessionRename(row) {
 // the left edge every time one did.
 const tabMarker = document.createElement("span");
 tabMarker.className = "tab-marker";
+tabMarker.setAttribute("aria-hidden", "true");
 tabRail.appendChild(tabMarker);
 
 function moveTabMarker() {
@@ -2798,14 +3441,8 @@ function moveTabMarker() {
   // Offsets are measured from their offset parent's border edge and the marker
   // from its padding edge, which is one border apart. Both axes, because a
   // narrow panel stacks the four faces into two rows of two.
-  setStyle(tabMarker, "width", px(active.offsetWidth));
-  setStyle(tabMarker, "height", px(active.offsetHeight));
-  setStyle(
-    tabMarker,
-    "transform",
-    `translate(${active.offsetLeft - tabRail.clientLeft}px, ${active.offsetTop - tabRail.clientTop}px)`,
-  );
-  setStyle(tabMarker, "opacity", "1");
+  placeMarker(tabMarker, { width: active.offsetWidth, height: active.offsetHeight,
+    x: active.offsetLeft - tabRail.clientLeft, y: active.offsetTop - tabRail.clientTop });
 }
 
 let tabMarkerFrame = 0;
@@ -2830,12 +3467,24 @@ function drawAppContext(s) {
   const tree = s.sidebar?.repo;
   const branch = tree?.branch || space.branch;
   if (renderChanged(appContext, [space.name, branch, space.path])) {
-    paint(appContext,
-      `<span class="app-project">${chromeIcon("folder")}<span>${esc(space.name || "Workspace")}</span></span>` +
-      (branch ? `<span class="app-divider" aria-hidden="true">/</span>` +
-        `<button class="app-branch" data-app-git aria-label="Switch Git branch" title="Switch or create a branch">` +
-        `${chromeIcon("branch")}<span>${esc(branch)}</span>${chromeIcon("chevron")}</button>` : "") +
-      `<button class="app-path" data-directory="workspace" title="Change working directory">${esc(space.path || "")}</button>`);
+    // Keep the breadcrumb mounted and fully opaque during session switches.
+    // Replacing or fading the whole group makes unchanged text flicker too.
+    if (!appContext.firstElementChild) paint(appContext,
+      `<span class="app-project">${chromeIcon("folder")}<span></span></span>` +
+      `<span class="app-divider" aria-hidden="true">/</span>` +
+        `<button class="app-branch" data-app-git aria-label="Switch Git branch" aria-haspopup="dialog" aria-expanded="false" title="Switch or create a branch">` +
+        `${chromeIcon("branch")}<span></span>${chromeIcon("chevron")}</button>` +
+      `<button class="app-path" data-directory="workspace" title="Change working directory"></button>`);
+    const project = appContext.querySelector(".app-project > span");
+    const branchButton = appContext.querySelector(".app-branch");
+    const branchLabel = branchButton.querySelector("span");
+    const path = appContext.querySelector(".app-path");
+    const name = space.name || "Workspace";
+    if (project.textContent !== name) project.textContent = name;
+    if (branchLabel.textContent !== (branch || "")) branchLabel.textContent = branch || "";
+    if (path.textContent !== (space.path || "")) path.textContent = space.path || "";
+    setHidden(branchButton, !branch);
+    setHidden(appContext.querySelector(".app-divider"), !branch);
   }
 }
 
@@ -2863,16 +3512,23 @@ function drawSidebar(s, returnFocus = false) {
       `<button class="side-icon" data-cmd="sidebar" aria-label="Hide sidebar" title="Hide sidebar · ${esc(s.status.leader)} w">${chromeIcon("collapse")}</button>`,
   );
 
-  if (
-    paint(
-      sideTabs,
-      tab(side.tab, "tiles", "Changes", side.repo?.total || 0) +
-        tab(side.tab, "review", "Review", 0) +
-        tab(side.tab, "browser", "Browser", (side.browserTabs || []).length) +
-        tab(side.tab, "app", "App Lab", (side.appInstances || []).length) +
-        tab(side.tab, "activity", "Activity", 0),
-    )
-  ) {
+  // Navigation controls stay mounted: changing counts or selection must not
+  // take focus, a pointer press, or a screen reader's current tab away.
+  const tabs = [["tiles", "Git", side.repo?.total || 0], ["review", "Review", 0],
+    ["browser", "Browser", (side.browserTabs || []).length],
+    ["app", "App Lab", (side.appInstances || []).length], ["activity", "Activity", 0]];
+  if (!sideTabs.firstElementChild) paint(sideTabs, tabs.map(([name, label, count]) => tab(side.tab, name, label, count)).join(""));
+  for (const [name, , count] of tabs) {
+    const button = sideTabs.querySelector(`[data-tab="${name}"]`);
+    const selected = side.tab === name;
+    if (!renderChanged(button, [selected, count])) continue;
+    button.classList.toggle("on", selected);
+    button.tabIndex = selected ? 0 : -1;
+    button.setAttribute("aria-selected", String(selected));
+    button.setAttribute("aria-current", selected ? "page" : "false");
+    const badge = button.querySelector("i");
+    badge.textContent = count || "";
+    setHidden(badge, !count);
     scheduleTabMarker();
   }
 
@@ -2887,9 +3543,10 @@ function drawSidebar(s, returnFocus = false) {
   // Mounted views
   sidebar.classList.toggle("browsing", side.tab === "browser");
   sidebar.classList.toggle("apping", side.tab === "app");
+  sidebar.classList.toggle("git-workspacing", side.tab === "tiles");
   sideViews.setAttribute("aria-labelledby", `side-tab-${side.tab}`);
   setHidden(sideView, side.tab === "browser" || side.tab === "review" || side.tab === "app");
-  showSidebarFace(side.tab);
+  showSidebarFace(side.tab, s.sessionID);
   if (side.tab === "browser") {
     if (returnFocus) sideTabs.querySelector(".on")?.focus();
     return;
@@ -2922,7 +3579,7 @@ function drawSidebar(s, returnFocus = false) {
 function tab(active, name, label, count) {
   return (
     `<button class="side-tab${active === name ? " on" : ""}" id="side-tab-${name}" role="tab" aria-controls="side-views" tabindex="${active === name ? 0 : -1}" aria-selected="${active === name}" data-tab="${name}" aria-current="${active === name ? "page" : "false"}">` +
-    `<span>${label}</span>${count ? `<i>${count}</i>` : ""}</button>`
+    `<span>${label}</span><i${count ? "" : " hidden"}>${count || ""}</i></button>`
   );
 }
 
@@ -3345,11 +4002,24 @@ function drawStatus(s) {
 // gets a surface of its own rather than a caret in the status bar. It floats
 // over the tiles instead of taking a row from them: the layout is Go's, in
 // cells, and a composer that changed it would move every pane on the screen.
+let composerClosing = false;
 function drawComposer(s) {
   if (!s.prompt) {
-    setHidden(composer, true);
+    if (composer.hidden || composerClosing) return;
+    composerClosing = true;
+    composer.inert = true;
+    const style = getComputedStyle(composer);
+    animateSurface(composer, [
+      { opacity: style.opacity, transform: style.transform },
+      { opacity: 0, transform: "translateY(5px)" },
+    ], 140, () => { composerClosing = false; setHidden(composer, true); });
     return;
   }
+  const entering = composer.hidden || composerClosing;
+  const style = !composer.hidden && entering ? getComputedStyle(composer) : null;
+  const from = style ? { opacity: style.opacity, transform: style.transform } : { opacity: 0, transform: "translateY(8px)" };
+  composerClosing = false;
+  composer.inert = false;
   const targets = s.prompt.targets || [];
   const renaming = s.status.mode === "rename";
   const chips = targets.map((name) => `<i>${esc(name)}</i>`).join("");
@@ -3367,14 +4037,22 @@ function drawComposer(s) {
         : "") +
       `</span></div>` +
       `<div class="composer-foot">` +
-      `<span><kbd>↵</kbd> ${renaming ? "save name" : "send"}</span>` +
-      (renaming ? "" : `<span><kbd>alt</kbd><kbd>↵</kbd> without a return</span><span><kbd>↑</kbd> earlier prompts</span>`) +
+      `<button type="button" data-composer-key="Enter"><kbd>↵</kbd> ${renaming ? "save name" : "send"}</button>` +
+      (renaming ? "" : `<button type="button" data-composer-key="Enter" data-alt="true"><kbd>alt</kbd><kbd>↵</kbd> without a return</button><span><kbd>↑</kbd> earlier prompts</span>`) +
       `<span class="grow"></span>` +
-      `<span><kbd>esc</kbd> cancel</span>` +
+      `<button type="button" data-composer-key="Escape"><kbd>esc</kbd> cancel</button>` +
       `</div>`,
   );
   setHidden(composer, false);
+  if (entering) animateSurface(composer, [from, { opacity: 1, transform: "translateY(0)" }], 240);
 }
+
+composer.addEventListener("click", event => {
+  const button = event.target.closest("[data-composer-key]");
+  if (!button || !state?.prompt) return;
+  send({ t: "key", key: button.dataset.composerKey, alt: button.dataset.alt === "true" });
+  focusedPane()?.term.focus();
+});
 
 // Clicking a chip focuses that pane, and the pills on the right are the few
 // session commands worth a target you can hit without a keyboard.
@@ -3404,41 +4082,120 @@ statusBar.addEventListener("click", (e) => {
 // Overlays
 // ---------------------------------------------------------------------------
 
+let overlayKind = "", overlayLeaving = false, overlayReturnFocus = null;
+const paletteMarker = document.createElement("span");
+paletteMarker.className = "palette-marker";
+paletteMarker.setAttribute("aria-hidden", "true");
+
+function presentOverlay(kind, html, preserve = false) {
+  setWorkspaceModal("overlay", true);
+  const changed = overlayKind !== kind;
+  const entering = overlay.hidden || overlayLeaving;
+  if (entering) overlayReturnFocus = document.activeElement;
+  const opacity = entering && !overlay.hidden ? getComputedStyle(overlay).opacity : 0;
+  overlayKind = kind;
+  overlayLeaving = false;
+  overlay.inert = false;
+  overlay.classList.remove("closing");
+  setHidden(overlay, false);
+  const updated = (!preserve || changed) && paint(overlay, html);
+  if (entering) animateSurface(overlay, [{ opacity }, { opacity: 1 }], 180);
+  if (changed || entering) animateSurface(overlay.querySelector(".panel"), [
+    { opacity: 0, transform: "translateY(-8px) scale(.985)" },
+    { opacity: 1, transform: "translateY(0) scale(1)" },
+  ], motionPanel);
+  return updated;
+}
+
+function dismissOverlaySurface() {
+  if (overlay.hidden || overlayLeaving) return;
+  const restoreFocus = overlay.contains(document.activeElement);
+  const origin = overlayReturnFocus;
+  overlayReturnFocus = null;
+  setWorkspaceModal("overlay", false);
+  overlayKind = "";
+  overlayLeaving = true;
+  overlay.inert = true;
+  overlay.classList.add("closing");
+  if (restoreFocus) {
+    if (origin?.isConnected && !origin.closest?.("[inert]")) origin.focus({ preventScroll: true });
+    else focusedPane()?.term.focus();
+  }
+  const panel = overlay.querySelector(".panel"), style = panel && getComputedStyle(panel);
+  if (panel) animateSurface(panel, [
+    { opacity: style.opacity, transform: style.transform },
+    { opacity: 0, transform: "translateY(-4px) scale(.99)" },
+  ], 140);
+  animateSurface(overlay, [{ opacity: getComputedStyle(overlay).opacity }, { opacity: 0 }], 160, () => {
+    overlayLeaving = false;
+    setHidden(overlay, true);
+    paint(overlay, "");
+    markerSprings.delete(paletteMarker);
+  });
+}
+
+function drawPalette(palette) {
+  palette = { ...palette, items: palette.items || [] };
+  const entering = overlayKind !== "palette" || overlay.hidden || overlayLeaving;
+  presentOverlay("palette", paletteHTML(palette), true);
+  const panel = overlay.querySelector(".palette"), list = panel.querySelector(".panel-list"), input = panel.querySelector(".query");
+  // State updates must not reset the caret or overwrite a newer local edit
+  // while Go is still processing the previous input event.
+  if (entering || document.activeElement !== input) input.value = palette.query;
+  if (entering) input.focus({ preventScroll: true });
+  const changed = renderChanged(panel, [palette.query, ...palette.items.flatMap(item => [item.label, item.group, item.hint, item.icon, item.accent, item.ready])]);
+  if (changed) {
+    paint(list, paletteRowsHTML(palette));
+    list.prepend(paletteMarker);
+    const count = palette.items.length;
+    panel.querySelector(".count").textContent = `${count} ${count === 1 ? "result" : "results"}`;
+  }
+  for (const row of list.querySelectorAll("[data-index]")) {
+    row.classList.toggle("sel", Number(row.dataset.index) === palette.sel);
+    row.setAttribute("aria-selected", String(Number(row.dataset.index) === palette.sel));
+  }
+  const selected = list.querySelector(".sel");
+  if (selected) {
+    if (input.getAttribute("aria-activedescendant") !== selected.id) input.setAttribute("aria-activedescendant", selected.id);
+    selected.scrollIntoView({ block: "nearest" });
+    placeMarker(paletteMarker, { x: selected.offsetLeft, y: selected.offsetTop, width: selected.offsetWidth, height: selected.offsetHeight });
+  } else {
+    input.removeAttribute("aria-activedescendant");
+    markerSprings.delete(paletteMarker);
+    setStyle(paletteMarker, "opacity", "0");
+  }
+}
+new ResizeObserver(() => {
+  if (overlayKind === "palette" && state?.palette) drawPalette(state.palette);
+}).observe(overlay);
+
 function drawOverlay(s) {
   const confirmation = s.confirmation;
   if (confirmation) {
-    setHidden(overlay, false);
     const action = "data-confirm";
-    if (paint(overlay, `<section class="panel confirmation" role="alertdialog" aria-modal="true" aria-labelledby="confirmation-title"><div class="panel-head"><b id="confirmation-title">${esc(confirmation.title)}</b></div><p>${esc(confirmation.text)}</p><div class="panel-foot"><button type="button" ${action}="cancel" data-confirmation-id="${esc(confirmation.id || "")}">Cancel</button><button type="button" class="confirmation-accept" ${action}="accept" data-confirmation-id="${esc(confirmation.id || "")}">${esc(confirmation.confirmLabel)}</button></div></section>`)) overlay.querySelector(`[${action}="cancel"]`)?.focus();
+    if (presentOverlay("confirmation", `<section class="panel confirmation" role="alertdialog" aria-modal="true" aria-labelledby="confirmation-title"><div class="panel-head"><b id="confirmation-title">${esc(confirmation.title)}</b></div><p>${esc(confirmation.text)}</p><div class="panel-foot"><button type="button" ${action}="cancel" data-confirmation-id="${esc(confirmation.id || "")}">Cancel</button><button type="button" class="confirmation-accept" ${action}="accept" data-confirmation-id="${esc(confirmation.id || "")}">${esc(confirmation.confirmLabel)}</button></div></section>`)) overlay.querySelector(`[${action}="cancel"]`)?.focus();
     return;
   }
   if (s.palette) {
-    setHidden(overlay, false);
-    if (paint(overlay, paletteHTML(s.palette))) {
-      const sel = overlay.querySelector(".row.sel");
-      if (sel) sel.scrollIntoView({ block: "nearest" });
-    }
+    drawPalette(s.palette);
     return;
   }
   if (s.help && s.help.length) {
-    setHidden(overlay, false);
-    paint(overlay, helpHTML(s.status.leader, s.help));
+    if (overlayKind !== "help" || overlayLeaving || overlay.hidden) {
+      presentOverlay("help", helpHTML(s.status.leader, s.help));
+      overlay.querySelector(".help-search")?.focus();
+    }
     return;
   }
   if (s.welcome) {
-    setHidden(overlay, false);
-    paint(overlay, welcomeHTML(s.welcome, s.status.leader));
+    if (presentOverlay("welcome", welcomeHTML(s.welcome, s.status.leader))) overlay.querySelector("button")?.focus();
     return;
   }
-  setHidden(overlay, true);
-  paint(overlay, "");
+  dismissOverlaySurface();
 }
 
-function paletteHTML(palette) {
+function paletteRowsHTML(palette) {
   const searching = palette.query.trim() !== "";
-  const query = searching
-    ? esc(palette.query)
-    : `<span class="placeholder">Search agents, pages, layouts and commands</span>`;
 
   let rows = "";
   if (!palette.items.length) {
@@ -3453,8 +4210,8 @@ function paletteHTML(palette) {
         rows += `<div class="row-group">${esc(group)}</div>`;
       }
       rows +=
-        `<button class="row${i === palette.sel ? " sel" : ""}${item.ready === false ? " off" : ""}" ` +
-        `data-index="${i}" style="--row-accent:${settings.accent(item.accent)};--i:${i}" tabindex="-1">` +
+        `<button class="row${item.ready === false ? " off" : ""}" role="option" ` +
+        `id="palette-option-${i}" data-index="${i}" style="--row-accent:${settings.accent(item.accent)};--i:${i}" tabindex="-1">` +
         `<span class="icon">${esc(item.icon)}</span>` +
         `<span class="label">${esc(item.label)}</span>` +
         (item.hint ? `<span class="hint">${esc(item.hint)}</span>` : "") +
@@ -3463,17 +4220,21 @@ function paletteHTML(palette) {
     });
   }
 
+  return rows;
+}
+
+function paletteHTML(palette) {
   const count = palette.items.length;
   return (
-    `<div class="panel palette">` +
-    `<div class="panel-search"><span class="glyph">⌕</span><span class="query">${query}</span></div>` +
-    `<div class="panel-list">${rows}</div>` +
+    `<div class="panel palette" role="dialog" aria-modal="true" aria-label="Command palette">` +
+    `<div class="panel-search"><span class="glyph" aria-hidden="true">${chromeIcon("search")}</span><input type="search" class="query" role="combobox" aria-label="Search agents, layouts and commands" aria-autocomplete="list" aria-expanded="true" aria-controls="palette-results" placeholder="Search agents, pages, layouts and commands" autocomplete="off" spellcheck="false"></div>` +
+    `<div id="palette-results" class="panel-list" role="listbox" aria-label="Agents, layouts and commands">${paletteRowsHTML(palette)}</div>` +
     `<div class="panel-foot">` +
     `<span><kbd>↑</kbd><kbd>↓</kbd> move</span>` +
     `<span><kbd>↵</kbd> open</span>` +
     `<span><kbd>esc</kbd> close</span>` +
     `<span class="grow"></span>` +
-    `<span class="count">${count} ${count === 1 ? "result" : "results"}</span>` +
+    `<span class="count" role="status" aria-live="polite">${count} ${count === 1 ? "result" : "results"}</span>` +
     `</div></div>`
   );
 }
@@ -3504,7 +4265,7 @@ function welcomeHTML(welcome, leader) {
   }
 
   return (
-    `<div class="panel welcome">` +
+    `<div class="panel welcome" role="dialog" aria-modal="true" aria-label="Welcome to Feather">` +
     `<div class="panel-head"><b>feather</b><span>a tiling harness for coding agents</span></div>` +
     `<div class="panel-list">` +
     `<p class="blurb">Run several coding agents side by side, prompt them all at once, ` +
@@ -3515,13 +4276,39 @@ function welcomeHTML(welcome, leader) {
     `</div>` +
     `<div class="panel-foot actions">` +
     `<span class="grow"></span>` +
-    `<span class="ghost-key"><kbd>esc</kbd> not now</span>` +
-    `<span class="primary-key"><kbd>↵</kbd> write a starter config</span>` +
+    `<button type="button" class="ghost-key" data-overlay-key="Escape"><kbd>esc</kbd> not now</button>` +
+    `<button type="button" class="primary-key" data-overlay-key="Enter"><kbd>↵</kbd> write a starter config</button>` +
     `</div></div>`
   );
 }
 
 function helpHTML(leader, sections) {
+  sections = [...sections, { name: "Window shortcuts", rows: [
+    ["Ctrl/Cmd+Shift+F", "find text in the active terminal"],
+    ["Ctrl/Cmd+Shift+A", "select all terminal text"],
+    ["Ctrl+Tab / Ctrl+Shift+Tab", "next / previous session"],
+    ["Ctrl/Cmd+,", "open Settings"],
+    ["Ctrl/Cmd+Shift+P", "open the command palette"],
+    ["Ctrl/Cmd+L", "focus browser address when the browser panel is open"],
+    ["Alt+Up / Alt+Down", "reorder a focused session row"],
+    ["F2 on a tile header", "rename that tile"],
+    ["Arrows on a tile divider", "resize adjacent tiles; hold Shift for larger steps"],
+    ["Arrows / Home / End on a session", "switch sessions"],
+    ["F2 on a session", "rename that session"],
+    ["Arrows / Home / End on a browser tab", "choose a page; Delete closes it"],
+    ["Shift+F10 / Menu key", "open actions for a terminal or focused session"],
+    ["F3 / Shift+F3", "next / previous terminal search result"],
+  ] }, { name: "Mouse gestures", rows: [
+    ["Double-click a tile name", "rename the tile"],
+    ["Double-click a tile header", "zoom or restore the tile"],
+    ["Right-click a terminal", "copy, paste, select all, search and tile actions; Shift bypasses app mouse handling"],
+    ["Click a scroll or exit badge", "return to live output or restart the terminal"],
+    ["Drop text onto a terminal", "paste into that terminal"],
+    ["Drag a session", "reorder sessions; Move up/down in its menu also works"],
+    ["Middle-click a session or browser tab", "close it"],
+    ["Double-click empty session space", "open a new session"],
+    ["Double-click the sidebar edge", "reset the panel width"],
+  ] }];
   let body = "";
   for (const section of sections) {
     body += `<div class="help-section"><h3>${esc(section.name)}</h3>`;
@@ -3531,10 +4318,11 @@ function helpHTML(leader, sections) {
     body += `</div>`;
   }
   return (
-    `<div class="panel wide help">` +
+    `<div class="panel wide help" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts and gestures">` +
     `<div class="panel-head"><b>Keymap</b><span>hold <kbd>${esc(leader)}</kbd>, let go, then press</span></div>` +
-    `<div class="panel-list columns">${body}</div>` +
-    `<div class="panel-foot"><span class="grow"></span><span><kbd>esc</kbd> close</span></div>` +
+    `<input type="search" class="help-search" aria-label="Search keyboard shortcuts" placeholder="Search shortcuts" autocomplete="off">` +
+    `<div class="panel-list columns">${body}<p class="help-empty" role="status" hidden>No matching shortcuts.</p></div>` +
+    `<div class="panel-foot"><span class="grow"></span><button type="button" data-overlay-key="Escape"><kbd>esc</kbd> close</button></div>` +
     `</div>`
   );
 }
@@ -3558,28 +4346,78 @@ function typingInChrome() {
   if (!at || at.classList?.contains("xterm-helper-textarea")) return false;
   if (at.closest?.("#browser-host") && !(state?.sidebar?.open && state.sidebar.tab === "browser")) return false;
   if (at.closest?.("#app-host") && !(state?.sidebar?.open && state.sidebar.tab === "app")) return false;
-  return !!at.closest?.("input,textarea,select,#browser-host,#app-host,#directory-dialog,#tile-menu,.tool,[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,#side-tabrail button,button[data-tab],[data-window],[data-row],#rail button,#rail [data-session],[data-session-do],[data-session-close],[data-session-rename],#rail-resize,#side-resize,#status button,[data-confirm]");
+  return !!at.closest?.("input,textarea,select,.feather-color-picker,.feather-color-trigger,.title,.terminal-find,.divider,#browser-host,#app-host,#directory-dialog,#tile-menu,.tool,.badge[data-tile],[data-git-ui],#app-context,#sidebar-toggle,#overview-toggle,#side-head button,#side-tabrail button,button[data-tab],[data-window],[data-row],#rail button,#rail [data-session],[data-session-do],[data-session-close],[data-session-rename],#rail-resize,#side-resize,#status button,[data-confirm],[data-overlay-key],[data-composer-key]");
 }
 
 document.addEventListener(
   "keydown",
   (e) => {
+    // A key after a wheel gesture must reach the terminal after its scroll,
+    // including a key that returns the viewport to the live edge.
+    flushTerminalScroll();
+    if (chromeControls.key(e)) return;
     if ((state?.confirmation) && e.key === "Escape") {
       e.preventDefault(); e.stopPropagation();
       send({ t: "confirm", confirm: false, confirmationId: state.confirmation.id });
       return;
     }
-    if ((state?.confirmation) && e.key === "Tab") {
+    if (!overlay.hidden && !overlayLeaving && overlay.contains(e.target) && e.key === "Tab") {
       e.preventDefault(); e.stopPropagation();
-      const choices = [...overlay.querySelectorAll("button")];
+      const choices = [...overlay.querySelectorAll("input,button")].filter(node => !node.disabled && node.tabIndex >= 0 && node.offsetParent !== null);
       const index = choices.indexOf(document.activeElement);
       choices[(index + (e.shiftKey ? -1 : 1) + choices.length) % choices.length]?.focus();
       return;
+    }
+    const accel = e.ctrlKey || e.metaKey;
+    const remoteApp = e.target?.closest?.("#app-host");
+    if (accel && !e.altKey && e.key === "," && !remoteApp && !overview.active && !state?.confirmation) {
+      e.preventDefault(); e.stopPropagation(); closeTileMenu(); settings.open(); return;
+    }
+    if (state && !workspaceModals.size && !overview.active && !state.prompt && !remoteApp) {
+      if (e.ctrlKey && e.key === "Tab" && !e.altKey && !e.metaKey) {
+        e.preventDefault(); e.stopPropagation();
+        const items = state.rail?.items || [], current = items.findIndex(item => item.active);
+        const next = items[(current + (e.shiftKey ? -1 : 1) + items.length) % items.length];
+        if (next) { closeTileMenu(); send({ t: "session", sessionId: next.id }); }
+        return;
+      }
+      if (accel && e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault(); e.stopPropagation(); closeTileMenu(); send({ t: "cmd", do: "palette" }); return;
+      }
+      if (accel && !e.shiftKey && e.key.toLowerCase() === "l" && state.sidebar?.open && state.sidebar.tab === "browser") {
+        e.preventDefault(); e.stopPropagation(); browserAddress.focus(); browserAddress.select(); return;
+      }
     }
     if (settings.key(e)) return;
     if (backgroundPicker.key(e)) return;
     if (voicePanel.key(e)) return;
     if (overviewKey(e)) return;
+    if (e.target?.matches?.(".palette .query")) {
+      if (e.isComposing || e.key === "Process") return;
+      if (["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(e.key) || e.ctrlKey && ["n", "p"].includes(e.key.toLowerCase())) {
+        e.preventDefault(); e.stopPropagation();
+        send({ t: "key", key: e.key, ctrl: e.ctrlKey, shift: e.shiftKey });
+      } else if (e.ctrlKey && e.key.toLowerCase() === "u") {
+        e.preventDefault(); e.stopPropagation(); e.target.value = "";
+        send({ t: "paletteQuery", text: "", sessionId: state.sessionID });
+      }
+      return;
+    }
+    if (e.target?.closest?.(".tile-rename,.terminal-find")) return;
+    if (e.key === "ContextMenu" || e.shiftKey && e.key === "F10") {
+      const pane = focusedPane();
+      if (pane && !typingInChrome()) {
+        e.preventDefault(); e.stopPropagation(); openTileMenu(pane.id, pane.titleParts.trigger, null, true); return;
+      }
+    }
+    const header = e.target?.closest?.(".title");
+    if (header && (e.key === "F2" || e.key === "ContextMenu" || e.shiftKey && e.key === "F10")) {
+      e.preventDefault(); e.stopPropagation();
+      const id = Number(header.closest(".card").dataset.id);
+      if (e.key === "F2") beginTileRename(id);
+      else openTileMenu(id, panes.get(id).titleParts.trigger);
+      return;
+    }
     if (e.target?.matches?.(".title") && ["Enter", " "].includes(e.key)) {
       e.preventDefault(); e.stopPropagation();
       if (!e.repeat) send({ t: "select", id: Number(e.target.closest(".card").dataset.id), ctrl: !!e.ctrlKey, meta: !!e.metaKey });
@@ -3588,10 +4426,15 @@ document.addEventListener(
     if (e.target?.closest?.("[data-git-ui]")) return;
     const sessionRow = e.target?.closest?.("#rail [data-session]");
     if (e.target?.closest?.(".rail-rename")) return;
+    if (sessionRow && ["ArrowUp", "ArrowDown", "Home", "End", "ContextMenu", "F10"].includes(e.key)) return;
     if (sessionRow && e.key === "F2" && !e.target.closest(".rail-rename")) {
       e.preventDefault(); e.stopPropagation(); beginSessionRename(sessionRow); return;
     }
-    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,.app-back,#side-tabrail button,button[data-tab],#side-head [data-cmd],#rail-collapse,[data-session-do],[data-session-close],[data-session-rename],#rail [data-session],.tool[data-do],#status button,[data-confirm]");
+    if (e.target?.closest?.(".help-search")) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dismissOverlay(); }
+      return;
+    }
+    const navigation = e.target?.closest?.("#sidebar-toggle,#overview-toggle,.web-back,.app-back,#side-tabrail button,button[data-tab],#side-head [data-cmd],#rail-collapse,[data-session-do],[data-session-close],[data-session-rename],#rail [data-session],.tool[data-do],.badge[data-tile],#status button,[data-confirm],[data-overlay-key],[data-composer-key]");
     if (navigation && (e.key === "Enter" || e.key === " ") && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       e.stopPropagation();
@@ -3620,7 +4463,7 @@ document.addEventListener(
       if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
         e.preventDefault();
         e.stopPropagation();
-        const items = [...tileMenu.querySelectorAll(".menu-action")];
+        const items = [...tileMenu.querySelectorAll(".menu-action:not(:disabled)")];
         let index = items.indexOf(document.activeElement);
         if (e.key === "Home") index = 0;
         else if (e.key === "End") index = items.length - 1;
@@ -3634,7 +4477,15 @@ document.addEventListener(
 
     // Terminal conventions: the plain chords belong to the program running in
     // the pane, so copy and paste take the shifted ones.
-    const accel = e.ctrlKey || e.metaKey;
+    if (accel && e.shiftKey && e.key.toLowerCase() === "f" && ["normal", "scroll"].includes(state?.status?.mode)) {
+      e.preventDefault(); e.stopPropagation(); openTerminalFind(); return;
+    }
+    if (e.key === "F3" && findPaneID !== null) {
+      e.preventDefault(); e.stopPropagation(); panes.get(findPaneID)?.findNext(e.shiftKey ? -1 : 1); return;
+    }
+    if (accel && e.shiftKey && e.key.toLowerCase() === "a" && ["normal", "scroll"].includes(state?.status?.mode)) {
+      e.preventDefault(); e.stopPropagation(); focusedPane()?.term.selectAll(); return;
+    }
     if (accel && e.shiftKey && e.key.toLowerCase() === "c") {
       e.preventDefault();
       copySelection();
@@ -3660,25 +4511,30 @@ document.addEventListener(
   true,
 );
 
-async function copySelection() {
-  const pane = focusedPane();
+async function copySelection(pane = focusedPane()) {
   const text = pane?.term?.getSelection();
   if (text) {
     try {
       await navigator.clipboard.writeText(text);
+      announceInteraction("Copied selection");
     } catch {
-      /* Denied clipboard access is not worth interrupting anyone over. */
+      announceInteraction("Could not copy. Clipboard access is unavailable.");
     }
   }
 }
 
-async function pasteClipboard() {
+async function pasteClipboard(pane = focusedPane()) {
   const epoch = overview.inputEpoch;
+  const sessionId = state?.sessionID, id = pane?.id, generation = pane?.generation;
+  const mode = state?.status?.mode;
   try {
     const text = await navigator.clipboard.readText();
-    if (text && !overview.active && epoch === overview.inputEpoch) send({ t: "paste", text });
+    if (text && !overview.active && epoch === overview.inputEpoch && state?.sessionID === sessionId && state?.status?.mode === mode && (!id || panes.get(id)?.generation === generation)) {
+      send({ t: "paste", text, ...(["normal", "scroll"].includes(mode) ? { id, sessionId, generation } : {}) }); pane?.term.focus();
+      announceInteraction("Pasted text");
+    }
   } catch {
-    /* Same. */
+    announceInteraction("Could not paste. Clipboard access is unavailable.");
   }
 }
 
@@ -3699,10 +4555,8 @@ document.addEventListener("paste", (e) => {
 });
 
 function focusedPane() {
-  for (const [, pane] of panes) {
-    if (pane.card.classList.contains("focused")) return pane;
-  }
-  return null;
+  const focused = state?.panes?.find(pane => pane.focused);
+  return focused ? panes.get(focused.id) || null : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -3731,13 +4585,48 @@ function insideTerminal(e) {
   return !!e.target.closest?.(".term");
 }
 
+// A text drop has the same target and bracketed-paste behavior as Paste from
+// that terminal's menu. Files are left alone; their browser names are not paths.
+function textDropTarget(event) {
+  if (overview.active || workspaceModals.size || !["normal", "scroll"].includes(state?.status?.mode) ||
+      !insideTerminal(event) || event.dataTransfer?.files.length || !event.dataTransfer?.types.includes("text/plain")) return null;
+  const p = paneAt(event);
+  return p?.kind === "term" && !p.exited ? p : null;
+}
+function clearTextDrop() {
+  for (const node of cards.querySelectorAll(".text-drop")) node.classList.remove("text-drop");
+}
+cards.addEventListener("dragover", event => {
+  const p = textDropTarget(event);
+  clearTextDrop();
+  if (!p) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = "copy";
+  panes.get(p.id)?.card.classList.add("text-drop");
+});
+cards.addEventListener("dragleave", event => {
+  if (!event.target.closest(".card")?.contains(event.relatedTarget)) clearTextDrop();
+});
+cards.addEventListener("drop", event => {
+  const p = textDropTarget(event);
+  clearTextDrop();
+  if (!p) return;
+  event.preventDefault(); event.stopPropagation();
+  const text = event.dataTransfer.getData("text/plain");
+  if (!text) return;
+  send({ t: "paste", id: p.id, sessionId: state.sessionID, generation: p.generation, text });
+  panes.get(p.id)?.term.focus();
+  announceInteraction("Pasted text");
+});
+window.addEventListener("dragend", clearTextDrop);
+window.addEventListener("blur", clearTextDrop);
+
 let dragging = false;
 
 cards.addEventListener(
   "mousedown",
   (e) => {
     if (overview.active) return;
-    if (e.target.closest(".title, .web-bar, .web-start")) return;
+    if (e.target.closest(".title, .web-bar, .web-start, .terminal-find")) return;
     const at = toCell(e);
     const pane = paneAt(e);
     const forward = !insideTerminal(e) || (pane && pane.wantMouse && !e.shiftKey);
@@ -3765,15 +4654,47 @@ window.addEventListener("mouseup", (e) => {
   send({ t: "mouse", kind: "up", x: at.x, y: at.y, button: e.button, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey });
 });
 
+// Trackpads report fractional pixel deltas; mouse wheels may report lines or
+// pages. Keep the remainder and combine whole lines once per display frame.
+const terminalScrolls = new Map();
+let terminalScrollFrame = 0;
+function flushTerminalScroll() {
+  cancelAnimationFrame(terminalScrollFrame);
+  terminalScrollFrame = 0;
+  for (const job of terminalScrolls.values()) {
+    if (job.lines && job.sessionID === state?.sessionID) {
+      send({ t: "scroll", id: job.id, generation: job.generation, sessionId: job.sessionID, y: job.lines, shift: job.shift });
+    }
+  }
+  terminalScrolls.clear();
+}
+
 cards.addEventListener(
   "wheel",
   (e) => {
     if (overview.active) return;
     if (e.target.closest(".web-view, .web-bar")) return;
+    if (!e.deltaY) return;
+    const p = paneAt(e), pane = p && panes.get(p.id);
+    if (!pane) return;
     const at = toCell(e);
     // Go owns the scroll position either way, so that leader-[ and the wheel
     // cannot disagree about where the viewport is.
     e.preventDefault();
+    if (!p.wantMouse || e.shiftKey) {
+      const delta = e.deltaMode === 1 ? e.deltaY : e.deltaMode === 2 ? e.deltaY * p.ih : e.deltaY / cell.h;
+      const previous = pane.wheelRemainder || 0;
+      const total = delta + (Math.sign(previous) === Math.sign(delta) ? previous : 0);
+      const lines = Math.trunc(total + Math.sign(total) * 1e-9);
+      pane.wheelRemainder = total - lines;
+      if (!lines) return;
+      const job = terminalScrolls.get(p.id);
+      if (job) job.lines += lines;
+      else terminalScrolls.set(p.id, { id: p.id, generation: p.generation, sessionID: state.sessionID, lines, shift: e.shiftKey });
+      if (!terminalScrollFrame) terminalScrollFrame = requestAnimationFrame(flushTerminalScroll);
+      return;
+    }
+    pane.wheelRemainder = 0;
     send({
       t: "mouse",
       kind: "wheel",
@@ -3791,7 +4712,7 @@ cards.addEventListener(
 // An overlay is a modal thing, so it behaves like one: a row runs, the scrim
 // closes, and a click on the panel itself does neither.
 overlay.addEventListener("mousedown", (e) => {
-  if (e.target.closest("[data-confirm]")) return;
+  if (e.target.closest("[data-confirm],input,button[data-overlay-key]")) return;
   e.preventDefault();
   const row = e.target.closest("[data-index]");
   if (row && state?.palette) {
@@ -3803,6 +4724,30 @@ overlay.addEventListener("mousedown", (e) => {
 overlay.addEventListener("click", (e) => {
   const choice = e.target.closest("[data-confirm]");
   if (choice) send({ t: "confirm", confirm: choice.dataset.confirm === "accept", confirmationId: choice.dataset.confirmationId });
+  const action = e.target.closest("[data-overlay-key]");
+  if (action) send({ t: "key", key: action.dataset.overlayKey });
+});
+
+overlay.addEventListener("input", event => {
+  if (event.target.matches(".palette .query")) {
+    if (!event.isComposing) send({ t: "paletteQuery", text: event.target.value, sessionId: state.sessionID });
+    return;
+  }
+  if (!event.target.matches(".help-search")) return;
+  const query = event.target.value.trim().toLowerCase();
+  let visible = 0;
+  for (const section of overlay.querySelectorAll(".help-section")) {
+    let count = 0;
+    for (const row of section.querySelectorAll(".key-row")) {
+      row.hidden = !`${section.querySelector("h3").textContent} ${row.textContent}`.toLowerCase().includes(query);
+      if (!row.hidden) count++;
+    }
+    section.hidden = !count; visible += count;
+  }
+  overlay.querySelector(".help-empty").hidden = !!visible;
+});
+overlay.addEventListener("compositionend", event => {
+  if (event.target.matches(".palette .query")) send({ t: "paletteQuery", text: event.target.value, sessionId: state.sessionID });
 });
 
 // Escape is what every overlay already listens for, so closing by clicking away
@@ -3884,6 +4829,7 @@ const browserBlank = browserHost.querySelector("#browser-blank");
 const browserAddress = browserHost.querySelector(".web-input");
 const browserNote = browserHost.querySelector("#browser-note");
 const browserTabsEl = browserHost.querySelector("#agent-tabs");
+const browserTabNodes = new Map();
 const browserActions = browserHost.querySelector("#browser-actions");
 const browserPins = browserHost.querySelector("#browser-pins");
 const browserNotesList = browserHost.querySelector("#browser-notes-list");
@@ -3918,6 +4864,8 @@ let browserOwner = "";
 let frameTimer = 0;
 let lastFrame = 0;
 let browserFrameGap = 350;
+let browserActiveUntil = 0;
+const browserActiveFrame = 33;
 const browserInteractions = new Map();
 const browserFrameSequences = new Map();
 const browserRefreshActions = new Set(["text", "key", "pointer", "scroll", "resize", "open", "navigate", "reload", "back", "forward", "dialog", "annotate", "unannotate"]);
@@ -3941,7 +4889,9 @@ const browserSend = (request, tab = activeTab) => {
   if (tab && browserRefreshActions.has(request.action)) {
     // These are bounded preview hints, not an input queue. Every input goes
     // through the existing transport exactly once, even if its reply is lost.
-    const gap = request.action === "pointer" && request.kind === "mouseMoved" && !request.buttons ? 200 : 50;
+    const gap = request.action === "pointer" && request.kind === "mouseMoved" && !request.buttons ? 80 : browserActiveFrame;
+    browserActiveUntil = Math.max(browserActiveUntil, Date.now() + (gap <= browserActiveFrame ? 800 : 200));
+    browserFrameGap = Math.min(browserFrameGap, gap);
     browserInteractions.set(requestId, { tab, owner, action: request.action, sequence: browserSequence, gap });
     if (browserInteractions.size > 64) browserInteractions.delete(browserInteractions.keys().next().value);
   }
@@ -3959,6 +4909,7 @@ function syncBrowserSidebar(s) {
     browserInteractions.clear();
     browserFrameSequences.clear();
     browserFrameGap = 350;
+    browserActiveUntil = 0;
     lastFrame = 0;
     browserSizes.clear();
     ownerSelections.clear();
@@ -4010,25 +4961,46 @@ function syncBrowserSidebar(s) {
   for (const t of tabs) tabInputs.push(t.id, t.owner, t.label, t.url, t.title, t.index, t.marks);
   const perOwner = {};
   for (const t of tabs) perOwner[t.owner] = (perOwner[t.owner] || 0) + 1;
-  if (renderChanged(browserTabsEl, tabInputs)) paint(
-    browserTabsEl,
-    tabs
-      .map(
-        (t) =>
-          `<span class="web-tab${t.id === activeTab ? " on" : ""}">` +
-          `<button data-tab-id="${esc(t.id)}" data-owner="${esc(t.owner)}" ` +
-          `title="${esc(t.label + " · " + (t.url || "New tab"))}" aria-selected="${t.id === activeTab}">` +
-          `${chromeIcon("globe")}<span class="web-tab-title">${esc(t.title || (t.url && t.url !== "about:blank" ? t.url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "New tab"))}</span>` +
-          `<small>${esc(t.label)}${perOwner[t.owner] > 1 ? ` ${t.index}` : ""}</small>` +
-          (t.marks ? `<em class="web-marks" title="${t.marks} numbered elements">${t.marks}</em>` : "") +
-          `</button>` +
-          `<button class="web-tab-x" data-close-tab="${esc(t.id)}" ` +
-          `aria-label="Close this page" title="Close this page">${chromeIcon("close")}</button></span>`,
-      )
-      .join("") +
-      `<button class="web-tab-new" data-browser-new aria-label="Open another page" ` +
-      `title="Open another page for the focused agent">${chromeIcon("plus")}</button>`,
-  );
+  if (renderChanged(browserTabsEl, tabInputs)) {
+    let create = browserTabsEl.querySelector("[data-browser-new]");
+    if (!create) {
+      create = document.createElement("button");
+      create.className = "web-tab-new"; create.dataset.browserNew = "";
+      create.setAttribute("aria-label", "Open another page");
+      create.title = "Open another page for the focused agent";
+      create.innerHTML = chromeIcon("plus"); browserTabsEl.appendChild(create);
+    }
+    let returnFocus = false;
+    for (const [id, node] of browserTabNodes) if (!live.has(id)) {
+      returnFocus ||= node.contains(document.activeElement);
+      node.remove(); browserTabNodes.delete(id);
+    }
+    let cursor = browserTabsEl.firstElementChild;
+    for (const t of tabs) {
+      let node = browserTabNodes.get(t.id);
+      if (!node) {
+        node = document.createElement("span"); node.className = "web-tab";
+        node.innerHTML = `<button>${chromeIcon("globe")}<span class="web-tab-title"></span><small></small><em class="web-marks"></em></button>` +
+          `<button class="web-tab-x" aria-label="Close this page" title="Close this page">${chromeIcon("close")}</button>`;
+        browserTabNodes.set(t.id, node);
+      }
+      if (renderChanged(node, [t.id, t.owner, t.label, t.url, t.title, t.index, t.marks, t.id === activeTab, perOwner[t.owner]])) {
+        node.classList.toggle("on", t.id === activeTab);
+        const button = node.firstElementChild;
+        button.dataset.tabId = t.id; button.dataset.owner = t.owner;
+        button.title = `${t.label} · ${t.url || "New tab"}`;
+        button.setAttribute("aria-pressed", String(t.id === activeTab));
+        button.querySelector(".web-tab-title").textContent = t.title || (t.url && t.url !== "about:blank" ? t.url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "New tab");
+        button.querySelector("small").textContent = t.label + (perOwner[t.owner] > 1 ? ` ${t.index}` : "");
+        const marks = button.querySelector("em"); marks.textContent = t.marks || "";
+        marks.title = `${t.marks || 0} numbered elements`; setHidden(marks, !t.marks);
+        node.lastElementChild.dataset.closeTab = t.id;
+      }
+      if (node !== cursor) browserTabsEl.insertBefore(node, cursor);
+      cursor = node.nextElementSibling;
+    }
+    if (returnFocus) (browserTabNodes.get(activeTab)?.firstElementChild || create).focus({ preventScroll: true });
+  }
 
   const current = tabById(activeTab);
   const address = current?.url || "";
@@ -4092,12 +5064,15 @@ function showBrowserFrame(src) {
 }
 
 function browserFrameReady() {
-  if (overview.active || browserHost.hidden || !activeTab || document.hidden) return false;
+  if (overview.active || workspaceModals.size || browserHost.hidden || !activeTab || document.hidden) return false;
   return !!tabById(activeTab)?.open;
 }
 
-function refreshBrowserPreview(gap = 50) {
+function refreshBrowserPreview(gap = browserActiveFrame) {
   if (!browserFrameReady()) return;
+  // Keep capturing while a click, scroll or navigation is settling. Returning
+  // immediately to the idle cadence would freeze the next animation frame.
+  browserActiveUntil = Math.max(browserActiveUntil, Date.now() + (gap <= browserActiveFrame ? 800 : 200));
   browserFrameGap = Math.min(browserFrameGap, gap);
   clearTimeout(frameTimer);
   frameTimer = 0;
@@ -4115,7 +5090,7 @@ function scheduleBrowserFrame() {
     frameTimer = 0;
     if (!browserFrameReady() || frameTab) return;
     lastFrame = Date.now();
-    browserFrameGap = 350;
+    browserFrameGap = Date.now() < browserActiveUntil ? browserActiveFrame : 350;
     frameTab = activeTab;
     frameOwner = tabById(frameTab)?.owner || focusedOwner();
     frameRequest = browserSend({ action: "frame" }, frameTab);
@@ -4213,6 +5188,7 @@ const appInput = appHost.querySelector("#app-input");
 const appInputNote = appHost.querySelector("#app-input-note");
 const appBlank = appHost.querySelector("#app-blank");
 const appTabsEl = appHost.querySelector("#agent-app-tabs");
+const appTabNodes = new Map();
 const appCursor = appHost.querySelector("#app-cursor");
 const appCursorBadge = appHost.querySelector("#app-cursor-badge");
 const appCursorRipple = appHost.querySelector("#app-cursor-ripple");
@@ -4336,17 +5312,28 @@ function appSessionRequest(request) {
   const requestId = "app-session-" + ++appSequence;
   const timer = setTimeout(() => {
     if (!appSessionRequests.delete(requestId)) return;
+    renderAppSessions();
     appSessionMessage.textContent = "The request is still taking time. Check the running desktops before trying again.";
   }, request.action === "resume" ? 121000 : 31000);
   appSessionRequests.set(requestId, { request, timer, session: appSession, owner });
+  renderAppSessions();
   send({ t: "appAction", session: appSession, owner, requestId, appRequest: request });
-  if (request.action !== "sessions") appSessionMessage.textContent = request.action === "resume" ? "Opening desktop and restoring apps…" : "Saving…";
+  if (request.action !== "sessions") appSessionMessage.textContent = ({
+    desktop: "Opening desktop…", resume: "Opening desktop and restoring apps…",
+    "rename-session": "Renaming desktop…", close: "Closing desktop…",
+    "cancel-close": "Keeping desktop open…", "delete-session": "Deleting saved desktop…",
+  })[request.action] || "Working…";
 }
 function renderAppSessions() {
   const desktop = appDesktop();
+  const opening = [...appSessionRequests.values()].find(job => ["desktop", "resume"].includes(job.request.action));
+  const create = appHost.querySelector('#app-session-form button[type="submit"]');
+  create.disabled = !!opening;
+  create.textContent = opening?.request.action === "desktop" ? "Opening…" : "New desktop";
+  create.setAttribute("aria-busy", String(opening?.request.action === "desktop"));
   setHidden(appHost.querySelector("#app-session-current"), !desktop?.sessionId);
   appHost.querySelector("#app-stop-session").textContent = desktop?.closing ? "Keep desktop open" : "Stop desktop";
-  paint(appSessionList, appSavedList.length ? appSavedList.map(session => `<article class="app-saved-session"><div><strong>${esc(session.name)}</strong><span>${session.apps?.length || 0} apps · ${session.width} × ${session.height} · ${session.running ? "Open" : "Saved"}</span></div><button class="app-tool" data-resume-session="${esc(session.id)}" ${session.running ? "disabled" : ""}>${session.running ? "Open" : "Resume"}</button><button class="app-tool ${appDeleteConfirm === session.id ? "app-delete-confirm" : ""}" data-delete-session="${esc(session.id)}" ${session.running ? "disabled" : ""} aria-label="${appDeleteConfirm === session.id ? "Confirm delete" : "Delete"} ${esc(session.name)}">${appDeleteConfirm === session.id ? "Delete files?" : "×"}</button></article>`).join("") : `<p class="app-session-empty">No saved desktops yet.<br>Create one here or ask your agent to open one.</p>`);
+  paint(appSessionList, appSavedList.length ? appSavedList.map(session => `<article class="app-saved-session"><div><strong>${esc(session.name)}</strong><span>${session.apps?.length || 0} apps · ${session.width} × ${session.height} · ${session.running ? "Open" : "Saved"}</span></div><button class="app-tool" data-resume-session="${esc(session.id)}" ${session.running || opening ? "disabled" : ""}>${session.running ? "Open" : opening?.request.sessionId === session.id ? "Opening…" : "Resume"}</button><button class="app-tool ${appDeleteConfirm === session.id ? "app-delete-confirm" : ""}" data-delete-session="${esc(session.id)}" ${session.running ? "disabled" : ""} aria-label="${appDeleteConfirm === session.id ? "Confirm delete" : "Delete"} ${esc(session.name)}">${appDeleteConfirm === session.id ? "Delete files?" : "×"}</button></article>`).join("") : `<p class="app-session-empty">No saved desktops yet.<br>Create one here or ask your agent to open one.</p>`);
 }
 function showAppSessions(show) {
   cancelAppInteraction();
@@ -4737,7 +5724,31 @@ function syncAppSidebar(s) {
   if (appAgentLabel.textContent !== agentLabel) appAgentLabel.textContent = agentLabel;
   const agentTitle = selected?.closing ? "The agent is closing this app" : "Click the preview to interact. Press F6 to return to Feather.";
   if (appAgentLabel.title !== agentTitle) appAgentLabel.title = agentTitle;
-  paint(appTabsEl, apps.map((app) => `<button class="app-tab${app.id === activeApp ? " on" : ""}" data-app-id="${esc(app.id)}" aria-pressed="${app.id === activeApp}" title="${esc([app.title || app.name || "App", app.label].filter(Boolean).join(" · "))}">${chromeIcon("app")}<span class="app-tab-title">${esc(app.title || app.name || "App")}</span>${app.closing ? '<span class="app-tab-closing">Closing</span>' : ""}</button>`).join(""));
+  let returnTabFocus = false;
+  for (const [id, button] of appTabNodes) if (!live.has(id)) {
+    returnTabFocus ||= button === document.activeElement;
+    button.remove(); appTabNodes.delete(id);
+  }
+  let tabCursor = appTabsEl.firstElementChild;
+  for (const app of apps) {
+    let button = appTabNodes.get(app.id);
+    if (!button) {
+      button = document.createElement("button"); button.className = "app-tab";
+      button.dataset.appId = app.id;
+      button.innerHTML = `${chromeIcon("app")}<span class="app-tab-title"></span><span class="app-tab-closing" hidden>Closing</span>`;
+      appTabNodes.set(app.id, button);
+    }
+    if (renderChanged(button, [app.title, app.name, app.label, app.closing, app.id === activeApp])) {
+      button.classList.toggle("on", app.id === activeApp);
+      button.setAttribute("aria-pressed", String(app.id === activeApp));
+      button.title = [app.title || app.name || "App", app.label].filter(Boolean).join(" · ");
+      button.querySelector(".app-tab-title").textContent = app.title || app.name || "App";
+      setHidden(button.querySelector(".app-tab-closing"), !app.closing);
+    }
+    if (button !== tabCursor) appTabsEl.insertBefore(button, tabCursor);
+    tabCursor = button.nextElementSibling;
+  }
+  if (returnTabFocus) (appTabNodes.get(activeApp) || appSessionsBtn).focus({ preventScroll: true });
   if (!activeApp) {
     paint(appBlank, `<div class="app-empty-art" aria-hidden="true"><span class="app-empty-window app-empty-window-back"></span><span class="app-empty-window"><i></i>${chromeIcon("app")}</span><svg class="app-empty-pointer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2 20 10l-8 3-4 8Z" stroke-linejoin="round"/></svg></div><h2>Your agent’s apps, live.</h2><p>Ask your agent to open a desktop or an app.<br>Click the preview to use it together.</p>`);
   } else if (!appFrames.has(activeApp) && !appBaseRevision) {
@@ -4765,7 +5776,24 @@ appTabsEl.addEventListener("click", (event) => {
 appBack.addEventListener("click", () => send({ t: "side", tab: appBack.dataset.sideTab }));
 
 function appFrameReady() {
-  return appPreviewEnabled && !overview.active && !appHost.hidden && !document.hidden && !!appById(activeApp);
+  return appPreviewEnabled && !overview.active && !workspaceModals.size && !appHost.hidden && !document.hidden && !!appById(activeApp);
+}
+
+// Modal input has priority over live previews and decorative camera movement.
+// Track surfaces independently so closing one cannot restart work behind another.
+function setWorkspaceModal(name, open) {
+  const wasPaused = workspaceModals.size > 0;
+  if (open) workspaceModals.add(name);
+  else workspaceModals.delete(name);
+  const paused = workspaceModals.size > 0;
+  if (paused === wasPaused) return;
+  if (paused) {
+    overviewLoop = null;
+    pauseSidebarPreviews();
+  } else {
+    resumeSidebarPreviews();
+    overviewAnimate();
+  }
 }
 
 function pauseSidebarPreviews() {
@@ -5076,6 +6104,7 @@ Events.On("feather:app", (event) => {
     const job = appSessionRequests.get(data.requestId);
     clearTimeout(job.timer); appSessionRequests.delete(data.requestId);
     if (data.session !== appSession || job.session !== appSession) return;
+    renderAppSessions();
     if (data.error) appSessionMessage.textContent = data.error;
     else if (job.request.action === "sessions") {
       appSavedList = Array.isArray(data.value) ? data.value : []; renderAppSessions();
@@ -5199,6 +6228,46 @@ function navigateBrowser() {
   browserSend({ action: "open", url: browserAddress.value.trim() });
 }
 
+function selectBrowserTab(id) {
+  if (!tabById(id)) return;
+  cancelBrowserNote();
+  activeTab = id;
+  browserSizes.delete(activeTab);
+  const saved = browserFrames.get(activeTab);
+  if (saved) showBrowserFrame(saved);
+  scheduleBrowserResize(0);
+  if (state) syncBrowserSidebar(state);
+  refreshBrowserPreview();
+}
+
+function closeBrowserTab(id) {
+  if (!tabById(id)) return;
+  if (frameTab === id || activeTab === id) cancelBrowserFrame();
+  for (const [requestId, interaction] of browserInteractions) if (interaction.tab === id) browserInteractions.delete(requestId);
+  browserFrames.delete(id);
+  browserSizes.delete(id);
+  browserSend({ action: "close" }, id);
+}
+
+browserTabsEl.addEventListener("mousedown", event => { if (event.button === 1) event.preventDefault(); });
+browserTabsEl.addEventListener("auxclick", event => {
+  const tab = event.target.closest(".web-tab")?.querySelector("[data-tab-id]");
+  if (event.button !== 1 || !tab) return;
+  event.preventDefault(); closeBrowserTab(tab.dataset.tabId);
+});
+browserTabsEl.addEventListener("keydown", event => {
+  const current = event.target.closest("[data-tab-id]");
+  if (!current || !["ArrowLeft", "ArrowRight", "Home", "End", "Delete"].includes(event.key)) return;
+  event.preventDefault(); event.stopPropagation();
+  if (event.key === "Delete") { closeBrowserTab(current.dataset.tabId); return; }
+  const tabs = [...browserTabsEl.querySelectorAll("[data-tab-id]")], index = tabs.indexOf(current);
+  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
+    (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+  selectBrowserTab(tabs[next].dataset.tabId);
+  tabs[next].focus({ preventScroll: true });
+  tabs[next].scrollIntoView({ block: "nearest", inline: "nearest" });
+});
+
 browserHost.addEventListener("click", (e) => {
   const face = e.target.closest("[data-side-tab]");
   if (face) {
@@ -5209,24 +6278,12 @@ browserHost.addEventListener("click", (e) => {
   // and leaves whichever instance the agent made current alone.
   const chip = e.target.closest("[data-tab-id]");
   if (chip) {
-    cancelBrowserNote();
-    activeTab = chip.dataset.tabId;
-    browserSizes.delete(activeTab);
-    const saved = browserFrames.get(activeTab);
-    if (saved) showBrowserFrame(saved);
-    scheduleBrowserResize(0);
-    if (state) syncBrowserSidebar(state);
-    refreshBrowserPreview();
+    selectBrowserTab(chip.dataset.tabId);
     return;
   }
   const close = e.target.closest("[data-close-tab]");
   if (close) {
-    const id = close.dataset.closeTab;
-    if (frameTab === id || activeTab === id) cancelBrowserFrame();
-    for (const [requestId, interaction] of browserInteractions) if (interaction.tab === id) browserInteractions.delete(requestId);
-    browserFrames.delete(id);
-    browserSizes.delete(id);
-    browserSend({ action: "close" }, id);
+    closeBrowserTab(close.dataset.closeTab);
     return;
   }
   if (e.target.closest("[data-browser-new]")) {
@@ -5510,6 +6567,7 @@ for (const [event, kind] of [["pointerdown", "mousePressed"], ["pointerup", "mou
       }
       return;
     }
+    flushBrowserMove();
     browserViewport.focus();
     browserSend({
       action: "pointer",
@@ -5562,13 +6620,23 @@ browserViewport.addEventListener("paste", (e) => {
 });
 
 let viewportTimer;
-function scheduleBrowserResize(delay = 250) {
+function scheduleBrowserResize(delay = 80) {
   clearTimeout(viewportTimer);
   viewportTimer = setTimeout(resizeBrowser, delay);
 }
 new ResizeObserver(() => scheduleBrowserResize()).observe(browserViewport);
 
-let browserMoveAt = 0;
+let browserMoveFrame = 0;
+let pendingBrowserMove = null;
+function flushBrowserMove() {
+  cancelAnimationFrame(browserMoveFrame);
+  browserMoveFrame = 0;
+  const move = pendingBrowserMove;
+  pendingBrowserMove = null;
+  if (move && move.tab === activeTab && !annotationMode && !editingNote && browserFrameReady()) {
+    browserSend(move.request, move.tab);
+  }
+}
 browserImage.addEventListener("pointermove", (e) => {
   if (editingNote) return;
   if (selectionDrag) {
@@ -5580,17 +6648,17 @@ browserImage.addEventListener("pointermove", (e) => {
     if (annotationMode === "element") requestBrowserPick(browserPoint(e));
     return;
   }
-  if (Date.now() - browserMoveAt < 70) return;
-  browserMoveAt = Date.now();
-  browserSend({
+  pendingBrowserMove = { tab: activeTab, request: {
     action: "pointer",
     kind: "mouseMoved",
     button: e.buttons ? "left" : "none",
     buttons: e.buttons,
     ...browserPoint(e),
-  });
+  } };
+  if (!browserMoveFrame) browserMoveFrame = requestAnimationFrame(flushBrowserMove);
 });
 browserImage.addEventListener("pointerleave", () => {
+  flushBrowserMove();
   if (!selectionDrag && !editingNote) { resetBrowserPick(); showBrowserSelection(null); }
 });
 for (const kind of ["pointercancel", "lostpointercapture"]) {
@@ -5604,34 +6672,25 @@ for (const kind of ["pointercancel", "lostpointercapture"]) {
 // The panel's own edge is a resize handle. Go keeps the width in columns, so
 // the pointer's position becomes a column count on the way in.
 const sideResize = sidebar.querySelector("#side-resize");
+sideResize.title = "Drag or use Left/Right to resize · Double-click to reset width";
 let lastSideWidth = null;
-sideResize.addEventListener("pointerdown", (e) => {
-  e.preventDefault();
-  sideResize.setPointerCapture(e.pointerId);
-  sideResize.classList.add("dragging");
-  document.body.classList.add("resizing");
-  lastSideWidth = null;
-});
-sideResize.addEventListener("pointermove", (e) => {
-  if (!sideResize.hasPointerCapture(e.pointerId)) return;
-  const width = Math.round((window.innerWidth - e.clientX - (state?.pad || 0)) / cell.w);
+bindPanelResize(sideResize, (x) => {
+  const width = Math.round((window.innerWidth - x - (state?.pad || 0)) / cell.w);
   if (width === lastSideWidth) return;
   lastSideWidth = width;
   send({ t: "sideWidth", x: width });
+}, () => {
+  lastSideWidth = null;
 });
-for (const kind of ["pointerup", "pointercancel", "lostpointercapture"]) {
-  sideResize.addEventListener(kind, (event) => {
-    if (sideResize.hasPointerCapture(event.pointerId)) sideResize.releasePointerCapture(event.pointerId);
-    sideResize.classList.remove("dragging");
-    document.body.classList.remove("resizing");
-    lastSideWidth = null;
-  });
-}
 sideResize.addEventListener("keydown", (event) => {
   if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
   event.preventDefault();
   event.stopPropagation();
   send({ t: "sideWidth", x: (state?.sidebar?.w || 50) + (event.key === "ArrowLeft" ? 4 : -4) });
+});
+sideResize.addEventListener("dblclick", event => {
+  event.preventDefault();
+  send({ t: "sideWidth", x: 50 });
 });
 
 // ---------------------------------------------------------------------------
@@ -5662,6 +6721,22 @@ const directorySubmit = directoryDialog.querySelector("#directory-submit");
 const directoryInput = directoryDialog.querySelector("input");
 let directoryMode = "workspace";
 let directoryPane = 0;
+let directoryClosing = false;
+
+function closeDirectory() {
+  if (!directoryDialog.open || directoryClosing) return;
+  directoryClosing = true;
+  directoryDialog.classList.add("closing");
+  const panel = directoryDialog.querySelector(".panel"), style = getComputedStyle(panel);
+  animateSurface(panel, [
+    { opacity: style.opacity, transform: style.transform },
+    { opacity: 0, transform: "translateY(4px) scale(.99)" },
+  ], 150, () => {
+    directoryDialog.close();
+    directoryClosing = false;
+    directoryDialog.classList.remove("closing");
+  });
+}
 
 // Scoped to the panel. The dividers between tiles carry a direction of their
 // own, and a looser selector used to open this dialog every time one was let go.
@@ -5686,7 +6761,14 @@ function chooseDirectory(button) {
   directoryInput.value = restart ? pane?.dir || state.sidebar.space.path : state.sidebar.space.path;
   directoryError.hidden = true;
   directoryError.textContent = "";
-  directoryDialog.showModal();
+  directoryClosing = false;
+  directoryDialog.classList.remove("closing");
+  setWorkspaceModal("directory", true);
+  if (!directoryDialog.open) directoryDialog.showModal();
+  animateSurface(directoryDialog.querySelector(".panel"), [
+    { opacity: 0, transform: "translateY(8px) scale(.985)" },
+    { opacity: 1, transform: "translateY(0) scale(1)" },
+  ], motionPanel);
   directoryInput.focus();
   directoryInput.select();
 }
@@ -5695,10 +6777,12 @@ for (const host of [sidebar, appbar]) {
   host.addEventListener("click", (e) => chooseDirectory(e.target.closest("[data-directory]")));
 }
 
-directoryDialog.querySelector("#directory-cancel").onclick = () => directoryDialog.close();
+directoryDialog.querySelector("#directory-cancel").onclick = closeDirectory;
+directoryDialog.addEventListener("cancel", (event) => { event.preventDefault(); closeDirectory(); });
+directoryDialog.addEventListener("close", () => setWorkspaceModal("directory", false));
 // A click on the backdrop lands on the dialog itself, never on the panel inside.
 directoryDialog.addEventListener("click", (e) => {
-  if (e.target === directoryDialog) directoryDialog.close();
+  if (e.target === directoryDialog) closeDirectory();
 });
 directoryDialog.querySelector("form").onsubmit = (e) => {
   e.preventDefault();
@@ -5713,7 +6797,7 @@ directoryDialog.querySelector("form").onsubmit = (e) => {
 Events.On("feather:directory", (e) => {
   const data = payload(e);
   if (data.ok) {
-    directoryDialog.close();
+    closeDirectory();
     return;
   }
   directoryError.textContent = data.error;

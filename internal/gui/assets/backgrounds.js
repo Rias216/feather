@@ -371,7 +371,7 @@ export function createBackgroundPicker({ onChange, showSettings, hideSettings })
     },
     open, refresh: render, release: id => effects.release(id),
     key(e) {
-      if (panel.hidden) return false;
+      if (panel.hidden || panel.closest("[inert]")) return false;
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return true; }
       return e.target?.closest?.("#background-panel") != null;
     },

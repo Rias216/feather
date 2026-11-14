@@ -144,6 +144,7 @@ type Session struct {
 	App              *apphost.Manager
 	AppOwner         string
 	AppWidth         int
+	GitWidth         int
 	appChanged       atomic.Bool
 	appOpened        atomic.Pointer[string]
 	generation       uint64
@@ -393,7 +394,11 @@ func (s *Session) RailWidth() int {
 	if sidebar > 0 {
 		gaps += s.panelGap()
 	}
-	if s.Area.Dx()-sidebar-cols-gaps < minTiles {
+	minimum := minTiles
+	if s.ViewLayout != nil && s.SideTab == SideTiles {
+		minimum = 28
+	}
+	if s.Area.Dx()-sidebar-cols-gaps < minimum {
 		return 0
 	}
 	return cols
@@ -417,6 +422,15 @@ func (s *Session) SidebarWidth() int {
 		return 0
 	}
 	want := clamp(s.Cfg.Sidebar.Width, 20, 160)
+	if s.ViewLayout != nil && s.SideTab == SideTiles {
+		// Git needs room for a list and its diff or discussion. Keep a terminal
+		// beside it, and let the resize handle remember the reader's preference.
+		want = s.GitWidth
+		if want <= 0 {
+			want = max(76, s.Area.Dx()*55/100)
+		}
+		return max(0, min(max(28, want), s.Area.Dx()-28))
+	}
 	if s.SideTab == SideBrowser || s.SideTab == SideApp {
 		room := s.Area.Dx() - 24
 		if room < 16 {
@@ -1879,8 +1893,23 @@ func (p *Picker) refilter() {
 	p.Sel = clamp(p.Sel, 0, max(len(p.Hits)-1, 0))
 }
 
-// PickIndex runs the nth entry in the open palette. Window mode uses it, where
-// the list can be clicked as well as walked.
+// SetPaletteQuery accepts edits from window mode's native search field.
+func (s *Session) SetPaletteQuery(query string) {
+	if s.Mode != ModePalette || s.Picker == nil {
+		return
+	}
+	s.Picker.Query = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, query)
+	s.Picker.Sel = 0
+	s.Picker.refilter()
+	s.Dirty = true
+}
+
+// PickIndex runs the nth entry in the open palette.
 func (s *Session) PickIndex(i int) {
 	if s.Picker == nil {
 		return

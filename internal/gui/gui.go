@@ -2,9 +2,9 @@
 //
 // The split of work: Go owns everything — the layout tree, the keymap, the
 // panes — exactly as it does in the terminal. The webview owns only drawing.
-// Keystrokes go from the page to Go untouched, are routed by the same session
-// code the terminal frontend uses, and come back as bytes for the terminals to
-// display. Nothing about how feather behaves lives in JavaScript.
+// Workspace commands use the same session code as the terminal frontend. The
+// page handles local editing, selection and search, and sends intent to Go;
+// process input and changes to the workspace always go through the bridge.
 package gui
 
 import (
@@ -16,6 +16,7 @@ import (
 	"image/color"
 	"log"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,13 +90,14 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 
 	gui := session.Cfg.GUI
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:      "feather",
-		Title:     "feather",
-		Width:     gui.Cols*8 + gui.Padding*2,
-		Height:    gui.Rows*17 + gui.Padding*2 + 98,
-		MinWidth:  900,
-		MinHeight: 580,
-		Frameless: true,
+		Name:                       "feather",
+		Title:                      "feather",
+		Width:                      gui.Cols*8 + gui.Padding*2,
+		Height:                     gui.Rows*17 + gui.Padding*2 + 98,
+		MinWidth:                   900,
+		MinHeight:                  580,
+		Frameless:                  true,
+		DefaultContextMenuDisabled: true,
 		// Painted before the page loads, so starting up does not flash white.
 		BackgroundColour: rgba(shade(theme.Surface, 0.82)),
 		URL:              "/",
@@ -253,6 +255,10 @@ type inbound struct {
 	ExpectedBranch   string          `json:"expectedBranch"`
 	ExpectedUpstream string          `json:"expectedUpstream"`
 	ExpectedHead     string          `json:"expectedHead"`
+	Query            string          `json:"query"`
+	State            string          `json:"state"`
+	Page             int             `json:"page"`
+	Number           int             `json:"number"`
 	// Metrics, sent on startup and on every window resize.
 	CellW            float64 `json:"cellW"`
 	CellH            float64 `json:"cellH"`
@@ -352,6 +358,8 @@ func (b *bridge) apply(msg inbound) {
 			b.session().BrowserWidth = max(16, msg.X)
 		} else if b.session().SideTab == core.SideApp {
 			b.session().AppWidth = max(16, msg.X)
+		} else if b.session().SideTab == core.SideTiles {
+			b.session().GitWidth = max(28, msg.X)
 		} else {
 			b.session().Cfg.Sidebar.Width = msg.X
 		}
@@ -373,7 +381,19 @@ func (b *bridge) apply(msg inbound) {
 		if key, ok := toKey(msg); ok {
 			b.session().OnKey(key)
 		}
+	case "paletteQuery":
+		if msg.SessionID == b.session().ID {
+			b.session().SetPaletteQuery(msg.Text)
+		}
 	case "paste":
+		if msg.SessionID != "" {
+			s := b.session()
+			p := s.Pane(tiling.ID(msg.ID))
+			if msg.SessionID != s.ID || p == nil || p.Generation != msg.Generation || s.Mode != core.ModeNormal && s.Mode != core.ModeScroll {
+				return
+			}
+			s.SetFocus(p.ID)
+		}
 		b.session().OnPaste(msg.Text)
 	case "focus":
 		b.session().SetFocus(tiling.ID(msg.ID))
@@ -401,6 +421,21 @@ func (b *bridge) apply(msg inbound) {
 		if ev, ok := toMouse(msg); ok {
 			b.session().OnMouse(ev)
 		}
+	case "scroll", "scrollTo":
+		s := b.session()
+		if msg.SessionID != s.ID || s.Mode.IsOverlay() {
+			return
+		}
+		p := s.Pane(tiling.ID(msg.ID))
+		if p == nil || p.Generation != msg.Generation || p.WantsMouse() && !msg.Shift {
+			return
+		}
+		if msg.T == "scrollTo" {
+			p.SetScroll(msg.Y)
+		} else {
+			p.ScrollBy(-msg.Y)
+		}
+		s.Dirty = true
 	case "quit":
 		b.session().Quit = true
 	case "confirm":
@@ -433,6 +468,18 @@ func (b *bridge) apply(msg inbound) {
 			b.sessions.Close(msg.Index)
 		case "rename":
 			b.sessions.Rename(msg.Index, msg.Text)
+		case "move":
+			for index, session := range b.sessions.All() {
+				if session.Browser.ID == msg.Text {
+					if msg.Dir == "after" && msg.Index > index {
+						index++
+					} else if msg.Dir == "before" && msg.Index < index {
+						index--
+					}
+					b.sessions.Move(msg.Index, index)
+					break
+				}
+			}
 		default:
 			b.sessions.Select(msg.Index)
 		}
@@ -469,13 +516,28 @@ func (b *bridge) apply(msg inbound) {
 func (b *bridge) tile(msg inbound) {
 	s := b.session()
 	id := tiling.ID(msg.ID)
-	if s.Pane(id) == nil {
+	p := s.Pane(id)
+	if p == nil || msg.SessionID != "" && (msg.SessionID != s.ID || p.Generation != msg.Generation) {
 		return
 	}
 	// Every one of these acts on the focused tile, and the tile you clicked is
 	// the one you meant.
 	s.SetFocus(id)
 	switch msg.Do {
+	case "resize":
+		s.BeginDrag(id, toDir(msg.Dir))
+		s.DragTo(msg.X, msg.Y)
+		s.EndDrag()
+	case "rename":
+		name := strings.TrimSpace(msg.Text)
+		if name != "" && len([]rune(name)) <= 80 {
+			p.Spec.Name = name
+		}
+	case "live":
+		p.SetScroll(0)
+		if s.Mode == core.ModeScroll {
+			s.Mode = core.ModeNormal
+		}
 	case "close":
 		s.Act(core.Action{Kind: core.ActClose})
 	case "restart":

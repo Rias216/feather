@@ -1,9 +1,9 @@
 // Compose locally; only deliver the part not already acknowledged by the agent.
-export function createVoicePanel({ send, getState, openSettings, prepareController }) {
+export function createVoicePanel({ send, getState, openSettings, prepareController, icon = () => "×", animate = (_node, _frames, _duration, done) => done?.() }) {
   const panel = document.getElementById("voice-panel"), toggle = document.getElementById("voice-toggle");
   panel.hidden = true;
   panel.innerHTML = `
-    <header class="voice-heading"><div class="voice-agent-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><rect x="7" y="2" width="6" height="10" rx="3"/><path d="M4.5 9.5V10a5.5 5.5 0 0 0 11 0v-.5M10 15.5V18M7 18h6"/></svg></div><div class="voice-heading-copy"><h2>Voice agent</h2><span id="voice-status" role="status" aria-live="polite">Microphone off</span></div><button id="voice-close" type="button" aria-label="Close voice controls" title="Stop and close · Esc">×</button></header>
+    <header class="voice-heading"><div class="voice-agent-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><rect x="7" y="2" width="6" height="10" rx="3"/><path d="M4.5 9.5V10a5.5 5.5 0 0 0 11 0v-.5M10 15.5V18M7 18h6"/></svg></div><div class="voice-heading-copy"><h2>Voice agent</h2><span id="voice-status" role="status" aria-live="polite">Microphone off</span></div><button id="voice-close" type="button" aria-label="Close voice controls" title="Stop and close · Esc">${icon("close")}</button></header>
     <div class="voice-listening-line"><span class="voice-signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="voice-caption">Speak to your workspace</span><button id="voice-listen" type="button" aria-pressed="false">Start listening</button></div>
     <div id="voice-live" aria-label="Live speech transcript">Say “select window two”</div>
     <p id="voice-result" role="status" aria-live="polite"></p>
@@ -42,8 +42,9 @@ export function createVoicePanel({ send, getState, openSettings, prepareControll
     el("retarget").hidden = mode === "run"; el("retarget").disabled = busy || !!inserted || !isTerminal(p);
     el("retarget").title = inserted ? "Submit or clear the inserted draft before changing its target" : "Pin dictation to the focused running terminal";
     el("run").disabled = busy || !drafts[mode].trim() || (mode === "dictate" && (!valid || !drafts.dictate.startsWith(inserted) || drafts.dictate === inserted));
+    text("run", pending?.action === "run" ? "Running…" : pending?.action === "dictate" ? "Inserting…" : mode === "run" ? "Run command" : "Insert text");
     el("submit").hidden = mode === "run"; el("submit").disabled = busy || !valid || !drafts.dictate.trim() || !drafts.dictate.startsWith(inserted);
-    text("submit", inserted && drafts.dictate === inserted ? "Send Enter" : "Send + Enter");
+    text("submit", ["prompt", "enter"].includes(pending?.action) ? "Sending…" : inserted && drafts.dictate === inserted ? "Send Enter" : "Send + Enter");
     el("clear").disabled = busy || !drafts[mode]; el("transcript").readOnly = busy && pending.action !== "run";
     text("draft-state", mode === "run" ? "Review before Run. Hands-free runs completed commands automatically." : inserted ? "Inserted in the agent. New speech appends; Send submits without repeating it. Edit inserted text in the agent." : "Draft only · nothing sent. Speech appends here; Insert or Send when ready.");
     text("listen", capture === "off" || capture === "error" ? (capture === "error" ? "Retry microphone" : "Start listening") : "Stop listening");
@@ -62,7 +63,10 @@ export function createVoicePanel({ send, getState, openSettings, prepareControll
     render();
   }
   function show() {
-    returnFocus = document.activeElement; panel.hidden = false; toggle.setAttribute("aria-expanded", "true");
+    const opacity = panel.hidden ? 0 : getComputedStyle(panel).opacity;
+    returnFocus = document.activeElement; panel.hidden = false; panel.inert = false; panel.classList.remove("closing");
+    toggle.setAttribute("aria-expanded", "true");
+    animate(panel, [{ opacity }, { opacity: 1 }], 180);
     if (!target) pin(); update(getState()); el("listen").focus(); listen();
   }
   function stop() {
@@ -73,7 +77,13 @@ export function createVoicePanel({ send, getState, openSettings, prepareControll
     if (pending?.action === "run") pending = null;
     transmit({ t: "voice", do: "stop", requestId: nextID() }); render();
   }
-  function close() { stop(); panel.hidden = true; toggle.setAttribute("aria-expanded", "false"); returnFocus?.focus?.(); }
+  function close() {
+    if (panel.hidden || panel.inert) return;
+    const opacity = getComputedStyle(panel).opacity;
+    stop(); panel.inert = true; panel.classList.add("closing");
+    toggle.setAttribute("aria-expanded", "false"); returnFocus?.focus?.();
+    animate(panel, [{ opacity }, { opacity: 0 }], 140, () => { panel.hidden = true; panel.classList.remove("closing"); });
+  }
   function listen() {
     if (["starting", "preparing", "listening"].includes(capture)) { stop(); return; }
     capture = "starting"; listenID = nextID(); autoPaused = false; if (!target) pin();
@@ -210,12 +220,12 @@ export function createVoicePanel({ send, getState, openSettings, prepareControll
   }
   function key(e) {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "m") {
-      e.preventDefault(); e.stopPropagation(); if (!e.repeat) panel.hidden ? show() : listen(); return true;
+      e.preventDefault(); e.stopPropagation(); if (!e.repeat) panel.hidden || panel.inert ? show() : listen(); return true;
     }
-    if (!panel.hidden && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return true; }
+    if (!panel.hidden && !panel.inert && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return true; }
     return !!e.target?.closest?.("#voice-panel,#voice-toggle");
   }
-  toggle.addEventListener("click", () => panel.hidden ? show() : close());
+  toggle.addEventListener("click", () => panel.hidden || panel.inert ? show() : close());
   el("close").addEventListener("click", close); el("listen").addEventListener("click", listen);
   el("settings").addEventListener("click", () => { close(); openSettings?.(); });
   el("run").addEventListener("click", () => run()); el("submit").addEventListener("click", () => run("prompt"));

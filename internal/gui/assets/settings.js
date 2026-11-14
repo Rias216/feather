@@ -40,12 +40,12 @@ function mixColor(a, b, amount) {
   return "#" + from.map((v, i) => Math.round(v + (to[i] - v) * amount).toString(16).padStart(2, "0")).join("");
 }
 
-export function createSettings({ onChange, onTab, send, getState }) {
+export function createSettings({ onChange, onTab, send, getState, icon = () => "×", onVisibility = () => {}, animate = (_node, _frames, _duration, done) => done?.() }) {
   const toggle = document.getElementById("settings-toggle");
   const backgrounds = document.getElementById("background-panel"), root = document.documentElement;
   const host = document.createElement("div"); host.id = "settings-overlay"; host.hidden = true;
   host.innerHTML = `<section id="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-heading">
-    <header class="settings-header"><div><h2 id="settings-heading">Settings</h2><p>Make Feather feel like your workspace.</p></div><button id="settings-close" type="button" aria-label="Close settings">×</button></header>
+    <header class="settings-header"><div><h2 id="settings-heading">Settings</h2><p>Make Feather feel like your workspace.</p></div><button id="settings-close" type="button" aria-label="Close settings">${icon("close")}</button></header>
     <div class="settings-layout"><nav class="settings-tabs" role="tablist" aria-label="Settings tabs"><button id="settings-tab-appearance" type="button" role="tab" aria-controls="settings-appearance" aria-selected="true" data-settings-tab="appearance">Appearance</button><button id="settings-tab-voice" type="button" role="tab" aria-controls="settings-voice" aria-selected="false" data-settings-tab="voice">Voice controller</button></nav>
     <div class="settings-content"><section id="settings-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance"><div id="settings-general">
       <h3>Appearance</h3><p class="settings-description">Your interface and terminal backgrounds, together.</p>
@@ -328,6 +328,7 @@ export function createSettings({ onChange, onTab, send, getState }) {
   function showTab(name) {
     const scrollToBackgrounds = name === "backgrounds";
     name = name === "voice" ? "voice" : "appearance";
+    const changed = active !== name;
     active = name;
     for (const tab of host.querySelectorAll("[data-settings-tab]")) {
       const selected = tab.dataset.settingsTab === name;
@@ -336,19 +337,38 @@ export function createSettings({ onChange, onTab, send, getState }) {
     host.querySelector("#settings-appearance").hidden = name !== "appearance";
     host.querySelector("#settings-voice").hidden = name !== "voice";
     backgrounds.hidden = name !== "appearance";
+    if (changed) animate(host.querySelector("#settings-" + name), [{ opacity: .45 }, { opacity: 1 }], 160);
     onTab(name);
     if (name === "voice" && !modelCatalogs.has(harnessKey())) loadModels();
     if (scrollToBackgrounds) host.querySelector("#settings-backgrounds").scrollIntoView({ block: "start" });
   }
   function open(name = "appearance") {
-    if (host.hidden) returnFocus = document.activeElement;
-    host.hidden = false; toggle.setAttribute("aria-expanded", "true"); el("accent").value = preferences.accent || themeAccent; update(getState?.()); showTab(name);
+    onVisibility(true);
+    const entering = host.hidden || host.inert;
+    const panel = host.querySelector("#settings-panel");
+    const from = host.hidden ? { opacity: 0, transform: "translateY(8px) scale(.99)" }
+      : { opacity: getComputedStyle(panel).opacity, transform: getComputedStyle(panel).transform };
+    const opacity = host.hidden ? 0 : getComputedStyle(host).opacity;
+    if (host.hidden || host.inert) returnFocus = document.activeElement;
+    host.hidden = false; host.inert = false; host.classList.remove("closing");
+    toggle.setAttribute("aria-expanded", "true"); el("accent").value = preferences.accent || themeAccent; update(getState?.()); showTab(name);
+    animate(host, [{ opacity }, { opacity: 1 }], 180);
+    if (entering) animate(panel, [from, { opacity: 1, transform: "translateY(0) scale(1)" }], 240);
     host.querySelector("#settings-tab-" + active).focus();
   }
   function close() {
-    host.hidden = true; backgrounds.hidden = true; toggle.setAttribute("aria-expanded", "false"); returnFocus?.focus?.();
+    if (host.hidden || host.inert) return;
+    const opacity = getComputedStyle(host).opacity;
+    host.inert = true; host.classList.add("closing");
+    onVisibility(false);
+    toggle.setAttribute("aria-expanded", "false"); returnFocus?.focus?.();
+    const panel = host.querySelector("#settings-panel"), style = getComputedStyle(panel);
+    animate(panel, [{ opacity: style.opacity, transform: style.transform }, { opacity: 0, transform: "translateY(4px) scale(.99)" }], 140);
+    animate(host, [{ opacity }, { opacity: 0 }], 140, () => {
+      host.hidden = true; backgrounds.hidden = true; host.classList.remove("closing");
+    });
   }
-  toggle.addEventListener("click", () => host.hidden ? open() : close());
+  toggle.addEventListener("click", () => host.hidden || host.inert ? open() : close());
   host.querySelector("#settings-close").addEventListener("click", close);
   host.addEventListener("pointerdown", event => { if (event.target === host) close(); });
   host.addEventListener("click", event => {
@@ -390,7 +410,7 @@ export function createSettings({ onChange, onTab, send, getState }) {
     },
     reducedMotion(system) { return preferences.motion === "reduce" || preferences.motion === "system" && !!system; },
     key(event) {
-      if (host.hidden) return event.target?.closest?.("#settings-toggle") != null;
+      if (host.hidden || host.inert) return event.target?.closest?.("#settings-toggle") != null;
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); return true; }
       if (event.key === "Tab") {
         const controls = [...host.querySelectorAll("button,input,textarea,select,summary,a")].filter(node => !node.disabled && node.tabIndex !== -1 && node.offsetParent !== null && !node.closest("[hidden]"));

@@ -44,10 +44,11 @@ rem  build fails (e.g. an old toolchain).
 echo   Building feather...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%HERE%scripts\build-native.ps1"
 if errorlevel 1 exit /b 1
-go build -trimpath -ldflags="-s -w" -o "bin\feather.exe" ./cmd/feather
+rem  Production mode also disables the WebView SDK's development menus.
+go build -tags production -trimpath -ldflags="-s -w" -o "bin\feather.exe" ./cmd/feather
 if errorlevel 1 (
   echo   Stripped build failed, retrying with a plain build...
-  go build -o "bin\feather.exe" ./cmd/feather
+  go build -tags production -o "bin\feather.exe" ./cmd/feather
 )
 if errorlevel 1 (
   echo.

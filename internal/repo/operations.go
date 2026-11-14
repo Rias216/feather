@@ -29,6 +29,10 @@ type Request struct {
 	ExpectedBranch   string
 	ExpectedUpstream string
 	ExpectedHead     string
+	Query            string
+	State            string
+	Page             int
+	Number           int
 }
 
 type Branch struct {
@@ -47,6 +51,7 @@ type Result struct {
 	Remotes   []string
 	Output    string
 	Status    *Status
+	Hosting   *HostingResult
 }
 
 // Same root.
@@ -117,6 +122,9 @@ func Execute(parent context.Context, root string, request Request) (result Resul
 		return readStash(ctx, root, request.Text)
 	case "remotes":
 		result.Remotes, err = readRemotes(ctx, root)
+		return result, err
+	case "hosting", "issues", "pull-requests", "runs", "issue", "pull-request", "comments":
+		result.Hosting, err = readHosting(ctx, root, request)
 		return result, err
 	case "stash-save", "stash-apply":
 		command, err = stashMutation(ctx, root, request)

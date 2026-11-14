@@ -61,12 +61,12 @@ body.terminal-menu-background-enabled :is(#sidebar, #status) { background: color
 .background-plain { display: grid; place-items: center; color: var(--dim); font-size: 25px; }
 .background-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 6px 5px; font: 500 11px var(--ui); }
 .background-custom { display: flex; align-items: center; gap: 12px; margin: 13px 0 18px; }
-.background-custom button { padding: 0; border: 0; color: var(--ink-quiet); background: transparent; font: 500 11px var(--ui); cursor: pointer; }
+.background-custom button { min-height: var(--control-h); padding: 0; border: 0; color: var(--ink-quiet); background: transparent; font: 500 11px var(--ui); cursor: pointer; transition: color var(--quick); }
 .background-custom button:hover, #background-custom[aria-pressed="true"] { color: var(--accent); }
 .background-adjustments { border-top: 1px solid var(--line-soft); padding-top: 15px; }
 .background-strength-label { display: flex; justify-content: space-between; font-size: 12px; }
 #background-strength-value { color: var(--muted); font-variant-numeric: tabular-nums; }
-#background-panel input[type="range"] { display: block; width: 100%; margin: 13px 0 19px; height: 4px; accent-color: var(--accent); cursor: pointer; }
+#background-panel input[type="range"] { display: block; width: 100%; margin: 4px 0 12px; height: 24px; accent-color: var(--accent); cursor: pointer; }
 .background-texture { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
 .background-texture b { display: block; font-size: 12px; font-weight: 500; }
 .background-texture small { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
@@ -78,7 +78,7 @@ body.terminal-menu-background-enabled :is(#sidebar, #status) { background: color
 #background-message { margin: 8px 0 0; color: var(--warn); font-size: 11px; }
 #background-message:empty { display: none; }
 .background-scope-label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 5px; }
-#background-panel select { width: 100%; color: var(--text); background: var(--sink); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font: 12px var(--ui); }
+#background-panel select { width: 100%; min-height: var(--field-h); color: var(--text); background: var(--sink); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 7px 9px; font: 12px var(--ui); cursor: pointer; transition: border-color var(--quick), background var(--quick); }
 #background-panel select:focus-visible, #background-panel summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .background-target-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 14px; min-height: 20px; }
 #background-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--muted); }
@@ -88,15 +88,17 @@ body.terminal-menu-background-enabled :is(#sidebar, #status) { background: color
 .background-base b { display: block; font-size: 12px; font-weight: 500; }
 .background-base label > span { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .background-base-controls { display: flex; flex-shrink: 0; align-items: center; gap: 7px; }
-#background-base-color { width: 30px; height: 28px; padding: 2px; border: 1px solid var(--line); border-radius: 5px; background: var(--sink); cursor: pointer; }
-#background-base-hex { width: 76px; height: 28px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--sink); font: 11px var(--font); }
+#background-base-color { width: 32px; height: var(--control-h); padding: 3px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sink); cursor: pointer; }
+#background-base-hex { width: 80px; height: var(--control-h); padding: 4px 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text); background: var(--sink); font: 12px var(--font); }
 #background-base-hex[aria-invalid="true"] { border-color: var(--error); }
-#background-base-reset { padding: 5px 7px; border: 1px solid var(--line); border-radius: 5px; color: var(--ink); background: var(--sink); font: 11px var(--ui); cursor: pointer; }
+#background-base-reset { min-height: var(--control-h); padding: 5px 7px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--ink); background: var(--sink); font: 11px var(--ui); cursor: pointer; transition: background var(--quick), border-color var(--quick), color var(--quick); }
+#background-base-reset:hover { color: var(--text); border-color: var(--line-bright); background: var(--raise); }
+#background-panel :is(input,select):disabled { opacity: .45; cursor: default; }
 .background-base-controls :disabled { opacity: .45; cursor: default; }
 @media (max-width: 850px) { .background-base { align-items: flex-start; flex-direction: column; gap: 10px; } }
 .background-presets { display: flex; align-items: center; gap: 7px; margin: 0 0 16px; }
 .background-presets > span { margin-right: auto; color: var(--muted); font-size: 11px; }
-.background-presets button { border: 1px solid var(--line); border-radius: 5px; padding: 4px 9px; color: var(--ink); background: var(--sink); cursor: pointer; font: 11px var(--ui); }
+.background-presets button { min-height: var(--control-h); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 4px 9px; color: var(--ink); background: var(--sink); cursor: pointer; font: 11px var(--ui); transition: color var(--quick), border-color var(--quick), background var(--quick); }
 .background-presets button:hover { border-color: var(--accent); color: var(--text); }
 .background-effects { margin-top: 15px; border-top: 1px solid var(--line-soft); padding-top: 12px; }
 .background-effects summary { color: var(--ink-quiet); cursor: pointer; font-size: 11px; }

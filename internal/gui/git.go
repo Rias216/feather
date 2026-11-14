@@ -76,7 +76,12 @@ func (b *bridge) queueGit(msg inbound) {
 		b.emit("feather:git", gitReply(msg, "invalid git request"))
 		return
 	}
-	readOnly := msg.Action == "refresh" || msg.Action == "diff" || msg.Action == "branches" || msg.Action == "history" || msg.Action == "commit-show" || msg.Action == "stashes" || msg.Action == "stash-show" || msg.Action == "remotes"
+	if len(msg.Query) > 256 || len(msg.State) > 32 || msg.Page < 0 || msg.Page > 1000 || msg.Number < 0 {
+		b.emit("feather:git", gitReply(msg, "invalid repository query"))
+		return
+	}
+	readOnly := msg.Action == "refresh" || msg.Action == "diff" || msg.Action == "branches" || msg.Action == "history" || msg.Action == "commit-show" || msg.Action == "stashes" || msg.Action == "stash-show" || msg.Action == "remotes" ||
+		msg.Action == "hosting" || msg.Action == "issues" || msg.Action == "pull-requests" || msg.Action == "runs" || msg.Action == "issue" || msg.Action == "pull-request" || msg.Action == "comments"
 	if !readOnly && msg.ExpectedBranch == "" {
 		b.emit("feather:git", gitReply(msg, "refresh the repository before making changes"))
 		return
@@ -143,6 +148,7 @@ func (b *bridge) gitLoop(ctx context.Context, queue <-chan gitJob) {
 					Action: msg.Action, Path: msg.Path, Staged: msg.Staged, Text: msg.Text, Create: msg.Create,
 					Combined: msg.Combined, Remote: msg.Remote,
 					ExpectedBranch: msg.ExpectedBranch, ExpectedUpstream: msg.ExpectedUpstream, ExpectedHead: msg.ExpectedHead,
+					Query: msg.Query, State: msg.State, Page: msg.Page, Number: msg.Number,
 				})
 			}
 			if !b.gitCommand(ctx, func() { b.completeGit(job, result, err) }) {
@@ -166,6 +172,9 @@ func (b *bridge) completeGit(job gitJob, result repo.Result, err error) {
 	response["diff"] = result.Diff
 	response["truncated"] = result.Truncated
 	response["output"] = result.Output
+	if result.Hosting != nil {
+		response["hosting"] = result.Hosting
+	}
 	if result.Branches != nil {
 		response["branches"] = result.Branches
 	}

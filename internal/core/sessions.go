@@ -190,6 +190,26 @@ func (w *Sessions) Step(delta int) {
 	w.Select(((w.active+delta)%n + n) % n)
 }
 
+// Move puts a session at another rail position without changing the active one.
+func (w *Sessions) Move(from, to int) {
+	if from < 0 || to < 0 || from >= len(w.list) || to >= len(w.list) || from == to {
+		return
+	}
+	active, moved := w.Active(), w.list[from]
+	if from < to {
+		copy(w.list[from:to], w.list[from+1:to+1])
+	} else {
+		copy(w.list[to+1:from+1], w.list[to:from])
+	}
+	w.list[to] = moved
+	for i, session := range w.list {
+		if session == active {
+			w.active = i
+		}
+		session.Dirty = true
+	}
+}
+
 // Close shuts a session and everything running in it. Closing the last one is
 // how feather quits: a list with no sessions is not a thing anyone can look at.
 func (w *Sessions) Close(i int) {
