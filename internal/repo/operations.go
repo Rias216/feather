@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -44,6 +45,7 @@ type Branch struct {
 
 type Result struct {
 	Diff      string
+	PatchID   string
 	Truncated bool
 	Branches  []Branch
 	Commits   []Commit
@@ -80,7 +82,7 @@ func Execute(parent context.Context, root string, request Request) (result Resul
 	}
 	root = canonical
 	switch request.Action {
-	case "stage", "unstage", "commit", "checkout", "fetch", "pull", "push", "publish", "stash-save", "stash-apply":
+	case "stage", "unstage", "stage-hunk", "unstage-hunk", "commit", "checkout", "fetch", "pull", "push", "publish", "stash-save", "stash-apply":
 		defer func() {
 			status := ReadContext(parent, root)
 			result.Status = &status
@@ -111,7 +113,7 @@ func Execute(parent context.Context, root string, request Request) (result Resul
 		result.Branches, err = readBranches(ctx, root)
 		return result, err
 	case "history":
-		result.Commits, result.Truncated, err = readHistory(ctx, root)
+		result.Commits, result.Truncated, err = readHistory(ctx, root, path)
 		return result, err
 	case "commit-show":
 		return readCommit(ctx, root, request.Text)
@@ -130,6 +132,8 @@ func Execute(parent context.Context, root string, request Request) (result Resul
 		command, err = stashMutation(ctx, root, request)
 	case "publish":
 		command, err = publish(ctx, root, request)
+	case "stage-hunk", "unstage-hunk":
+		command, err = applyHunk(ctx, root, path, request)
 	case "stage":
 		paths, pathErr := changePaths(ctx, root, path)
 		if pathErr != nil {
@@ -392,7 +396,7 @@ func readDiffVersion(ctx context.Context, root, path string, staged, combined bo
 			return Result{}, trackedErr
 		}
 	}
-	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--unified=3"}
+	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3"}
 	if combined {
 		if status.Head == "" {
 			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path))); os.IsNotExist(err) {
@@ -407,7 +411,53 @@ func readDiffVersion(ctx context.Context, root, path string, staged, combined bo
 	args = append(args, "--")
 	args = append(args, paths...)
 	result, err := runGit(ctx, root, nil, true, outputLimit, args...)
-	return Result{Diff: string(result.data), Truncated: result.truncated}, err
+	preview := Result{Diff: string(result.data), Truncated: result.truncated}
+	if err == nil && !combined && !result.truncated && len(paths) == 1 && regularPatch(preview.Diff) {
+		preview.PatchID = fmt.Sprintf("%x", sha256.Sum256(result.data))
+	}
+	return preview, err
+}
+
+// Only split ordinary text edits. Renames, mode changes, creations, deletions
+// and submodules carry file-level semantics and keep their whole-file action.
+func regularPatch(diff string) bool {
+	header, _, ok := strings.Cut(diff, "\n@@ ")
+	if !ok || strings.Contains(diff, "\ndiff --git ") {
+		return false
+	}
+	lines := strings.Split(header, "\n")
+	return len(lines) == 4 && strings.HasPrefix(lines[0], "diff --git ") &&
+		strings.HasPrefix(lines[1], "index ") && (strings.HasSuffix(lines[1], " 100644") || strings.HasSuffix(lines[1], " 100755")) &&
+		strings.HasPrefix(lines[2], "--- ") && strings.HasPrefix(lines[3], "+++ ")
+}
+
+func applyHunk(ctx context.Context, root, path string, request Request) (commandResult, error) {
+	if path == "" || request.Number < 1 || request.Text == "" {
+		return commandResult{}, fmt.Errorf("select a change in the diff")
+	}
+	reverse := request.Action == "unstage-hunk"
+	preview, err := readDiff(ctx, root, path, reverse)
+	if err != nil {
+		return commandResult{}, err
+	}
+	// Build the patch from Git's current bytes, including original line endings.
+	// The selected number is valid only within the exact diff the user reviewed.
+	if preview.PatchID != request.Text {
+		return commandResult{}, fmt.Errorf("the diff changed; review it again before staging or unstaging")
+	}
+	parts := strings.Split(preview.Diff, "\n@@ ")
+	if request.Number >= len(parts) {
+		return commandResult{}, fmt.Errorf("that change is no longer available")
+	}
+	patch := parts[0] + "\n@@ " + parts[request.Number]
+	if request.Number < len(parts)-1 {
+		patch += "\n"
+	}
+	args := []string{"apply", "--cached", "--whitespace=nowarn"}
+	if reverse {
+		args = append(args, "--reverse")
+	}
+	return runMutation(ctx, root, request, strings.NewReader(patch), args...)
 }
 
 func untrackedDiff(root, path string) (Result, error) {

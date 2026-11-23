@@ -337,7 +337,7 @@ func Commands() []Command {
 		{"M", "mark or unmark all", Action{Kind: ActMarkAll}},
 		{"b", "open a browser tile", Action{Kind: ActBrowser}},
 		{"w", "show or hide the sidebar", Action{Kind: ActSidebar}},
-		{"W", "next panel: tiles, activity, keys", Action{Kind: ActSideTab}},
+		{"W", "cycle workspace panels", Action{Kind: ActSideTab}},
 		{"enter", "prompt every marked pane", Action{Kind: ActPrompt}},
 		{"[", "read scrollback", Action{Kind: ActScroll}},
 		{"R", "restart pane", Action{Kind: ActRestart}},

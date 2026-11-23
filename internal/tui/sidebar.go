@@ -49,15 +49,18 @@ func drawSidebar(scr uv.Screen, s *core.Session, rect image.Rectangle) {
 		}
 	}
 
-	// The tab strip names all three faces so that W is discoverable without
-	// opening the keymap for it.
+	// Follow the same order as the next-panel shortcut.
 	var tabs []span
-	for _, tab := range []core.SideTab{core.SideTiles, core.SideBrowser, core.SideApp, core.SideActivity, core.SideKeys} {
+	for _, tab := range []core.SideTab{core.SideTiles, core.SideActivity, core.SideKeys, core.SideBrowser, core.SideApp} {
 		style := fgbg(theme.Dim, theme.Surface)
 		if tab == s.SideTab {
 			style = bold(fgbg(theme.Surface, theme.Accent))
 		}
 		tabs = append(tabs, sp(" "+tab.String()+" ", style), sp(" ", fgbg(theme.Dim, theme.Surface)))
+	}
+	if spansWidth(scr, tabs) > inner.Dx() {
+		tabs = []span{sp(" "+s.SideTab.String()+" ", bold(fgbg(theme.Surface, theme.Accent))),
+			sp("  "+s.Cfg.Leader+" W", fgbg(theme.Dim, theme.Surface))}
 	}
 	line(tabs)
 	line(nil)
@@ -132,7 +135,7 @@ func sidebarTiles(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor 
 		line([]span{sp(fmt.Sprintf("%d working, nothing waiting", busy), fgbg(theme.Dim, theme.Surface))})
 	}
 	line(nil)
-	line([]span{sp("TILES", bold(fgbg(theme.Accent, theme.Surface)))})
+	line([]span{sp("Tiles", bold(fgbg(theme.Accent, theme.Surface)))})
 
 	for i, id := range s.Order() {
 		if *cursor >= inner.Max.Y {
@@ -187,7 +190,7 @@ func sidebarTiles(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor 
 		return
 	}
 	line(nil)
-	line([]span{sp("OPEN", bold(fgbg(theme.Accent, theme.Surface)))})
+	line([]span{sp("Open", bold(fgbg(theme.Accent, theme.Surface)))})
 	var openers []span
 	used := 0
 	for _, l := range s.Launchers() {
@@ -206,6 +209,42 @@ func sidebarTiles(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor 
 		openers = append(openers, sp(chip, style))
 	}
 	line(openers)
+	if *cursor+2 >= inner.Max.Y {
+		return
+	}
+	status := s.Repo()
+	if !status.Git {
+		return
+	}
+	line(nil)
+	line([]span{sp("Changes", bold(fgbg(theme.Accent, theme.Surface))),
+		sp(fmt.Sprintf("  %d", status.Total()), fgbg(theme.Dim, theme.Surface))})
+	if status.Err != "" {
+		line([]span{sp(status.Err, fgbg(theme.Error, theme.Surface))})
+		return
+	}
+	if status.Clean() {
+		line([]span{sp("Working tree clean", fgbg(theme.Dim, theme.Surface))})
+		return
+	}
+	room := inner.Max.Y - *cursor
+	visible := min(room, len(status.Files))
+	if status.Total() > visible {
+		visible = min(visible, max(0, room-1))
+	}
+	for _, file := range status.Files[:visible] {
+		tone := theme.Warn
+		switch file.Code {
+		case "A", "?":
+			tone = theme.OK
+		case "D", "U":
+			tone = theme.Error
+		}
+		line([]span{sp(" "+file.Code+" ", fgbg(tone, theme.Surface)), sp(truncate(scr, file.Path, inner.Dx()-3), fgbg(theme.Text, theme.Surface))})
+	}
+	if status.Total() > visible {
+		line([]span{sp(fmt.Sprintf("+%d more", status.Total()-visible), fgbg(theme.Dim, theme.Surface))})
+	}
 }
 
 func sidebarActivity(scr uv.Screen, s *core.Session, inner image.Rectangle, cursor *int, line func([]span)) {

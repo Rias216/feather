@@ -842,13 +842,14 @@ function applyTheme(s) {
     setStyle(root, "--error", t.error);
     setStyle(root, "--terminal-bg", t.terminal.background);
     setStyle(root, "color-scheme", t.light ? "light" : "dark");
+    setStyle(root, "--shadow-opacity", t.light ? ".14" : ".28");
     setStyle(root, "--plane-depth", t.light ? t.surfaceHi : "#000000");
     setStyle(root, "--line-weight", (t.contrast ? 50 : t.lineWeight ?? 30) + "%");
     setStyle(root, "--line-soft-weight", (t.contrast ? 30 : t.lineSoftWeight ?? 15) + "%");
     setStyle(root, "--line-bright-weight", (t.contrast ? 70 : t.lineBrightWeight ?? 46) + "%");
-    setStyle(root, "--syntax-keyword", t.ansi?.[5] || t.accent);
-    setStyle(root, "--syntax-string", t.ansi?.[2] || t.ok);
-    setStyle(root, "--syntax-number", t.ansi?.[3] || t.warn);
+    setStyle(root, "--syntax-keyword", `color-mix(in oklab, ${t.ansi?.[5] || t.accent} 36%, var(--ink))`);
+    setStyle(root, "--syntax-string", "color-mix(in oklab, var(--ok) 78%, var(--ink))");
+    setStyle(root, "--syntax-number", t.warn);
     setStyle(root, "--syntax-comment", t.dim);
     for (const [index, name] of ["red", "yellow", "green", "cyan", "blue", "purple"].entries()) setStyle(root, "--identity-" + name, t.identities[index] || "");
     setStyle(root, "--identity-muted", t.identities.length ? t.dim : "");
@@ -2461,6 +2462,8 @@ function chromeIcon(name) {
     search: '<circle cx="7" cy="7" r="4"/><path d="m10 10 3 3"/>',
     collapse: '<path d="m5 4 4 4-4 4m5-8 4 4-4 4"/>',
     branch: '<circle cx="4" cy="3" r="1.5"/><circle cx="4" cy="13" r="1.5"/><circle cx="12" cy="3" r="1.5"/><path d="M4 4.5v7m0-4c6 0 8-1 8-3"/>',
+    review: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M5 6h2m-1-1v2m3 3h2"/>',
+    activity: '<path d="M1.5 8h3l2-5 3 10 2-5h3"/>',
     prompt: '<path d="m3 4 4 4-4 4m6 0h4"/>',
     folder: '<path d="M2 5V3.5h4l1.5 2H14v7H2Z"/>',
     panel: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M10 2.5v11"/>',
@@ -3577,9 +3580,10 @@ function drawSidebar(s, returnFocus = false) {
 }
 
 function tab(active, name, label, count) {
+  const icon = { tiles: "branch", review: "review", browser: "globe", app: "app", activity: "activity" }[name];
   return (
-    `<button class="side-tab${active === name ? " on" : ""}" id="side-tab-${name}" role="tab" aria-controls="side-views" tabindex="${active === name ? 0 : -1}" aria-selected="${active === name}" data-tab="${name}" aria-current="${active === name ? "page" : "false"}">` +
-    `<span>${label}</span><i${count ? "" : " hidden"}>${count || ""}</i></button>`
+    `<button class="side-tab${active === name ? " on" : ""}" id="side-tab-${name}" role="tab" aria-label="${label}" title="${label}" aria-controls="side-views" tabindex="${active === name ? 0 : -1}" aria-selected="${active === name}" data-tab="${name}" aria-current="${active === name ? "page" : "false"}">` +
+    `${chromeIcon(icon)}<span>${label}</span><i${count ? "" : " hidden"}>${count || ""}</i></button>`
   );
 }
 

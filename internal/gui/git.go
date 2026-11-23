@@ -170,6 +170,7 @@ func (b *bridge) gitCommand(ctx context.Context, command func()) bool {
 func (b *bridge) completeGit(job gitJob, result repo.Result, err error) {
 	response := gitReply(job.Message, fmtError(err))
 	response["diff"] = result.Diff
+	response["patchID"] = result.PatchID
 	response["truncated"] = result.Truncated
 	response["output"] = result.Output
 	if result.Hosting != nil {

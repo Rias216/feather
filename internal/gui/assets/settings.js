@@ -45,10 +45,9 @@ export function createSettings({ onChange, onTab, send, getState, icon = () => "
   const backgrounds = document.getElementById("background-panel"), root = document.documentElement;
   const host = document.createElement("div"); host.id = "settings-overlay"; host.hidden = true;
   host.innerHTML = `<section id="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-heading">
-    <header class="settings-header"><div><h2 id="settings-heading">Settings</h2><p>Make Feather feel like your workspace.</p></div><button id="settings-close" type="button" aria-label="Close settings">${icon("close")}</button></header>
+    <header class="settings-header"><h2 id="settings-heading">Settings</h2><button id="settings-close" type="button" aria-label="Close settings">${icon("close")}</button></header>
     <div class="settings-layout"><nav class="settings-tabs" role="tablist" aria-label="Settings tabs"><button id="settings-tab-appearance" type="button" role="tab" aria-controls="settings-appearance" aria-selected="true" data-settings-tab="appearance">Appearance</button><button id="settings-tab-voice" type="button" role="tab" aria-controls="settings-voice" aria-selected="false" data-settings-tab="voice">Voice controller</button></nav>
     <div class="settings-content"><section id="settings-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance"><div id="settings-general">
-      <h3>Appearance</h3><p class="settings-description">Your interface and terminal backgrounds, together.</p>
       <fieldset class="settings-theme"><legend>Theme</legend><div class="settings-theme-options">
         ${[["config", { name: "From config", description: "Your own palette" }], ...Object.entries(visualThemes)].map(([id, t]) => `<button type="button" data-visual-theme="${id}" aria-pressed="${id === "config"}"><span class="settings-theme-preview" aria-hidden="true" style="--preview-bg:${t.background || "var(--config-bg)"};--preview-surface:${t.surface || "var(--config-surface)"};--preview-ink:${t.text || "var(--config-text)"};--preview-accent:${t.accent || "var(--config-accent)"}"><span class="settings-preview-rail"></span><span class="settings-preview-terminal"><i></i><i></i><i></i></span></span><b>${t.name}</b><small>${t.description}</small></button>`).join("")}
       </div></fieldset>

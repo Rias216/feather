@@ -1,7 +1,7 @@
 #voice-panel { position: fixed; z-index: 200; top: 54px; right: 14px; width: min(344px, calc(100vw - 28px)); max-height: calc(100vh - 70px); overflow: auto; overscroll-behavior: contain; padding: 20px; box-sizing: border-box; border: 1px solid var(--floating-edge); border-radius: var(--radius-lg); color: var(--text); background: var(--surface); box-shadow: var(--floating-shadow); scrollbar-width: thin; scrollbar-color: var(--line) transparent; font: 12px/1.5 var(--ui); --wails-draggable: no-drag; }
 #voice-panel[hidden] { display: none; }
 #voice-panel .voice-heading { display: flex; align-items: center; gap: 10px; margin: 0 0 16px; }
-.voice-agent-icon { display: grid; place-items: center; width: 33px; height: 36px; border-radius: 9px; background: var(--raise); color: var(--muted); }
+.voice-agent-icon { display: grid; place-items: center; width: 33px; height: 36px; border: 1px solid var(--line-soft); border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); color: var(--accent); }
 .voice-agent-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
 .voice-heading-copy { flex: 1; }
 #voice-panel h2 { margin: 0; font-size: 13px; font-weight: 570; }

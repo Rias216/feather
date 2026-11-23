@@ -22,7 +22,7 @@ type Stash struct {
 	Date    string `json:"date"`
 }
 
-func readHistory(ctx context.Context, root string) ([]Commit, bool, error) {
+func readHistory(ctx context.Context, root, path string) ([]Commit, bool, error) {
 	commits := []Commit{}
 	status := readContext(ctx, root, false)
 	if status.Err != "" {
@@ -31,7 +31,13 @@ func readHistory(ctx context.Context, root string) ([]Commit, bool, error) {
 	if status.Head == "" {
 		return commits, false, nil
 	}
-	result, err := runGit(ctx, root, nil, true, outputLimit, "log", "-n", "101", "--date=iso-strict", "--format=%H%x00%h%x00%s%x00%an%x00%aI%x00%D", "HEAD", "--")
+	args := []string{"log", "-n", "101", "--date=iso-strict", "--format=%H%x00%h%x00%s%x00%an%x00%aI%x00%D"}
+	if path != "" {
+		args = append(args, "--follow", "HEAD", "--", path)
+	} else {
+		args = append(args, "HEAD", "--")
+	}
+	result, err := runGit(ctx, root, nil, true, outputLimit, args...)
 	if err != nil {
 		return nil, false, err
 	}
