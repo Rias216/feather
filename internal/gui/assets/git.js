@@ -278,20 +278,169 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
   const drafts = new Map();
   const painted = new WeakMap();
   const fileSnapshots = new WeakMap();
+  const dockInset = 10;
+  let dockPosition = null;
+  let pickerCloseTimer;
+
+  function positionFilePicker() {
+    const { filePicker, listColumn, workbench } = view;
+    const workbenchWidth = workbench.clientWidth, dockLeft = filePicker.offsetLeft;
+    filePicker.style.setProperty("--git-bauble-room", `${workbenchWidth - 2 * dockInset}px`);
+    filePicker.style.setProperty("--git-bauble-right-room", `${workbenchWidth - dockLeft - dockInset}px`);
+    if (!view.pickerMode) return;
+
+    const gap = 6;
+    const workbenchHeight = workbench.clientHeight;
+    const dockTop = filePicker.offsetTop, dockBottom = dockTop + filePicker.offsetHeight;
+    const above = dockTop - gap - dockInset;
+    const below = workbenchHeight - dockBottom - gap - dockInset;
+    const opensBelow = below > above;
+    const available = Math.max(above, below);
+    // A clicked picker can use the whole reader when neither side has room.
+    const overlay = available < 144 && view.pickerMode === "open";
+    const height = overlay ? workbenchHeight - 2 * dockInset : available;
+    const left = Math.max(dockInset, Math.min(dockLeft, workbenchWidth - listColumn.offsetWidth - dockInset));
+    const originX = dockLeft + filePicker.offsetWidth / 2 - left;
+
+    listColumn.style.left = `${left}px`;
+    listColumn.style.top = overlay ? `${dockInset}px` : opensBelow ? `${dockBottom + gap}px` : "auto";
+    listColumn.style.bottom = overlay || opensBelow ? "auto" : `${workbenchHeight - dockTop + gap}px`;
+    listColumn.style.maxHeight = `${Math.max(0, height)}px`;
+    listColumn.style.setProperty("--git-picker-origin", `${originX}px ${overlay ? "center" : opensBelow ? "top" : "bottom"}`);
+    listColumn.style.setProperty("--git-picker-offset", overlay ? "0px" : opensBelow ? "-5px" : "5px");
+    listColumn.classList.toggle("is-compact", height < 184);
+  }
+
+  function bindChangeDock() {
+    const { filePicker, local, workbench } = view;
+    const bauble = filePicker.firstElementChild;
+    let maxLeft = dockInset, maxTop = dockInset;
+    let gesture, moved = false;
+
+    function placeDock(left, top) {
+      filePicker.style.left = `${Math.max(dockInset, Math.min(left, maxLeft))}px`;
+      filePicker.style.top = `${Math.max(dockInset, Math.min(top, maxTop))}px`;
+      filePicker.style.bottom = "auto";
+    }
+
+    function layoutDock() {
+      if (!filePicker.offsetWidth) {
+        closeFilePicker();
+        return;
+      }
+      maxLeft = workbench.clientWidth - filePicker.offsetWidth - dockInset;
+      maxTop = workbench.clientHeight - filePicker.offsetHeight - dockInset;
+      if (dockPosition) placeDock(dockPosition.left, dockPosition.top);
+      positionFilePicker();
+    }
+
+    filePicker.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || gesture) return;
+      moved = false;
+      const rect = filePicker.getBoundingClientRect();
+      const grip = event.clientX - rect.left;
+      const shift = grip < 0 || grip > rect.width ? grip - rect.width / 2 : 0;
+      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, left: filePicker.offsetLeft + shift, top: filePicker.offsetTop };
+      filePicker.setPointerCapture(event.pointerId);
+    });
+    filePicker.addEventListener("pointermove", event => {
+      if (gesture?.id !== event.pointerId) return;
+      const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      if (!moved) {
+        moved = true;
+        closeFilePicker();
+        filePicker.classList.add("is-dragging");
+      }
+      placeDock(gesture.left + dx, gesture.top + dy);
+    });
+    filePicker.addEventListener("lostpointercapture", event => {
+      if (gesture?.id !== event.pointerId) return;
+      gesture = null;
+      filePicker.classList.remove("is-dragging");
+      if (moved) {
+        dockPosition = { left: filePicker.offsetLeft, top: filePicker.offsetTop };
+        positionFilePicker();
+        animate(bauble, [
+          { scale: "1.06 .96" },
+          { scale: ".95 1.05", offset: .3 },
+          { scale: "1.02 .99", offset: .65 },
+          { scale: "1" },
+        ], 310);
+      }
+    });
+    filePicker.addEventListener("keydown", event => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === "Home") {
+        event.preventDefault();
+        dockPosition = null;
+        filePicker.style.left = filePicker.style.top = filePicker.style.bottom = "";
+        positionFilePicker();
+        return;
+      }
+      const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+      if (!direction) return;
+      event.preventDefault();
+      const step = event.shiftKey ? 32 : 8;
+      placeDock(filePicker.offsetLeft + direction[0] * step, filePicker.offsetTop + direction[1] * step);
+      dockPosition = { left: filePicker.offsetLeft, top: filePicker.offsetTop };
+      positionFilePicker();
+    });
+
+    function schedulePreviewClose(event) {
+      if (event.pointerType !== "mouse" || view.pickerMode !== "preview") return;
+      clearTimeout(pickerCloseTimer);
+      pickerCloseTimer = setTimeout(() => {
+        if (view?.pickerMode === "preview") closeFilePicker();
+      }, 220);
+    }
+
+    filePicker.addEventListener("pointerenter", event => {
+      if (event.pointerType !== "mouse" || gesture) return;
+      clearTimeout(pickerCloseTimer);
+      if (!view.pickerMode) openFilePicker("preview");
+    });
+    filePicker.addEventListener("click", event => {
+      if (event.detail > 0 && moved) return;
+      if (view.pickerMode === "open") closeFilePicker(true);
+      else openFilePicker();
+    });
+    filePicker.addEventListener("pointerleave", schedulePreviewClose);
+    local.addEventListener("pointerenter", () => clearTimeout(pickerCloseTimer));
+    local.addEventListener("pointerleave", schedulePreviewClose);
+    const keepOpen = () => { if (view.pickerMode === "preview") view.pickerMode = "open"; };
+    local.addEventListener("pointerdown", keepOpen);
+    local.addEventListener("focusin", keepOpen);
+
+    const observer = new ResizeObserver(layoutDock);
+    observer.observe(workbench);
+    return observer;
+  }
+
   function closeFilePicker(restoreFocus = false) {
-    if (view?.filePicker.getAttribute("aria-expanded") !== "true") return;
+    clearTimeout(pickerCloseTimer);
+    if (!view?.pickerMode) return;
+    view.pickerMode = "";
     view.filePicker.setAttribute("aria-expanded", "false");
-    if (restoreFocus) view.filePicker.focus();
+    if (restoreFocus) view.filePicker.focus({ preventScroll: true });
+    view.local.inert = true;
   }
-  function openFilePicker() {
-    if (!view?.filePicker.getClientRects().length) return;
+
+  function openFilePicker(mode = "open") {
+    if (!view?.filePicker.offsetWidth) return;
+    clearTimeout(pickerCloseTimer);
+    view.pickerMode = mode;
+    positionFilePicker();
+    view.local.inert = false;
     view.filePicker.setAttribute("aria-expanded", "true");
-    view.local.querySelector(".git-filter").focus();
+    if (mode === "open") view.filter.focus({ preventScroll: true });
   }
+
   function dismissFilePicker(target) {
     if (!view || view.local.contains(target) || view.filePicker.contains(target) || dialog?.backdrop.contains(target)) return;
     closeFilePicker();
   }
+
   const outsideScope = (event) => {
     dismissFilePicker(event.target);
     if (review?.scopeOpen && !review.scopeWrap.contains(event.target)) setScopeOpen(false);
@@ -374,6 +523,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
   }
 
   function mount(nextHost) {
+    clearTimeout(pickerCloseTimer);
     view?.pickerObserver.disconnect();
     host = nextHost;
     host.innerHTML = `<section class="git-panel" data-git-ui aria-label="Git workspace">
@@ -386,17 +536,12 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       </header>
       <div class="git-empty" role="status"><span></span><button type="button" class="git-reader-action" data-git-action="refresh" hidden>Retry</button></div>
       <div class="git-workbench">
-      <div class="git-change-dock" role="group" aria-label="Diff navigation">
-        <button type="button" class="git-file-picker" aria-expanded="false" aria-controls="git-view-changes" title="Changed files · Ctrl / ⌘ + F">${gitIcon("files")}<span>Changed files</span><b></b>${gitIcon("down")}</button>
-        <div class="git-hunk-nav" hidden>
-          <button type="button" data-hunk-step="-1" title="Previous change · Shift+F7" aria-label="Previous change">${gitIcon("down")}</button>
-          <span class="git-hunk-label">Hunk</span><output aria-label="Current hunk"></output>
-          <button type="button" data-hunk-step="1" title="Next change · F7" aria-label="Next change">${gitIcon("down")}</button>
-        </div>
-      </div><div class="git-list-column">
-      <div class="git-local-view" id="git-view-changes" role="tabpanel" aria-labelledby="git-tab-changes">
+      <button type="button" class="git-file-picker" aria-label="Changed files" aria-expanded="false" aria-controls="git-view-changes" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Home" title="Changed files · Drag or use arrow keys to move · Home to reset">
+        <span class="git-file-bauble" aria-hidden="true">${gitIcon("files")}<span class="git-file-bauble-label">Changed files</span><b></b></span>
+      </button><div class="git-list-column">
+      <div class="git-local-view" id="git-view-changes" role="tabpanel" aria-labelledby="git-tab-changes" inert>
       <div class="git-repo">
-        <div class="git-file-toolbar"><label class="git-search-field">${gitIcon("search")}<input class="git-filter" type="search" placeholder="Filter files…" aria-label="Filter changed files" autocomplete="off" spellcheck="false"></label><button type="button" class="git-sort" data-git-action="sort" aria-label="Sort changed files: ${sortLabels[sort]}" aria-haspopup="menu" aria-expanded="false" title="${importanceHint}"><span>${sortLabels[sort]}</span>${gitIcon("down")}</button><button type="button" class="side-icon" data-git-action="refresh" title="Refresh Git status" aria-label="Refresh Git status">${gitIcon("refresh")}</button></div>
+        <div class="git-file-toolbar"><label class="git-search-field">${gitIcon("search")}<input class="git-filter" type="search" placeholder="Filter files…" aria-label="Filter changed files" autocomplete="off" spellcheck="false"></label><button type="button" class="git-sort" data-git-action="sort" aria-label="Sort changed files: ${sortLabels[sort]}" aria-haspopup="menu" aria-expanded="false" title="${importanceHint}"><span>${sortLabels[sort]}</span>${gitIcon("down")}</button><button type="button" class="side-icon" data-git-action="refresh" title="Refresh Git status" aria-label="Refresh Git status">${gitIcon("refresh")}</button><button type="button" class="side-icon git-picker-close" title="Close changed files" aria-label="Close changed files">${gitIcon("close")}</button></div>
         <div class="git-files-scroll" aria-label="Changed files">
         <p class="git-filter-empty" hidden>No files match your search.</p>
         <section class="git-file-group git-staged"><div class="git-group-head"><button type="button" class="git-group-toggle" data-group="staged" aria-expanded="true" aria-controls="git-staged-files">${gitIcon("down")}Staged <i></i></button><button type="button" data-git-action="unstage-all">Unstage all</button></div><div class="git-file-list" id="git-staged-files"></div></section>
@@ -429,7 +574,8 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       commit: query(".git-commit-submit"), feedback: query(".git-feedback"),
       history: query(".git-history-view"), local: query(".git-local-view"), hosted: query(".git-hosted-view"), repository: query(".git-repository-view"),
       workbench: query(".git-workbench"), reader: query(".git-reader"),
-      filePicker: query(".git-file-picker"),
+      listColumn: query(".git-list-column"), filePicker: query(".git-file-picker"), fileCount: query(".git-file-picker b"),
+      filter: query(".git-filter"), pickerMode: "", hunks: [],
       hostedRows: new Map(),
       staged: { element: query(".git-staged"), rows: new Map() },
       working: { element: query(".git-working"), rows: new Map() },
@@ -439,21 +585,13 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       group.list = group.element.querySelector(".git-file-list");
     }
     view.input.value = drafts.get(key) || "";
-    const search = query(".git-filter");
+    const search = view.filter;
     query(".git-history-scope button").addEventListener("click", () => openHistory(""));
-    view.hunkNav = query(".git-hunk-nav");
-    view.hunks = [];
     view.reader.addEventListener("scroll", event => {
       if (event.target.matches(".git-reader-scroll") && view.hunks.length) syncHunkPosition();
     }, true);
-    view.pickerObserver = new ResizeObserver(() => {
-      if (!view.filePicker.getClientRects().length) closeFilePicker();
-    });
-    view.pickerObserver.observe(view.filePicker);
-    view.filePicker.addEventListener("click", () => {
-      if (view.filePicker.getAttribute("aria-expanded") === "true") closeFilePicker(true);
-      else openFilePicker();
-    });
+    view.pickerObserver = bindChangeDock();
+    query(".git-picker-close").addEventListener("click", () => closeFilePicker(true));
     search.value = filter;
     search.addEventListener("input", () => {
       filter = search.value.toLowerCase().trim();
@@ -485,10 +623,10 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
         moveHunk(event.shiftKey ? -1 : 1);
         return;
       }
-      if (event.key === "Tab" && view.filePicker.getAttribute("aria-expanded") === "true") {
+      if (event.key === "Tab" && view.pickerMode) {
         requestAnimationFrame(() => dismissFilePicker(document.activeElement));
       }
-      if (event.key === "Escape" && view.filePicker.getAttribute("aria-expanded") === "true" && !(event.target === search && search.value)) {
+      if (event.key === "Escape" && view.pickerMode && !(event.target === search && search.value)) {
         event.preventDefault();
         event.stopPropagation();
         closeFilePicker(true);
@@ -1237,8 +1375,6 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
   }
 
   function panelClick(event) {
-    const step = event.target.closest("[data-hunk-step]");
-    if (step) { moveHunk(Number(step.dataset.hunkStep)); return; }
     const hunk = event.target.closest("[data-hunk-action]");
     if (hunk && !hunk.disabled && filePreview?.patchID && !busy && ready()) {
       view.filePicker.focus({ preventScroll: true });
@@ -1302,8 +1438,8 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     }
     // A staging operation disables its button and can move the entire row.
     // Keep keyboard input in the picker while Git updates the list.
-    if (view.filePicker.getAttribute("aria-expanded") === "true" && ["stage", "unstage", "stage-all", "unstage-all", "refresh"].includes(action)) {
-      view.local.querySelector(".git-filter").focus();
+    if (view.pickerMode && ["stage", "unstage", "stage-all", "unstage-all", "refresh"].includes(action)) {
+      view.filter.focus();
     }
     if (action === "stage" || action === "unstage") {
       return request(action, { path: button.closest(".git-file")?.dataset.path || filePreview?.path });
@@ -1400,7 +1536,9 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     view.repository.hidden = !active || !!repo.err || section !== "repository";
     view.workbench.classList.toggle("is-repository", section === "repository");
     view.workbench.dataset.section = section;
-    text(view.filePicker.querySelector("b"), repo?.total ?? files().length);
+    const count = repo?.total ?? files().length;
+    text(view.fileCount, count > 99 ? "99+" : count);
+    view.filePicker.setAttribute("aria-label", count ? `Changed files (${count})` : "Changed files");
     view.workbench.hidden = !active || !!repo.err && !(repo.stale && section === "changes");
     view.panel.querySelector(".git-sync-primary").dataset.gitAction = repo?.behind && !repo?.ahead ? "pull" : "push";
     for (const tab of view.panel.querySelectorAll(".git-workspace-nav [data-git-section]")) {
@@ -1592,7 +1730,6 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     const hasFile = section === "changes" && !!filePreview && (ready() || repo?.stale);
     if (!hasFile) {
       view.hunks = [];
-      view.hunkNav.hidden = true;
       if (section !== "changes" || !ready()) closeFilePicker();
     }
     view.workbench.classList.toggle("is-reading", readerFocused);
@@ -1655,7 +1792,6 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       next.scrollTop = view.readerIdentity === identity ? scrolled : 0;
       next.scrollLeft = view.readerIdentity === identity && !fileWrapLines ? left : 0;
       view.hunks = [...next.querySelectorAll("[data-hunk]")];
-      view.hunkNav.hidden = view.hunks.length < 2;
       view.jumpTop = null;
       if (view.hunks.length) syncHunkPosition();
     }
@@ -1780,17 +1916,6 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     }
   }
 
-  function showHunkPosition(index) {
-    view.hunkIndex = index;
-    text(view.hunkNav.querySelector("output"), `${index + 1} / ${view.hunks.length}`);
-    const focused = document.activeElement;
-    view.hunkNav.querySelector('[data-hunk-step="-1"]').disabled = index === 0;
-    view.hunkNav.querySelector('[data-hunk-step="1"]').disabled = index === view.hunks.length - 1;
-    if (view.hunkNav.contains(focused) && focused.disabled) {
-      view.hunkNav.querySelector("button:enabled")?.focus({ preventScroll: true });
-    }
-  }
-
   function syncHunkPosition() {
     const scroll = view.reader.querySelector(".git-reader-scroll");
     if (!scroll || scroll.scrollTop === view.jumpTop) return;
@@ -1803,7 +1928,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       if (view.hunks[middle].getBoundingClientRect().top <= top) start = middle + 1;
       else end = middle;
     }
-    showHunkPosition(Math.max(0, start - 1));
+    view.hunkIndex = Math.max(0, start - 1);
   }
 
   function moveHunk(step) {
@@ -1814,7 +1939,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     const scroll = view.reader.querySelector(".git-reader-scroll");
     scroll.scrollTop += node.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
     view.jumpTop = scroll.scrollTop;
-    showHunkPosition(index);
+    view.hunkIndex = index;
   }
 
   function openDiff(path, staged, focus = true) {
@@ -2102,6 +2227,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
 
   function destroy() {
     clearTimeout(feedbackTimer);
+    clearTimeout(pickerCloseTimer);
     window.removeEventListener("pointerdown", outsideScope);
     view?.pickerObserver.disconnect();
     window.removeEventListener("resize", positionDropdown);
