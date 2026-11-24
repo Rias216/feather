@@ -25,7 +25,7 @@
 .settings-theme-options button { position: relative; min-width: 0; padding: 5px 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink-quiet); text-align: left; font: 11px var(--ui); cursor: pointer; transition: border-color var(--quick), background var(--quick); }
 .settings-theme-options button:hover { border-color: var(--line-bright); background: var(--sink); }
 .settings-theme-options button[aria-pressed="true"] { border-color: var(--accent); color: var(--text); box-shadow: 0 0 0 1px var(--accent); }
-.settings-theme-options button[aria-pressed="true"]::after { content: "✓"; position: absolute; top: 9px; right: 9px; display: grid; place-items: center; width: 18px; height: 18px; border: 2px solid var(--preview-bg); border-radius: 50%; color: var(--bg); background: var(--accent); font: 600 10px var(--ui); }
+.settings-theme-options button::after { opacity: 0; scale: .8; transition: opacity var(--quick), scale var(--reveal); content: "✓"; position: absolute; top: 9px; right: 9px; display: grid; place-items: center; width: 18px; height: 18px; border: 2px solid var(--preview-bg); border-radius: 50%; color: var(--bg); background: var(--accent); font: 600 10px var(--ui); }
 .settings-theme-options button > b { display: block; margin: 9px 5px 3px; font-weight: 550; }
 .settings-theme-options button > small { display: block; margin: 0 5px; color: var(--muted); font-size: 10px; }
 .settings-theme-preview { position: relative; display: flex; gap: 5px; height: 66px; padding: 12px 7px 7px; border-radius: 4px; background: var(--preview-bg); overflow: hidden; }
@@ -87,3 +87,5 @@ body[data-feather-motion="reduce"] *, body[data-feather-motion="reduce"] *::befo
 body[data-feather-motion="reduce"] :is(button, [role="button"]):active { transform: none !important; }
 @media (max-width: 850px) { #settings-overlay { padding: 16px; } #settings-panel { height: calc(100vh - 32px); } .settings-tabs { width: 158px; } .settings-content { padding: 20px; } .settings-row label > span { max-width: 240px; } }
 @media (max-width: 650px) { .settings-layout { flex-direction: column; } .settings-tabs { display: flex; width: 100%; border-right: 0; border-bottom: 1px solid var(--line-soft); padding: 8px; } .settings-tabs button { width: auto; margin: 0; flex: 1; text-align: center; } .settings-header { padding: 16px 20px; } .settings-theme-options { grid-template-columns: repeat(2, minmax(0,1fr)); } .settings-row { gap: 10px; } }
+
+.settings-theme-options button[aria-pressed="true"]::after { opacity: 1; scale: 1; }

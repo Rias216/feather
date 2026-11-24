@@ -140,11 +140,8 @@ type Session struct {
 
 	Browser          *browse.Manager
 	BrowserOwner     string
-	BrowserWidth     int
 	App              *apphost.Manager
 	AppOwner         string
-	AppWidth         int
-	GitWidth         int
 	appChanged       atomic.Bool
 	appOpened        atomic.Pointer[string]
 	generation       uint64
@@ -395,8 +392,8 @@ func (s *Session) RailWidth() int {
 		gaps += s.panelGap()
 	}
 	minimum := minTiles
-	if s.ViewLayout != nil && s.SideTab == SideTiles {
-		minimum = 28
+	if s.ViewLayout != nil {
+		minimum = minDesktopTiles
 	}
 	if s.Area.Dx()-sidebar-cols-gaps < minimum {
 		return 0
@@ -421,42 +418,24 @@ func (s *Session) SidebarWidth() int {
 	if !s.Sidebar {
 		return 0
 	}
-	want := clamp(s.Cfg.Sidebar.Width, 20, 160)
-	if s.ViewLayout != nil && s.SideTab == SideTiles {
-		// Git needs room for a list and its diff or discussion. Keep a terminal
-		// beside it, and let the resize handle remember the reader's preference.
-		want = s.GitWidth
-		if want <= 0 {
-			want = max(76, s.Area.Dx()*55/100)
-		}
-		return max(0, min(max(28, want), s.Area.Dx()-28))
-	}
-	if s.SideTab == SideBrowser || s.SideTab == SideApp {
-		room := s.Area.Dx() - 24
-		if room < 16 {
-			return 0
-		}
-		if s.SideTab == SideApp {
-			want = s.AppWidth
-			if want <= 0 {
-				want = s.Area.Dx() * 40 / 100
-			}
-		} else {
-			want = s.BrowserWidth
-			if want <= 0 {
-				want = s.Area.Dx() * 35 / 100
-			}
-		}
-		return min(max(16, want), room)
-	}
+	want := s.Cfg.Sidebar.Width
 	room := s.Area.Dx() - minTiles
 	if s.ViewLayout != nil {
-		room = max(room, min(s.Area.Dx()/2, s.Area.Dx()-32-s.panelGap()))
+		room = s.Area.Dx() - minDesktopTiles - s.panelGap()
+	} else {
+		switch s.SideTab {
+		case SideBrowser:
+			want, room = s.Area.Dx()*35/100, s.Area.Dx()-24
+		case SideApp:
+			want, room = s.Area.Dx()*40/100, s.Area.Dx()-24
+		default:
+			want = clamp(want, 20, 160)
+		}
 	}
 	if room < 16 {
 		return 0
 	}
-	return min(want, room)
+	return min(max(16, want), room)
 }
 
 // minTiles is how much room the tiles keep for themselves whatever else wants
@@ -464,6 +443,7 @@ func (s *Session) SidebarWidth() int {
 // appear, which is what keeps a config that asks for one from ruining an
 // eighty-column terminal.
 const minTiles = 84
+const minDesktopTiles = 28
 
 // SidebarRect is where the sidebar goes, in session cells. It is empty when
 // the sidebar is shut or there was no room for it.

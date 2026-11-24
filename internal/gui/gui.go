@@ -50,15 +50,16 @@ func Run(sessions *core.Sessions, notifier *core.Notifier, seed func() error) er
 	}
 	session := sessions.Active()
 	b := &bridge{
-		sessions:     sessions,
-		notifier:     notifier,
-		seed:         seed,
-		commands:     make(chan func(), 4096),
-		pending:      map[tiling.ID][]byte{},
-		generations:  map[tiling.ID]uint64{},
-		browserQueue: make(chan browserJob, 64),
-		appQueue:     make(chan appJob, 64),
-		started:      make(chan struct{}),
+		sessions:            sessions,
+		notifier:            notifier,
+		seed:                seed,
+		commands:            make(chan func(), 4096),
+		pending:             map[tiling.ID][]byte{},
+		generations:         map[tiling.ID]uint64{},
+		browserQueue:        make(chan browserJob, 64),
+		appQueue:            make(chan appJob, 64),
+		started:             make(chan struct{}),
+		defaultSidebarWidth: session.Cfg.Sidebar.Width,
 	}
 	// The sidebar and the session rail are window-mode defaults. A terminal is
 	// usually too narrow to give up forty columns of panel, and the session
@@ -134,6 +135,8 @@ type bridge struct {
 	lastState  time.Time
 	parentHWND uintptr
 
+	defaultSidebarWidth int
+
 	// commands funnels work from the webview's threads onto the one goroutine
 	// allowed to touch the session.
 	commands chan func()
@@ -151,6 +154,7 @@ type bridge struct {
 	browserFrames map[string]*browserFrameRequest
 	appQueue      chan appJob
 	gitQueue      chan gitJob
+	avatarQueue   chan gitJob
 	gitContext    context.Context
 	gitCancel     context.CancelFunc
 	gitDone       chan struct{}
@@ -354,16 +358,17 @@ func (b *bridge) apply(msg inbound) {
 			b.emit("feather:app", appReply(msg, nil, "app queue is full"))
 		}
 	case "sideWidth":
-		if b.session().SideTab == core.SideBrowser {
-			b.session().BrowserWidth = max(16, msg.X)
-		} else if b.session().SideTab == core.SideApp {
-			b.session().AppWidth = max(16, msg.X)
-		} else if b.session().SideTab == core.SideTiles {
-			b.session().GitWidth = max(28, msg.X)
+		width := &b.session().Cfg.Sidebar.Width
+		if msg.Do == "reset" {
+			*width = b.defaultSidebarWidth
 		} else {
-			b.session().Cfg.Sidebar.Width = msg.X
+			*width = max(16, msg.X)
 		}
-		b.session().RelayoutSoft()
+		for _, s := range b.sessions.All() {
+			if s.Sidebar {
+				s.RelayoutSoft()
+			}
+		}
 	case "directory":
 		var err error
 		if msg.Do == "restart" {

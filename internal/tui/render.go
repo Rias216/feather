@@ -58,6 +58,10 @@ func spansWidth(scr uv.Screen, ss []span) int {
 
 // Draw renders a whole session, and reports where the cursor belongs.
 func Draw(scr uv.Screen, s *core.Session) (cursor image.Point, showCursor bool) {
+	return drawSession(scr, scr, s)
+}
+
+func drawSession(scr, terminal uv.Screen, s *core.Session) (cursor image.Point, showCursor bool) {
 	area := scr.Bounds()
 	if area.Dx() < 4 || area.Dy() < 3 {
 		return image.Point{}, false
@@ -71,7 +75,7 @@ func Draw(scr uv.Screen, s *core.Session) (cursor image.Point, showCursor bool) 
 
 	for _, tile := range s.Geom {
 		if p := s.Pane(tile.Pane); p != nil {
-			drawPane(scr, s, p, tile.Rect)
+			drawPane(scr, terminal, s, p, tile.Rect)
 		}
 	}
 	drawSidebar(scr, s, s.SidebarRect())
@@ -121,7 +125,7 @@ func Draw(scr uv.Screen, s *core.Session) (cursor image.Point, showCursor bool) 
 // Panes
 // ---------------------------------------------------------------------------
 
-func drawPane(scr uv.Screen, s *core.Session, p *core.Pane, rect image.Rectangle) {
+func drawPane(scr, terminal uv.Screen, s *core.Session, p *core.Pane, rect image.Rectangle) {
 	if rect.Dx() == 0 || rect.Dy() == 0 {
 		return
 	}
@@ -161,7 +165,7 @@ func drawPane(scr uv.Screen, s *core.Session, p *core.Pane, rect image.Rectangle
 	if inner.Dx() <= 0 || inner.Dy() <= 0 {
 		return
 	}
-	blit(scr, s, p, inner)
+	blit(terminal, s, p, inner)
 }
 
 // badges are the little markers on the right of a pane's frame. They are kept

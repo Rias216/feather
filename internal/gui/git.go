@@ -80,7 +80,8 @@ func (b *bridge) queueGit(msg inbound) {
 		b.emit("feather:git", gitReply(msg, "invalid repository query"))
 		return
 	}
-	readOnly := msg.Action == "refresh" || msg.Action == "diff" || msg.Action == "branches" || msg.Action == "history" || msg.Action == "commit-show" || msg.Action == "stashes" || msg.Action == "stash-show" || msg.Action == "remotes" ||
+	avatarLookup := msg.Action == "commit-avatar" || msg.Action == "history-avatars"
+	readOnly := avatarLookup || msg.Action == "refresh" || msg.Action == "diff" || msg.Action == "branches" || msg.Action == "history" || msg.Action == "commit-show" || msg.Action == "stashes" || msg.Action == "stash-show" || msg.Action == "remotes" ||
 		msg.Action == "hosting" || msg.Action == "issues" || msg.Action == "pull-requests" || msg.Action == "runs" || msg.Action == "issue" || msg.Action == "pull-request" || msg.Action == "comments"
 	if !readOnly && msg.ExpectedBranch == "" {
 		b.emit("feather:git", gitReply(msg, "refresh the repository before making changes"))
@@ -94,14 +95,26 @@ func (b *bridge) queueGit(msg inbound) {
 	if b.gitQueue == nil {
 		b.gitContext, b.gitCancel = context.WithCancel(context.Background())
 		b.gitQueue = make(chan gitJob, 16)
+		// Optional profile lookups must not hold up local Git jobs.
+		b.avatarQueue = make(chan gitJob, 1)
 		b.gitDone = make(chan struct{})
-		go func(ctx context.Context, queue <-chan gitJob, done chan<- struct{}) {
+		go func(ctx context.Context, queue, avatars <-chan gitJob, done chan<- struct{}) {
 			defer close(done)
+			avatarDone := make(chan struct{})
+			go func() {
+				defer close(avatarDone)
+				b.gitLoop(ctx, avatars)
+			}()
 			b.gitLoop(ctx, queue)
-		}(b.gitContext, b.gitQueue, b.gitDone)
+			<-avatarDone
+		}(b.gitContext, b.gitQueue, b.avatarQueue, b.gitDone)
+	}
+	queue := b.gitQueue
+	if avatarLookup {
+		queue = b.avatarQueue
 	}
 	select {
-	case b.gitQueue <- job:
+	case queue <- job:
 	default:
 		b.emit("feather:git", gitReply(msg, "git queue is full"))
 	}
@@ -181,6 +194,12 @@ func (b *bridge) completeGit(job gitJob, result repo.Result, err error) {
 	}
 	if result.Commits != nil {
 		response["commits"] = result.Commits
+	}
+	if result.AvatarURL != "" {
+		response["avatarUrl"] = result.AvatarURL
+	}
+	if result.AvatarURLs != nil {
+		response["avatarUrls"] = result.AvatarURLs
 	}
 	if result.Stashes != nil {
 		response["stashes"] = result.Stashes

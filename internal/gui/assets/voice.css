@@ -55,3 +55,13 @@
 #voice-provider { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #voice-panel #voice-settings { border: 0; padding: 0; background: transparent; color: var(--ink-quiet); font-size: 10px; }
 #voice-panel :is(#voice-caption, #voice-listen, #voice-result, #voice-retarget, #voice-transcript-label, #voice-draft-state, #voice-settings, .voice-target-row p, .voice-auto, .voice-help, .voice-config-path, .voice-footer) { font-size: var(--meta-size); }
+
+#voice-live, #voice-result, #voice-status, .voice-signal, .voice-agent-icon {
+  transition: color var(--quick), background-color var(--quick);
+}
+#voice-panel :is(#voice-retarget, #voice-submit) {
+  transition: opacity var(--quick), display var(--quick) allow-discrete, color var(--quick),
+              border-color var(--quick), background-color var(--quick);
+  &[hidden] { opacity: 0; interactivity: inert; }
+  @starting-style { &:not([hidden]) { opacity: 0; } }
+}

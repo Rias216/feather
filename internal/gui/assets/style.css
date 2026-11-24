@@ -140,6 +140,7 @@
 }
 
 /* Base fade for small effects. Shared selections and surface motion live in app.js. */
+@keyframes spin { to { rotate: 1turn; } }
 @keyframes surfaceFade { from { opacity: 0; } to { opacity: 1; } }
 
 * { box-sizing: border-box; }
@@ -2440,3 +2441,83 @@ body :is(input:not([type="checkbox"]):not([type="range"]),textarea,select):focus
 :is(#settings-panel,#background-panel,#voice-panel,#directory-dialog) :is(input:not([type="checkbox"]):not([type="range"]),textarea,select):focus-visible:not([aria-invalid="true"]) { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 body :is(input,textarea)[aria-invalid="true"]:not([type="checkbox"]):not([type="range"]),
 :is(#settings-panel,#background-panel,#voice-panel,#directory-dialog) :is(input,textarea)[aria-invalid="true"]:not([type="checkbox"]):not([type="range"]) { border-color: var(--error); }
+
+/* Shared feedback for controls that do not define a more specific transition. */
+:where(button, a[href], summary, select, option, input, textarea,
+       [role="button"], [role="option"], [role="tab"], [role="slider"]) {
+  transition: background-color var(--quick), border-color var(--quick), color var(--quick),
+              box-shadow var(--quick), outline-color var(--quick), opacity var(--quick);
+}
+details > summary::before, select::picker-icon { transition: transform var(--reveal); }
+input[type="range"]::-webkit-slider-thumb { transition: transform var(--quick), box-shadow var(--quick); }
+input[type="range"]:enabled:is(:hover, :focus-visible)::-webkit-slider-thumb { transform: scale(1.15); }
+input[type="range"]:enabled:active::-webkit-slider-thumb { transform: scale(1.28); }
+.feather-color-value, .feather-color-trigger::before { transition: border-color var(--quick), background-color var(--quick); }
+
+/* Top-layer select content participates in both halves of the transition. */
+select::picker(select) {
+  opacity: 0;
+  translate: 0 -3px;
+  transition: opacity var(--quick), translate var(--reveal), display var(--reveal) allow-discrete, overlay var(--reveal) allow-discrete;
+}
+select:open::picker(select) { opacity: 1; translate: none; }
+@starting-style {
+  select:open::picker(select) { opacity: 0; translate: 0 -3px; }
+}
+
+/* Absolute surfaces can finish fading in place while hidden already describes
+   their logical state. Remove them from keyboard and pointer input on close. */
+:is(#overview, #rail, #tile-menu, #drops, #browser-note-editor, #browser-notes-panel, #browser-guide,
+    .web-actions, .web-feedback, .web-note-hint, .feather-tooltip, .git-scope-menu, .app-sessions, .app-blank, .web-blank, .app-cursor-badge) {
+  animation: none;
+  transition: opacity var(--quick), display var(--quick) allow-discrete;
+  &[hidden] { opacity: 0; interactivity: inert; pointer-events: none; }
+  @starting-style { &:not([hidden]) { opacity: 0; } }
+}
+.drop-outline, .drop-half {
+  animation: none;
+  transition: left var(--quick), top var(--quick), width var(--quick), height var(--quick);
+}
+#interaction-feedback { translate: 0 3px; transition: opacity var(--quick), translate var(--reveal); }
+#interaction-feedback.visible { translate: none; }
+
+.terminal-find, .drag-ghost, .feather-field-error, .terminal-output-error,
+.git-reader-empty, .git-hosted-empty, .git-review-note,
+.git-reader-loading, .git-reader-error {
+  animation: surfaceFade var(--reveal);
+}
+
+/* Fold the space occupied by disclosures along with the content. */
+:is(.git-file-list, .git-review-file > .git-review-body, .git-feedback, .git-limit, .git-filter-empty,
+    .feather-field-error, .feather-color-error, #directory-error, #controller-custom, #controller-model-manual, #controller-reasoning-manual,
+    #controller-local-model-row, #controller-speech-custom, #background-spread-controls) {
+  interpolate-size: allow-keywords;
+  transition: height var(--reveal), opacity var(--quick), display var(--reveal) allow-discrete;
+  &[hidden] { overflow: clip; padding-block: 0; height: 0; min-height: 0; opacity: 0; interactivity: inert; }
+  @starting-style { &:not([hidden]) { height: 0; opacity: 0; } }
+}
+
+/* These native pseudo-elements do not inherit the universal reduced-motion reset. */
+body[data-feather-motion="reduce"] select::picker(select),
+body[data-feather-motion="reduce"] select::picker-icon,
+body[data-feather-motion="reduce"] input[type="range"]::-webkit-slider-thumb { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  body:not([data-feather-motion="full"]) select::picker(select),
+  body:not([data-feather-motion="full"]) select::picker-icon,
+  body:not([data-feather-motion="full"]) input[type="range"]::-webkit-slider-thumb { transition: none; }
+}
+
+details::details-content {
+  interpolate-size: allow-keywords;
+  height: 0;
+  opacity: 0;
+  overflow: clip;
+  transition: height var(--reveal), opacity var(--quick), content-visibility var(--reveal) allow-discrete;
+}
+details[open]::details-content { height: auto; opacity: 1; }
+body[data-feather-motion="reduce"] details::details-content { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  body:not([data-feather-motion="full"]) details::details-content { transition: none; }
+}
+.app-cursor { transition: transform var(--quick); }
+.badge, .rail-bell, .web-marks, .app-tab-closing, .row-mark, .row-bell { animation: surfaceFade var(--reveal); }

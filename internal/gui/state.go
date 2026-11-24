@@ -224,6 +224,7 @@ type repoOut struct {
 	Session        string        `json:"session"`
 	Branch         string        `json:"branch"`
 	Head           string        `json:"head"`
+	Detached       bool          `json:"detached,omitempty"`
 	Revision       string        `json:"revision,omitempty"`
 	Upstream       string        `json:"upstream"`
 	Ahead          int           `json:"ahead"`
@@ -994,7 +995,7 @@ func tree(s *core.Session) repoOut {
 
 func repoState(status repo.Status) repoOut {
 	out := repoOut{
-		Git: status.Git, Root: status.Root, Branch: status.Branch, Head: status.Head, Upstream: status.Upstream,
+		Git: status.Git, Root: status.Root, Branch: status.Branch, Head: status.Head, Detached: status.Detached, Upstream: status.Upstream,
 		Ahead: status.Ahead, Behind: status.Behind,
 		Staged: status.Staged, Changed: status.Changed,
 		Untracked: status.Untracked, Conflicts: status.Conflicts,

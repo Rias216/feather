@@ -2,13 +2,14 @@ package core
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
 	"github.com/Rias216/feather/internal/apphost"
 	"github.com/Rias216/feather/internal/config"
 	"github.com/Rias216/feather/internal/tiling"
 	uv "github.com/charmbracelet/ultraviolet"
-	"os"
-	"path/filepath"
-	"strings"
 )
 
 func ResolveDirectory(base, input string) (string, error) {
@@ -107,26 +108,10 @@ func (s *Session) spawn(o SpawnOptions) (*Pane, error) {
 	}
 	o.Spec = spec
 	o.Spec.Env = env
-	if argv, err := apphost.ConfigureAgentMCP(spec.Argv, env); err != nil {
-		s.Say(Error, "App Lab MCP: %v", err)
+	if argv, err := apphost.ConfigureAgentMCP(spec.Argv, env, spec.Dir); err != nil {
+		s.Say(Error, "Feather MCP: %v", err)
 	} else {
 		o.Spec.Argv = argv
-	}
-	name := strings.TrimSuffix(strings.ToLower(filepath.Base(spec.Argv[0])), filepath.Ext(spec.Argv[0]))
-	if name == "claude" {
-		instruction := "Feather provides an isolated sidebar browser and native app runner for this agent. Read FEATHER_BROWSER_GUIDE or run FEATHER_BROWSER_HELPER with browser --help. Run FEATHER_APP_HELPER with app --help. Connection credentials are inherited; never print or share them."
-		o.Spec.Argv = append([]string(nil), spec.Argv...)
-		found := false
-		for i, arg := range o.Spec.Argv {
-			if arg == "--append-system-prompt" && i+1 < len(o.Spec.Argv) {
-				o.Spec.Argv[i+1] += "\n" + instruction
-				found = true
-				break
-			}
-		}
-		if !found {
-			o.Spec.Argv = append(o.Spec.Argv, "--append-system-prompt", instruction)
-		}
 	}
 	p, e := Spawn(o)
 	if e != nil {

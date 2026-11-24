@@ -6,17 +6,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
 
 var agentConfigMu sync.Mutex
 
-// ConfigureAgentMCP adds the App Lab connection at the harness boundary. No
-// credentials go into argv, project files or a shared global configuration.
-// The returned argv/env are launch-only; callers retain the user's original
-// spec so a restart gets a fresh owner connection.
-func ConfigureAgentMCP(argv []string, env map[string]string) ([]string, error) {
+const agentMCPName = "feather_app"
+
+// ConfigureAgentMCP registers the pane's App Lab server with the local client.
+// The client gets credentials from this launch's environment. File-based
+// clients store only the server command and environment variable references.
+func ConfigureAgentMCP(argv []string, env map[string]string, dir string) ([]string, error) {
 	if len(argv) == 0 {
 		return argv, nil
 	}
@@ -25,13 +28,23 @@ func ConfigureAgentMCP(argv []string, env map[string]string) ([]string, error) {
 	if helper == "" {
 		return argv, nil
 	}
+	end := slices.Index(argv, "--")
+	if end == -1 {
+		end = len(argv)
+	}
+	args := argv[1:end]
+	if slices.Contains(args, "--help") || slices.Contains(args, "-h") || slices.Contains(args, "--version") {
+		return argv, nil
+	}
 	switch name {
 	case "codex":
 		return configureCodexMCP(argv, helper), nil
+	case "claude":
+		return configureClaudeMCP(argv, end, helper), nil
 	case "opencode":
 		// OpenCode 2's shared background service retains the first process's
 		// environment. A private runner keeps concurrent panes on their own owner.
-		for _, arg := range argv[1:] {
+		for _, arg := range args {
 			if arg == "--server" || strings.HasPrefix(arg, "--server=") {
 				return argv, nil
 			}
@@ -69,33 +82,89 @@ func ConfigureAgentMCP(argv []string, env map[string]string) ([]string, error) {
 			}
 		}
 		connection := map[string]string{}
-		for _, key := range []string{"FEATHER_APP_URL", "FEATHER_APP_TOKEN", "FEATHER_APP_HELPER"} {
+		for _, key := range agentMCPEnvKeys {
 			connection[key] = env[key]
 		}
-		servers["feather_app"] = map[string]any{"type": "local", "command": []string{helper, "app", "mcp"}, "enabled": true, "environment": connection}
+		servers[agentMCPName] = map[string]any{"type": "local", "command": []string{helper, "app", "mcp"}, "enabled": true, "environment": connection}
 		raw, err := json.Marshal(settings)
 		if err != nil {
 			return argv, err
 		}
+		for key := range env {
+			if strings.EqualFold(key, "OPENCODE_CONFIG_CONTENT") {
+				delete(env, key)
+			}
+		}
 		env["OPENCODE_CONFIG_CONTENT"] = string(raw)
-		for _, arg := range argv[1:] {
-			if arg == "--standalone" {
-				return argv, nil
-			}
+		if slices.Contains(args, "--standalone") {
+			return argv, nil
 		}
-		return append(append([]string(nil), argv...), "--standalone"), nil
+		return slices.Insert(slices.Clone(argv), end, "--standalone"), nil
 	case "agy":
-		root := agentEnv(env, "ANTIGRAVITY_GEMINI_DIR")
-		if root == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return argv, err
-			}
-			root = filepath.Join(home, ".gemini")
+		if len(args) > 0 && slices.Contains([]string{"agent", "agents", "changelog", "help", "install", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update"}, args[0]) {
+			return argv, nil
 		}
-		return argv, configureAGYMCP(filepath.Join(root, "config", "mcp_config.json"), helper)
+		root, err := agentProfileDir(env, dir, "ANTIGRAVITY_GEMINI_DIR", ".gemini")
+		if err != nil {
+			return argv, err
+		}
+		return argv, configureMCPFile(filepath.Join(root, "config", "mcp_config.json"), agentMCPServer{Command: helper, Args: []string{"app", "mcp"}})
+	case "gemini":
+		if len(args) > 0 && slices.Contains([]string{"extensions", "mcp", "skills", "hooks"}, args[0]) {
+			return argv, nil
+		}
+		root, err := agentProfileDir(env, dir, "GEMINI_CLI_HOME", "")
+		if err != nil {
+			return argv, err
+		}
+		return argv, configureMCPFile(filepath.Join(root, ".gemini", "settings.json"), agentMCPServer{Command: helper, Args: []string{"app", "mcp"}, Env: agentMCPEnvReferences()})
 	}
 	return argv, nil
+}
+
+var agentMCPEnvKeys = []string{"FEATHER_APP_URL", "FEATHER_APP_TOKEN", "FEATHER_APP_HELPER"}
+
+type agentMCPServer struct {
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env,omitempty"`
+}
+
+func agentMCPEnvReferences() map[string]string {
+	refs := make(map[string]string, len(agentMCPEnvKeys))
+	for _, key := range agentMCPEnvKeys {
+		refs[key] = "${" + key + "}"
+	}
+	return refs
+}
+
+func configureClaudeMCP(argv []string, end int, helper string) []string {
+	if end > 1 && slices.Contains([]string{"attach", "auth", "auto-mode", "doctor", "gateway", "install", "logs", "mcp", "plugin", "plugins", "setup-token", "stop", "kill", "respawn", "rm", "update"}, argv[1]) {
+		return argv
+	}
+	servers := map[string]agentMCPServer{agentMCPName: {Command: helper, Args: []string{"app", "mcp"}, Env: agentMCPEnvReferences()}}
+	mcpConfig, _ := json.Marshal(map[string]any{"mcpServers": servers})
+	configured := slices.Clone(argv[:end])
+	const prompt = "Feather provides an isolated sidebar browser and native app runner for this agent. Read FEATHER_BROWSER_GUIDE or run FEATHER_BROWSER_HELPER with browser --help. Run FEATHER_APP_HELPER with app --help. Connection credentials are inherited; never print or share them."
+	hasPrompt := false
+	for i, arg := range configured[1:] {
+		switch {
+		case arg == "--append-system-prompt" && i+2 < len(configured):
+			configured[i+2] += "\n" + prompt
+		case strings.HasPrefix(arg, "--append-system-prompt="):
+			configured[i+1] += "\n" + prompt
+		case arg == "--append-system-prompt-file" || strings.HasPrefix(arg, "--append-system-prompt-file="):
+		default:
+			continue
+		}
+		hasPrompt = true
+		break
+	}
+	if !hasPrompt {
+		configured = append(configured, "--append-system-prompt", prompt)
+	}
+	configured = append(configured, "--mcp-config", string(mcpConfig))
+	return append(configured, argv[end:]...)
 }
 
 // Codex's shared daemon can predate Feather and retain another process's
@@ -152,51 +221,110 @@ func agentEnv(env map[string]string, name string) string {
 	return os.Getenv(name)
 }
 
-func configureAGYMCP(path, helper string) error {
+func agentProfileDir(env map[string]string, dir, key, defaultSubdir string) (string, error) {
+	root := agentEnv(env, key)
+	if root == "" {
+		home, err := os.UserHomeDir()
+		return filepath.Join(home, defaultSubdir), err
+	}
+	if !filepath.IsAbs(root) {
+		root = filepath.Join(dir, root)
+	}
+	return root, nil
+}
+
+// Blank comments without moving any JSON offsets, so editing a server entry
+// preserves Gemini's comments and the formatting of other settings.
+var jsonStringsOrComments = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|//[^\r\n]*|(?s:/\*.*?\*/)`)
+
+func uncommentedJSON(raw []byte) []byte {
+	return jsonStringsOrComments.ReplaceAllFunc(raw, func(part []byte) []byte {
+		if part[0] == '/' {
+			return bytes.Repeat([]byte{' '}, len(part))
+		}
+		return part
+	})
+}
+
+type configField struct {
+	start, end int
+	comma      string
+}
+
+func findConfigField(raw []byte, name string) (configField, error) {
+	clean := uncommentedJSON(raw)
+	if !json.Valid(clean) || bytes.TrimSpace(clean)[0] != '{' {
+		return configField{}, fmt.Errorf("configuration must be a JSON object")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(clean))
+	decoder.Token() // Opening brace. The JSON is already validated.
+	end := int(decoder.InputOffset())
+	var field configField
+	comma := ""
+	for decoder.More() {
+		key, _ := decoder.Token()
+		var value json.RawMessage
+		decoder.Decode(&value)
+		end = int(decoder.InputOffset())
+		if key == name {
+			field = configField{start: end - len(value), end: end}
+		}
+		comma = ","
+	}
+	if field.end == 0 {
+		field = configField{start: end, end: end, comma: comma}
+	}
+	return field, nil
+}
+
+func (f configField) set(raw []byte, name string, value []byte) []byte {
+	if f.start == f.end {
+		key, _ := json.Marshal(name)
+		value = append([]byte(f.comma+"\n  "+string(key)+": "), value...)
+	}
+	return slices.Replace(slices.Clone(raw), f.start, f.end, value...)
+}
+
+func configureMCPFile(path string, entry agentMCPServer) error {
 	agentConfigMu.Lock()
 	defer agentConfigMu.Unlock()
 	previous, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	config := map[string]json.RawMessage{}
-	if len(bytes.TrimSpace(previous)) != 0 {
-		if err := json.Unmarshal(previous, &config); err != nil {
-			return fmt.Errorf("cannot merge AGY MCP configuration: %w", err)
-		}
+	if len(bytes.TrimSpace(previous)) == 0 {
+		previous = []byte("{\n}\n")
 	}
-	if config == nil {
-		return fmt.Errorf("AGY MCP configuration must be an object")
+	serversField, err := findConfigField(previous, "mcpServers")
+	if err != nil {
+		return fmt.Errorf("cannot merge %s: %w", path, err)
 	}
-	servers := map[string]json.RawMessage{}
-	if raw := config["mcpServers"]; raw != nil {
-		if err := json.Unmarshal(raw, &servers); err != nil || servers == nil {
-			return fmt.Errorf("AGY mcpServers must be an object")
-		}
+	servers := previous[serversField.start:serversField.end]
+	if len(servers) == 0 {
+		servers = []byte("{\n}")
 	}
-	entry, _ := json.Marshal(map[string]any{"command": helper, "args": []string{"app", "mcp"}})
-	if old := servers["feather_app"]; old != nil {
-		var existing struct {
-			Command string   `json:"command"`
-			Args    []string `json:"args"`
+	serverField, err := findConfigField(servers, agentMCPName)
+	if err != nil {
+		return fmt.Errorf("mcpServers in %s must be an object", path)
+	}
+	server, _ := json.Marshal(entry)
+	if old := servers[serverField.start:serverField.end]; len(old) != 0 {
+		var existing agentMCPServer
+		if json.Unmarshal(uncommentedJSON(old), &existing) != nil || !slices.Equal(existing.Args, entry.Args) ||
+			existing.Command != entry.Command && !strings.HasPrefix(strings.ToLower(filepath.Base(existing.Command)), "feather") {
+			return fmt.Errorf("%s already defines a different %s MCP server", path, agentMCPName)
 		}
-		if json.Unmarshal(old, &existing) != nil || len(existing.Args) != 2 || existing.Args[0] != "app" || existing.Args[1] != "mcp" || !strings.HasPrefix(strings.ToLower(filepath.Base(existing.Command)), "feather") {
-			return fmt.Errorf("AGY already has a different feather-app MCP server; rename that entry to enable App Lab")
-		}
-		if bytes.Equal(old, entry) {
+		if existing.Command == entry.Command {
 			return nil
 		}
+		commandField, err := findConfigField(old, "command")
+		if err != nil {
+			return err
+		}
+		command, _ := json.Marshal(entry.Command)
+		server = commandField.set(old, "command", command)
 	}
-	servers["feather_app"] = entry
-	config["mcpServers"], _ = json.Marshal(servers)
-	raw, err := json.MarshalIndent(config, "", "  ")
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-	if bytes.Equal(previous, raw) {
-		return nil
-	}
+	raw := serversField.set(previous, "mcpServers", serverField.set(servers, agentMCPName, server))
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}

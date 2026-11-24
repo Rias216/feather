@@ -10,6 +10,7 @@ import { createGitPanel } from "/git.js";
 import { createVoicePanel } from "/voice.js";
 import { createBackgroundPicker } from "/backgrounds.js";
 import { createSettings } from "/settings.js";
+import { listPlacement, retireListItem } from "/motion.js";
 import { installChromeControls } from "/controls.js";
 
 // Read lazily: the terminal library is a classic script, and reaching for it at
@@ -21,6 +22,7 @@ const cards = document.getElementById("cards");
 const stage = document.getElementById("stage");
 const dividerLayer = document.getElementById("dividers");
 const dropLayer = document.getElementById("drops");
+dropLayer.hidden = true;
 const rail = document.getElementById("rail");
 const sidebar = document.getElementById("sidebar");
 const appbar = document.getElementById("appbar");
@@ -116,14 +118,16 @@ interactionFeedback.id = "interaction-feedback";
 interactionFeedback.setAttribute("role", "status");
 interactionFeedback.setAttribute("aria-live", "polite");
 document.body.appendChild(interactionFeedback);
+interactionFeedback.hidden = true;
 let interactionFeedbackTimer = 0;
 function announceInteraction(text) {
   clearTimeout(interactionFeedbackTimer);
+  interactionFeedback.hidden = false;
   interactionFeedback.textContent = text;
   interactionFeedback.classList.add("visible");
   interactionFeedbackTimer = setTimeout(() => {
     interactionFeedback.classList.remove("visible");
-    interactionFeedback.textContent = "";
+    interactionFeedback.hidden = true;
   }, 3500);
 }
 
@@ -143,22 +147,32 @@ const motionPanel = parseFloat(motionTokens.getPropertyValue("--motion-panel")) 
 const pressHold = parseFloat(motionTokens.getPropertyValue("--motion-press-hold")) || 90;
 const pressRelease = parseFloat(motionTokens.getPropertyValue("--motion-press-release")) || 180;
 const surfaceMotions = new Map();
-function animateSurface(node, frames, duration = 180, done = () => {}, easing = motionEase) {
-  const previous = surfaceMotions.get(node);
+const listMotions = new Map();
+function animateListMove(node, x, y) {
+  const previous = listMotions.get(node);
+  if (previous) {
+    const translate = getComputedStyle(node).translate.split(" ");
+    x += parseFloat(translate[0]) || 0;
+    y += parseFloat(translate[1]) || 0;
+  }
+  animateSurface(node, [{ translate: `${x}px ${y}px` }, { translate: "0px 0px" }], 180, undefined, motionEase, listMotions);
+}
+function animateSurface(node, frames, duration = 180, done = () => {}, easing = motionEase, motions = surfaceMotions) {
+  const previous = motions.get(node);
   previous?.animation.cancel();
-  surfaceMotions.delete(node);
+  motions.delete(node);
   if (prefersReducedMotion() || !node?.animate) {
     done();
     return;
   }
   const animation = node.animate(frames, { duration, easing, fill: "both" });
   const finish = () => {
-    if (surfaceMotions.get(node)?.animation !== animation) return;
-    surfaceMotions.delete(node);
+    if (motions.get(node)?.animation !== animation) return;
+    motions.delete(node);
     animation.cancel();
     done();
   };
-  surfaceMotions.set(node, { animation, finish });
+  motions.set(node, { animation, finish });
   animation.onfinish = finish;
 }
 
@@ -168,7 +182,7 @@ function animateSurface(node, frames, duration = 180, done = () => {}, easing = 
 const pressFeedback = new Map(), pointerFeedback = new Map(), keyboardFeedback = new Map();
 let lastPointerFeedback = null, pointerFeedbackTimer = 0;
 function pressTarget(event) {
-  const node = event.target?.closest?.('button, [role="button"], summary, a[href], input[role="switch"], #overview .card');
+  const node = event.target?.closest?.('button, [role="button"], summary, a[href], select, input[type="checkbox"], [role="slider"], input[type="range"], #overview .card');
   if (!node || node.closest('[hidden], [inert], :disabled, [aria-disabled="true"]') ||
       node.matches('.divider, [role="separator"]') || node.closest("#probe")) return null;
   return node;
@@ -319,10 +333,9 @@ function settleMotion() {
     if (feedback.held) feedback.animation.pause();
     else clearPressFeedback(node);
   }
-  finishSidebarSizing();
   finishSidebarMotion();
   finishSidebarFace();
-  for (const motion of [...surfaceMotions.values()]) motion.finish();
+  for (const motion of [...surfaceMotions.values(), ...listMotions.values()]) motion.finish();
   cancelAnimationFrame(markerSpringFrame);
   markerSpringFrame = 0;
   for (const [node, spring] of markerSprings) placeMarker(node, spring.target, true);
@@ -357,8 +370,6 @@ let sidebarAnimation = null;
 let sidebarFaceAnimation = null;
 let sidebarFace = "";
 let sidebarSession = "";
-let sidebarSizingTarget = null;
-let sidebarSizingTimer = 0;
 const sidebarReturns = new Map();
 let railWidth = 176;
 let railCollapsed = false;
@@ -389,7 +400,7 @@ function updateRailSize({ persist = true } = {}) {
 }
 
 const send = (msg) => System.invoke(JSON.stringify(msg));
-const gitPanel = createGitPanel({ send, icon: chromeIcon, animate: animateSurface, openURL: url => Browser.OpenURL(url),
+const gitPanel = createGitPanel({ animateMove: animateListMove, send, icon: chromeIcon, animate: animateSurface, openURL: url => Browser.OpenURL(url),
   onModal: open => setWorkspaceModal("git", open) });
 const voicePanel = createVoicePanel({ send, icon: chromeIcon, animate: animateSurface, getState: () => state, openSettings: () => settings.open("voice"), prepareController: () => settings.ensureSaved() });
 const settings = createSettings({
@@ -406,7 +417,7 @@ const settings = createSettings({
 const backgroundPicker = createBackgroundPicker({ onChange() {
   if (state) for (const pane of panes.values()) syncPaneBackground(pane, state);
 }, showSettings: () => settings.open("backgrounds"), hideSettings: () => settings.close() });
-const chromeControls = installChromeControls();
+const chromeControls = installChromeControls(animateSurface);
 
 // A webview that fails early fails silently, so anything that goes wrong goes
 // back to Go over a channel that does not depend on the runtime bridge working.
@@ -785,8 +796,6 @@ function apply(s) {
   if (!s) return;
   state = s;
   cell = { w: s.cellW || cell.w, h: s.cellH || cell.h };
-  prepareSidebarSizing(s);
-
   const isResizing = document.body.classList.contains("resizing");
   if (isResizing) {
     layoutStage(s);
@@ -869,34 +878,6 @@ function applyTheme(s) {
   // Include terminals kept alive in other sessions. Recoloring an existing
   // renderer preserves its buffer, selection, scrollback and input routing.
   for (const pane of panes.values()) syncPaneBackground(pane, s);
-}
-
-function finishSidebarSizing() {
-  clearTimeout(sidebarSizingTimer);
-  sidebarSizingTimer = 0;
-  document.body.classList.remove("sidebar-sizing");
-}
-
-function prepareSidebarSizing(s) {
-  const side = s.sidebar || {};
-  const previous = sidebarSizingTarget;
-  sidebarSizingTarget = { session: s.sessionID, tab: side.tab, open: side.open, width: side.w,
-    cols: s.cols, rows: s.rows, cellWidth: cell.w };
-  // Direct manipulation and session switches stay anchored. Only changing a
-  // tab's preferred width animates the shared edge of panel and terminals.
-  if (!previous || !side.open || !previous.open || previous.session !== s.sessionID ||
-      previous.cols !== s.cols || previous.rows !== s.rows || previous.cellWidth !== cell.w ||
-      document.body.classList.contains("resizing") || overview.active || prefersReducedMotion()) {
-    finishSidebarSizing();
-    return;
-  }
-  if (previous.tab === side.tab || previous.width === side.w) return;
-  clearTimeout(sidebarSizingTimer);
-  document.body.classList.add("sidebar-sizing");
-  // Establish the current rendered geometry before applying the new cell boxes.
-  // CSS retargets an interrupted resize from its displayed position.
-  void getComputedStyle(sidebar).width;
-  sidebarSizingTimer = setTimeout(finishSidebarSizing, motionPanel + 32);
 }
 
 // layoutStage keeps the two halves of the window exactly where Go put them:
@@ -2599,7 +2580,7 @@ function beginTileRename(id) {
 function closeTerminalFind(restoreFocus = true) {
   const pane = panes.get(findPaneID);
   pane?.cancelFind?.();
-  pane?.findBar?.remove();
+  if (pane?.findBar) retireSurface(pane.findBar);
   if (pane) { pane.findBar = null; pane.findNext = null; pane.cancelFind = null; pane.term.clearSelection(); }
   findPaneID = null;
   if (restoreFocus) pane?.term.focus();
@@ -2753,7 +2734,7 @@ function drawDividers(s) {
   }
   for (const [id, node] of dividerNodes) {
     if (seen.has(id)) continue;
-    node.remove();
+    retireSurface(node);
     dividerNodes.delete(id);
   }
 }
@@ -2858,22 +2839,12 @@ function dropZoneFor(box, x, y) {
   return edges.reduce((best, edge) => (edge[1] < best[1] ? edge : best))[0];
 }
 
-function stageOffset() {
-  const box = stage.getBoundingClientRect();
-  return { x: box.left, y: box.top };
-}
-
 function tileUnder(clientX, clientY) {
-  const origin = stageOffset();
-  const x = clientX - origin.x;
-  const y = clientY - origin.y;
-  for (const p of state?.panes || []) {
-    const box = tileBox(p);
-    if (x >= box.left && x < box.left + box.width && y >= box.top && y < box.top + box.height) {
-      return { pane: p, box, x, y };
-    }
-  }
-  return null;
+  const card = document.elementFromPoint(clientX, clientY)?.closest("#stage .card");
+  if (!card || card.inert) return null;
+  const pane = state?.panes.find(p => p.id === Number(card.dataset.id));
+  if (!pane) return null;
+  return { pane, box: card.getBoundingClientRect(), x: clientX, y: clientY };
 }
 
 function beginDrag(kind, e, payloadValue, label) {
@@ -2940,12 +2911,12 @@ function cancelDrag() {
   window.removeEventListener("pointerup", onDragEnd);
   window.removeEventListener("pointercancel", cancelDrag);
   hideGhost();
-  paint(dropLayer, "");
+  setHidden(dropLayer, true);
 }
 
 function paintDropZone() {
   if (!drag?.target || !drag.zone) {
-    paint(dropLayer, "");
+    setHidden(dropLayer, true);
     return;
   }
   const p = (state?.panes || []).find((pane) => pane.id === drag.target);
@@ -2964,11 +2935,16 @@ function paintDropZone() {
   // Saying where it will land beats making anyone infer it from a rectangle.
   const where = { left: "left of", right: "right of", up: "above", down: "below" }[drag.zone];
   const what = drag.kind === "tile" ? "move" : "open";
-  const html =
-    `<div class="drop-outline" style="left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px"></div>` +
-    `<div class="drop-half is-${drag.zone}" style="left:${half.left}px;top:${half.top}px;width:${half.width}px;height:${half.height}px">` +
-    `<span class="drop-label">${esc(what)} ${where} ${esc(p.label || p.title)}</span></div>`;
-  paint(dropLayer, html);
+  if (!dropLayer.firstElementChild) {
+    dropLayer.innerHTML = '<div class="drop-outline"></div><div class="drop-half"><span class="drop-label"></span></div>';
+  }
+  const outline = dropLayer.firstElementChild, area = dropLayer.lastElementChild;
+  for (const key of ["left", "top", "width", "height"]) {
+    setStyle(outline, key, px(box[key]));
+    setStyle(area, key, px(half[key]));
+  }
+  setText(area.firstElementChild, `${what} ${where} ${p.label || p.title}`);
+  setHidden(dropLayer, false);
 }
 
 let ghost = null;
@@ -2981,8 +2957,13 @@ function showGhost(label) {
 function moveGhost(x, y) {
   if (ghost) ghost.style.transform = `translate(${x + 14}px, ${y + 14}px)`;
 }
+function retireSurface(node) {
+  node.inert = true;
+  animateSurface(node, [{ opacity: getComputedStyle(node).opacity }, { opacity: 0 }], 120, () => node.remove());
+}
+
 function hideGhost() {
-  ghost?.remove();
+  if (ghost) retireSurface(ghost);
   ghost = null;
 }
 
@@ -3127,6 +3108,7 @@ function drawRail(s) {
     animateRailRow(row, false);
     markerChanged = true;
   }
+  const railPlacement = listPlacement(railList, animateListMove);
   let cursor = railMarker.nextElementSibling;
   (strip.items || []).forEach((item, i) => {
     while (cursor?.classList.contains("retiring")) cursor = cursor.nextElementSibling;
@@ -3188,13 +3170,14 @@ function drawRail(s) {
       close.setAttribute("aria-label", `Close ${item.name}`);
     }
     if (row !== cursor) {
-      railList.insertBefore(row, cursor);
+      railPlacement.insert(row, cursor);
       markerChanged = true;
     }
     if (created) railRowObserver.observe(row);
     cursor = row.nextElementSibling;
     if (created && revealNewRows) animateRailRow(row, true);
   });
+  railPlacement.finish();
   if (returnFocus) railList.querySelector(".rail-row.on")?.focus({ preventScroll: true });
   const activeRow = railList.querySelector(".rail-row.on");
   if (activeRow && activeRow.dataset.sessionId !== activeRailSession) {
@@ -3429,10 +3412,6 @@ function beginSessionRename(row) {
   field.addEventListener("blur", () => finish(true));
 }
 
-// One raised key that slides between the four faces of the panel. It sits
-// beside the tab strip rather than inside it: the strip is repainted whenever a
-// count beside a name changes, and a marker rebuilt with it would slide in from
-// the left edge every time one did.
 const tabMarker = document.createElement("span");
 tabMarker.className = "tab-marker";
 tabMarker.setAttribute("aria-hidden", "true");
@@ -3441,9 +3420,7 @@ tabRail.appendChild(tabMarker);
 function moveTabMarker() {
   const active = sideTabs.querySelector(".side-tab.on");
   if (!active) return;
-  // Offsets are measured from their offset parent's border edge and the marker
-  // from its padding edge, which is one border apart. Both axes, because a
-  // narrow panel stacks the four faces into two rows of two.
+  // The marker is positioned from the rail's padding edge.
   placeMarker(tabMarker, { width: active.offsetWidth, height: active.offsetHeight,
     x: active.offsetLeft - tabRail.clientLeft, y: active.offsetTop - tabRail.clientTop });
 }
@@ -3616,6 +3593,7 @@ function drawTiles(side, s) {
   paint(tileView.openers, "");
 
   const seen = new Set();
+  const tilePlacement = listPlacement(tileView.list, animateListMove);
   let cursor = tileView.list.firstElementChild;
   side.items.forEach((item, i) => {
     seen.add(item.id);
@@ -3626,27 +3604,38 @@ function drawTiles(side, s) {
       tileView.rows.set(item.id, row);
     }
     const open = expanded.has(item.id);
-    const opening = open && row.dataset.open !== "true";
+    const toggling = row.isConnected && open !== (row.dataset.open === "true");
+    const opening = toggling && open;
     const inputs = [i, item.id, item.n, item.kind, item.url, item.line, item.exited, item.exitCode,
       item.work, item.since, item.name, item.label, item.title, item.focused, item.accent,
-      item.icon, item.marked, item.bell, open, opening];
+      item.icon, item.marked, item.bell, open];
     if (open) {
       const children = item.children || [];
       inputs.push(item.age, item.dir, children.length);
       for (const child of children) inputs.push(child.depth, child.name, child.pid);
     }
     if (renderChanged(row, inputs)) {
+      const previousHeight = toggling ? row.getBoundingClientRect().height : 0;
+      const hadFocus = row.contains(document.activeElement);
       paint(row, tileRowHTML(item, i, opening));
+      if (toggling) {
+        animateSurface(row, [
+          { height: px(previousHeight), overflow: "clip" },
+          { height: px(row.scrollHeight), overflow: "clip" },
+        ], 180);
+        if (hadFocus) row.querySelector(".tile-row").focus({ preventScroll: true });
+      }
       row.dataset.open = String(open);
     }
-    if (row !== cursor) tileView.list.insertBefore(row, cursor);
+    if (row !== cursor) tilePlacement.insert(row, cursor);
     cursor = row.nextElementSibling;
   });
   for (const [id, row] of tileView.rows) {
     if (seen.has(id)) continue;
-    row.remove();
+    retireListItem(row);
     tileView.rows.delete(id);
   }
+  tilePlacement.finish();
 }
 
 // The headline is the whole reason the panel is worth its width. With four
@@ -4149,7 +4138,7 @@ function drawPalette(palette) {
   if (entering) input.focus({ preventScroll: true });
   const changed = renderChanged(panel, [palette.query, ...palette.items.flatMap(item => [item.label, item.group, item.hint, item.icon, item.accent, item.ready])]);
   if (changed) {
-    paint(list, paletteRowsHTML(palette));
+    if (paint(list, paletteRowsHTML(palette)) && !entering) animateSurface(list, [{ opacity: .72 }, { opacity: 1 }], 120);
     list.prepend(paletteMarker);
     const count = palette.items.length;
     panel.querySelector(".count").textContent = `${count} ${count === 1 ? "result" : "results"}`;
@@ -4570,6 +4559,14 @@ function focusedPane() {
 // Session coordinates are cells counted from the top left of the whole window,
 // which is where Go's layout starts — the stage's own offset is the padding.
 function toCell(e) {
+  const pane = paneAt(e);
+  if (pane) {
+    const box = panes.get(pane.id).card.getBoundingClientRect();
+    // The PTY already has its destination size while its frame is moving.
+    const col = Math.floor((e.clientX - box.left) / cell.w);
+    const row = Math.floor((e.clientY - box.top) / cell.h);
+    return { x: pane.x + Math.max(0, Math.min(col, pane.w - 1)), y: pane.y + Math.max(0, Math.min(row, pane.h - 1)) };
+  }
   const pad = state ? state.pad : 0;
   return {
     x: Math.floor((e.clientX - pad) / cell.w),
@@ -4977,8 +4974,9 @@ function syncBrowserSidebar(s) {
     let returnFocus = false;
     for (const [id, node] of browserTabNodes) if (!live.has(id)) {
       returnFocus ||= node.contains(document.activeElement);
-      node.remove(); browserTabNodes.delete(id);
+      retireListItem(node); browserTabNodes.delete(id);
     }
+    const tabPlacement = listPlacement(browserTabsEl, animateListMove);
     let cursor = browserTabsEl.firstElementChild;
     for (const t of tabs) {
       let node = browserTabNodes.get(t.id);
@@ -5000,9 +4998,10 @@ function syncBrowserSidebar(s) {
         marks.title = `${t.marks || 0} numbered elements`; setHidden(marks, !t.marks);
         node.lastElementChild.dataset.closeTab = t.id;
       }
-      if (node !== cursor) browserTabsEl.insertBefore(node, cursor);
+      if (node !== cursor) tabPlacement.insert(node, cursor);
       cursor = node.nextElementSibling;
     }
+    tabPlacement.finish();
     if (returnFocus) (browserTabNodes.get(activeTab)?.firstElementChild || create).focus({ preventScroll: true });
   }
 
@@ -5162,7 +5161,7 @@ appHost.innerHTML =
   `<button class="app-back side-icon" data-side-tab="tiles" aria-label="Back to sidebar" title="Back to sidebar">${chromeIcon("back")}</button>` +
   `<span class="app-heading">App Lab</span>` +
   `<span id="app-stream-status" class="app-stream-status" role="status" hidden></span>` +
-  `<button id="app-sessions-btn" class="app-tool" aria-expanded="false" title="Saved desktops">${chromeIcon("app")}<span>Sessions</span></button>` +
+  `<button id="app-sessions-btn" class="app-tool" aria-label="Saved desktops" aria-expanded="false" title="Saved desktops">${chromeIcon("app")}<span>Sessions</span></button>` +
   `<button id="app-expand-btn" class="app-tool app-square" aria-label="Expand App Lab" aria-pressed="false" title="Expand App Lab"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4"/></svg></button>` +
   `<button id="app-preview-btn" class="app-preview-toggle" aria-label="Pause preview" aria-pressed="false" title="Pause preview" hidden></button>` +
   `</header>` +
@@ -5731,8 +5730,9 @@ function syncAppSidebar(s) {
   let returnTabFocus = false;
   for (const [id, button] of appTabNodes) if (!live.has(id)) {
     returnTabFocus ||= button === document.activeElement;
-    button.remove(); appTabNodes.delete(id);
+    retireListItem(button); appTabNodes.delete(id);
   }
+  const tabPlacement = listPlacement(appTabsEl, animateListMove);
   let tabCursor = appTabsEl.firstElementChild;
   for (const app of apps) {
     let button = appTabNodes.get(app.id);
@@ -5749,9 +5749,10 @@ function syncAppSidebar(s) {
       button.querySelector(".app-tab-title").textContent = app.title || app.name || "App";
       setHidden(button.querySelector(".app-tab-closing"), !app.closing);
     }
-    if (button !== tabCursor) appTabsEl.insertBefore(button, tabCursor);
+    if (button !== tabCursor) tabPlacement.insert(button, tabCursor);
     tabCursor = button.nextElementSibling;
   }
+  tabPlacement.finish();
   if (returnTabFocus) (appTabNodes.get(activeApp) || appSessionsBtn).focus({ preventScroll: true });
   if (!activeApp) {
     paint(appBlank, `<div class="app-empty-art" aria-hidden="true"><span class="app-empty-window app-empty-window-back"></span><span class="app-empty-window"><i></i>${chromeIcon("app")}</span><svg class="app-empty-pointer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2 20 10l-8 3-4 8Z" stroke-linejoin="round"/></svg></div><h2>Your agent’s apps, live.</h2><p>Ask your agent to open a desktop or an app.<br>Click the preview to use it together.</p>`);
@@ -6694,7 +6695,7 @@ sideResize.addEventListener("keydown", (event) => {
 });
 sideResize.addEventListener("dblclick", event => {
   event.preventDefault();
-  send({ t: "sideWidth", x: 50 });
+  send({ t: "sideWidth", do: "reset" });
 });
 
 // ---------------------------------------------------------------------------

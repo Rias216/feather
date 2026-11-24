@@ -58,6 +58,7 @@ type Status struct {
 	Root     string
 	Branch   string
 	Head     string
+	Detached bool
 	Upstream string
 	Ahead    int
 	Behind   int
@@ -258,7 +259,8 @@ func branchLine(out *Status, rest string) {
 	key, value, _ := strings.Cut(rest, " ")
 	switch key {
 	case "head":
-		if value != "(detached)" {
+		out.Detached = value == "(detached)"
+		if !out.Detached {
 			out.Branch = value
 		}
 	case "oid":

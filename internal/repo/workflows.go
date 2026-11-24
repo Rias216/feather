@@ -3,16 +3,18 @@ package repo
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
 type Commit struct {
-	Hash    string `json:"hash"`
-	Short   string `json:"short"`
-	Subject string `json:"subject"`
-	Author  string `json:"author"`
-	Date    string `json:"date"`
-	Refs    string `json:"refs"`
+	Hash      string `json:"hash"`
+	Short     string `json:"short"`
+	Subject   string `json:"subject"`
+	Author    string `json:"author"`
+	Date      string `json:"date"`
+	Refs      string `json:"refs"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
 }
 
 type Stash struct {
@@ -31,7 +33,7 @@ func readHistory(ctx context.Context, root, path string) ([]Commit, bool, error)
 	if status.Head == "" {
 		return commits, false, nil
 	}
-	args := []string{"log", "-n", "101", "--date=iso-strict", "--format=%H%x00%h%x00%s%x00%an%x00%aI%x00%D"}
+	args := []string{"log", "-n", "101", "--date=iso-strict", "--format=%H%x00%h%x00%s%x00%an%x00%aI%x00%D%x00%ae"}
 	if path != "" {
 		args = append(args, "--follow", "HEAD", "--", path)
 	} else {
@@ -43,16 +45,32 @@ func readHistory(ctx context.Context, root, path string) ([]Commit, bool, error)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(result.data)), "\n") {
 		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\x00")
-		if len(fields) != 6 {
+		if len(fields) != 7 {
 			continue
 		}
-		commits = append(commits, Commit{Hash: fields[0], Short: fields[1], Subject: fields[2], Author: fields[3], Date: fields[4], Refs: fields[5]})
+		commits = append(commits, Commit{
+			Hash: fields[0], Short: fields[1], Subject: fields[2], Author: fields[3],
+			Date: fields[4], Refs: fields[5], AvatarURL: noreplyAvatar(fields[6]),
+		})
 	}
 	truncated := result.truncated || len(commits) > 100
 	if len(commits) > 100 {
 		commits = commits[:100]
 	}
 	return commits, truncated, nil
+}
+
+func noreplyAvatar(email string) string {
+	local, github := strings.CutSuffix(strings.ToLower(email), "@users.noreply.github.com")
+	id, login, found := strings.Cut(local, "+")
+	if !github || !found || login == "" {
+		return ""
+	}
+	account, err := strconv.ParseUint(id, 10, 64)
+	if err != nil || account == 0 {
+		return ""
+	}
+	return fmt.Sprintf("https://avatars.githubusercontent.com/u/%d?v=4", account)
 }
 
 func validObjectID(value string) bool {

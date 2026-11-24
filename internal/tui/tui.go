@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"image"
+	"os"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -66,6 +68,10 @@ func pump(term *uv.Terminal, screen *uv.TerminalScreen, sessions *core.Sessions,
 	throttle := time.NewTimer(time.Hour)
 	defer throttle.Stop()
 
+	var motion *chromeMotion
+	if os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && terminalAnimationsEnabled() {
+		motion = &chromeMotion{cells: make(map[image.Point]*inkTransition)}
+	}
 	lastDraw := time.Now().Add(-frame)
 	for !sessions.Quitting() {
 		// The session on screen can change under this loop, so it is read
@@ -73,11 +79,14 @@ func pump(term *uv.Terminal, screen *uv.TerminalScreen, sessions *core.Sessions,
 		session := sessions.Active()
 		if session.Dirty {
 			if waited := time.Since(lastDraw); waited >= frame {
-				if err := draw(screen, session); err != nil {
+				if err := draw(screen, session, motion); err != nil {
 					return err
 				}
 				session.Dirty = false
 				lastDraw = time.Now()
+				if motion != nil && motion.moving {
+					throttle.Reset(time.Second / 30)
+				}
 			} else {
 				// Still dirty but drawn very recently: come back when the frame
 				// is up, rather than spinning.
@@ -86,7 +95,7 @@ func pump(term *uv.Terminal, screen *uv.TerminalScreen, sessions *core.Sessions,
 		}
 
 		var waking <-chan time.Time
-		if session.Dirty {
+		if session.Dirty || (motion != nil && motion.moving) {
 			waking = throttle.C
 		}
 
@@ -103,6 +112,7 @@ func pump(term *uv.Terminal, screen *uv.TerminalScreen, sessions *core.Sessions,
 		case <-beat.C:
 			sessions.Tick()
 		case <-waking:
+			session.Dirty = true
 		}
 
 		// Take whatever else is already waiting, so one draw covers it all.
@@ -150,8 +160,14 @@ func handle(sessions *core.Sessions, screen *uv.TerminalScreen, event uv.Event) 
 	}
 }
 
-func draw(screen *uv.TerminalScreen, session *core.Session) error {
-	cursor, show := Draw(screen, session)
+func draw(screen *uv.TerminalScreen, session *core.Session, motion *chromeMotion) error {
+	var cursor image.Point
+	var show bool
+	if motion == nil {
+		cursor, show = Draw(screen, session)
+	} else {
+		cursor, show = motion.draw(screen, session)
+	}
 	if show {
 		screen.SetCursorPosition(cursor.X, cursor.Y)
 		screen.ShowCursor()

@@ -216,6 +216,70 @@ func githubGet(ctx context.Context, endpoint, token string, target any) error {
 	return nil
 }
 
+type githubCommitAvatar struct {
+	Hash   string `json:"sha"`
+	Author struct {
+		AvatarURL string `json:"avatar_url"`
+	} `json:"author"`
+}
+
+func (commit githubCommitAvatar) avatarURL() string {
+	avatar, err := url.Parse(commit.Author.AvatarURL)
+	if err != nil || avatar.Scheme != "https" || avatar.User != nil ||
+		!(avatar.Host == "avatars.githubusercontent.com" || avatar.Host == "github.com" && strings.HasPrefix(avatar.Path, "/images/")) {
+		return ""
+	}
+	return avatar.String()
+}
+
+func readCommitAvatar(ctx context.Context, root, hash, remote string) (string, error) {
+	if !validObjectID(hash) {
+		return "", fmt.Errorf("select a commit from history")
+	}
+	repository, err := hostingRepository(ctx, root, remote)
+	if err != nil || !repository.Supported {
+		return "", err
+	}
+	var commit githubCommitAvatar
+	if err := githubGet(ctx, "/repos/"+repository.Name+"/commits/"+hash, githubToken(ctx, root), &commit); err != nil {
+		return "", err
+	}
+	return commit.avatarURL(), nil
+}
+
+func readHistoryAvatars(ctx context.Context, root, hash, path, remote string) (map[string]string, error) {
+	if !validObjectID(hash) {
+		return nil, fmt.Errorf("select a commit from history")
+	}
+	repository, err := hostingRepository(ctx, root, remote)
+	if err != nil || !repository.Supported {
+		return nil, err
+	}
+	base := "/repos/" + repository.Name + "/commits?"
+	params := url.Values{"sha": {hash}, "per_page": {"100"}}
+	if path != "" {
+		params.Set("path", path)
+	}
+	token := githubToken(ctx, root)
+	var commits []githubCommitAvatar
+	if err = githubGet(ctx, base+params.Encode(), token, &commits); err != nil {
+		// A local tip may not have been pushed yet. Read the tracked branch
+		// when it belongs to this remote, or use the remote's default branch.
+		params.Del("sha")
+		if branch, ok := strings.CutPrefix(readContext(ctx, root, false).Upstream, repository.Remote+"/"); ok {
+			params.Set("sha", branch)
+		}
+		if err = githubGet(ctx, base+params.Encode(), token, &commits); err != nil {
+			return nil, err
+		}
+	}
+	avatars := make(map[string]string, len(commits))
+	for _, commit := range commits {
+		avatars[commit.Hash] = commit.avatarURL()
+	}
+	return avatars, nil
+}
+
 type githubIssue struct {
 	Number      int                      `json:"number"`
 	Title       string                   `json:"title"`

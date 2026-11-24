@@ -54,7 +54,7 @@ body.terminal-menu-background-enabled :is(#sidebar, #status) { background: color
 }
 .background-option:hover { border-color: var(--line-bright); color: var(--text); }
 .background-option[aria-pressed="true"] { border-color: var(--accent); color: var(--text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent); }
-.background-option[aria-pressed="true"]::after { content: "✓"; position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--bg); background: var(--accent); font: 600 11px var(--ui); }
+.background-option::after { opacity: 0; scale: .8; transition: opacity var(--quick), scale var(--reveal); content: "✓"; position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--bg); background: var(--accent); font: 600 11px var(--ui); }
 .background-thumb { position: relative; display: block; height: 72px; overflow: hidden; border-radius: 5px; background: var(--terminal-bg, var(--bg)); }
 .background-thumb img { width: 100%; height: 100%; object-fit: cover; opacity: .65; }
 .background-thumb::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent, color-mix(in srgb, var(--terminal-bg) 55%, transparent)); }
@@ -109,3 +109,12 @@ body.terminal-menu-background-enabled :is(#sidebar, #status) { background: color
 .background-selects label { color: var(--muted); font-size: 11px; }
 .background-selects select { display: block; margin-top: 5px; }
 .background-option:disabled { opacity: .45; cursor: default; }
+
+.background-option[aria-pressed="true"]::after { opacity: 1; scale: 1; }
+
+.terminal-art {
+  transition: background-image var(--reveal), background-position var(--reveal), opacity var(--quick), filter var(--quick);
+}
+.terminal-menu-backdrop { transition: opacity var(--quick), filter var(--quick), display var(--quick) allow-discrete; }
+.terminal-menu-backdrop[hidden] { opacity: 0; }
+@starting-style { .terminal-menu-backdrop:not([hidden]) { opacity: 0; } }

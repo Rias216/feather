@@ -44,16 +44,18 @@ type Branch struct {
 }
 
 type Result struct {
-	Diff      string
-	PatchID   string
-	Truncated bool
-	Branches  []Branch
-	Commits   []Commit
-	Stashes   []Stash
-	Remotes   []string
-	Output    string
-	Status    *Status
-	Hosting   *HostingResult
+	Diff       string
+	PatchID    string
+	Truncated  bool
+	Branches   []Branch
+	Commits    []Commit
+	Stashes    []Stash
+	Remotes    []string
+	AvatarURL  string
+	AvatarURLs map[string]string
+	Output     string
+	Status     *Status
+	Hosting    *HostingResult
 }
 
 // Same root.
@@ -117,6 +119,12 @@ func Execute(parent context.Context, root string, request Request) (result Resul
 		return result, err
 	case "commit-show":
 		return readCommit(ctx, root, request.Text)
+	case "commit-avatar":
+		result.AvatarURL, err = readCommitAvatar(ctx, root, request.Text, request.Remote)
+		return result, err
+	case "history-avatars":
+		result.AvatarURLs, err = readHistoryAvatars(ctx, root, request.Text, path, request.Remote)
+		return result, err
 	case "stashes":
 		result.Stashes, err = readStashes(ctx, root)
 		return result, err

@@ -1,3 +1,5 @@
+import { afterHidden, listPlacement, retireListItem } from "/motion.js";
+
 const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 
 const iconPaths = {
@@ -10,6 +12,7 @@ const iconPaths = {
   check: '<path d="m3 8 3 3 7-7"/>',
   down: '<path d="m5 6 3 3 3-3"/>',
   search: '<circle cx="6.5" cy="6.5" r="4"/><path d="m10 10 3.5 3.5"/>',
+  sort: '<path d="M3 4h10M3 8h7M3 12h4"/>',
   fold: '<path d="M2.5 8h11M6 4.5 8 2.5l2 2M6 11.5l2 2 2-2"/>',
   unfold: '<path d="M2.5 8h11M6 4 8 2l2 2M6 12l2 2 2-2"/>',
   wrap: '<path d="M3 4.5h10M3 11.5h2M3 8h7.5a1.75 1.75 0 0 1 0 3.5H7.5m0 0 1.75-1.75M7.5 11.5l1.75 1.75"/>',
@@ -22,10 +25,16 @@ const iconPaths = {
   external: '<path d="M9 2h5v5m0-5L7 9M7 3H3v10h10V9"/>',
   back: '<path d="m6 3-5 5 5 5M1 8h13"/>',
   copy: '<rect x="5" y="5" width="8" height="9" rx="1"/><path d="M10 5V2H2v9h3"/>',
+  edit: '<path d="m10.8 2.8 2.4 2.4-6.8 6.9-3.3.9.8-3.4 6.9-6.8Zm-1.5 1.5 2.4 2.4"/>',
+  rename: '<path d="M2.5 5h10m-2.5-2.5L12.5 5 10 7.5m3.5 3.5h-10M6 8.5 3.5 11 6 13.5"/>',
 };
 
 function gitIcon(name) {
   return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name] || ""}</svg>`;
+}
+
+function workspaceStateHTML(icon, heading, note = "", action = "", label = "") {
+  return `<div class="git-reader-empty">${gitIcon(icon)}<h3>${escapeHTML(heading)}</h3>${note ? `<p>${escapeHTML(note)}</p>` : ""}${action ? `<button type="button" class="git-reader-action" data-git-action="${action}">${label}</button>` : ""}</div>`;
 }
 
 function repositoryKey(repo) {
@@ -144,20 +153,48 @@ function diffStats(diff) {
   return stats;
 }
 
-function commitDiffHTML(diff) {
-  const patches = String(diff || "").split(/(?=^diff --git )/m).filter(part => part.startsWith("diff --git "));
-  const header = String(diff || "").split(/^diff --git /m)[0];
+function parseCommitDiff(diff) {
+  const [header, ...patches] = diff.split(/(?=^diff --git )/m);
+  if (header.startsWith("diff --git ")) patches.unshift(header);
   const message = [...header.matchAll(/^    (.*)$/gm)].map(match => match[1]).slice(1).join("\n").trim();
-  const description = message ? `<p class="git-commit-description">${escapeHTML(message)}</p>` : "";
-  if (!patches.length) return description + '<p class="git-review-note">No file changes in this commit.</p>';
-  return description + `<p class="git-commit-files-label">${patches.length} changed file${patches.length === 1 ? "" : "s"}</p>` + patches.map(patch => {
-    const headers = [...patch.matchAll(/^(?:\+\+\+|---) (.+)$/gm)].map(match => match[1]).filter(path => path !== "/dev/null");
-    let path = headers.at(-1) || patch.split("\n")[0].replace(/^diff --git .*? b\//, "");
-    if (path.startsWith('"')) { try { path = JSON.parse(path); } catch {} }
-    path = path.replace(/^[ab]\//, "");
-    const stats = diffStats(patch);
-    return `<details class="git-commit-file"><summary><span class="git-commit-file-path" title="${escapeHTML(path)}">${escapeHTML(path)}</span>${lineStatsHTML(null, false, stats)}</summary><div class="git-review-body">${reviewDiffHTML(patch, path)}</div></details>`;
-  }).join("");
+  const files = patches.map(patch => {
+    const metadata = patch.split(/^@@ /m, 1)[0];
+    const oldPath = /^--- (.+)$/m.exec(metadata)?.[1];
+    const newPath = /^\+\+\+ (.+)$/m.exec(metadata)?.[1];
+    const renamed = /^rename to (.+)$/m.exec(metadata)?.[1];
+    const copied = /^copy to (.+)$/m.exec(metadata)?.[1];
+    const header = patch.split("\n", 1)[0];
+    const samePath = /^diff --git a\/(.*) b\/\1$/.exec(header);
+    const pair = /^diff --git ("(?:\\.|[^"\\])*"|a\/.*?) ("(?:\\.|[^"\\])*"|b\/.*)$/.exec(header);
+    const path = renamed || copied || (newPath && newPath !== "/dev/null" ? newPath : oldPath) ||
+      (samePath ? `b/${samePath[1]}` : pair?.[2]) || header.slice("diff --git ".length);
+    let decoded = path.replace(/\t$/, "");
+    if (decoded.startsWith('"')) { try { decoded = JSON.parse(decoded); } catch {} }
+    const code = renamed ? "R" : copied ? "C" : /^new file mode /m.test(metadata) || oldPath === "/dev/null" ? "A" :
+      /^deleted file mode /m.test(metadata) || newPath === "/dev/null" ? "D" : "M";
+    return { patch, path: renamed || copied ? decoded : decoded.replace(/^[ab]\//, ""), code, stats: diffStats(patch) };
+  });
+  return { message, files };
+}
+
+function commitRefsHTML(value, limit = Infinity) {
+  if (!value) return "";
+  const refs = value.split(", ");
+  const remaining = refs.length - limit;
+  return `<span class="git-commit-refs" title="${escapeHTML(value)}">${refs.slice(0, limit).map(ref => {
+    const head = ref.startsWith("HEAD -> ");
+    return `<span class="git-commit-ref${head ? " is-head" : ""}">${escapeHTML(head ? ref.slice(8) : ref)}</span>`;
+  }).join("")}${remaining > 0 ? `<span class="git-commit-ref" aria-label="${remaining} more references">+${remaining}</span>` : ""}</span>`;
+}
+
+function commitFileStatusHTML(code) {
+  const [icon, label] = { A: ["plus", "Added"], D: ["minus", "Deleted"], R: ["rename", "Renamed"], C: ["copy", "Copied"], M: ["edit", "Modified"] }[code];
+  return `<span class="git-commit-file-status ${statusTone(code)}" role="img" aria-label="${label}" title="${label}">${gitIcon(icon)}</span>`;
+}
+
+function commitAvatarHTML(commit, compact = false) {
+  const initials = (commit.author.trim() || "?").split(/\s+/).slice(0, 2).map(part => [...part][0]).join("").toLocaleUpperCase();
+  return `<span class="git-commit-avatar${compact ? " is-compact" : ""}" aria-hidden="true">${escapeHTML(initials)}<img alt="" referrerpolicy="no-referrer"${compact ? ' loading="lazy"' : ""} data-avatar-hash="${escapeHTML(commit.hash)}" data-avatar-fallback="${escapeHTML(commit.avatarUrl)}"></span>`;
 }
 
 // The three answers to "which changes am I reading?". Git has more, but every
@@ -165,7 +202,8 @@ function commitDiffHTML(diff) {
 const reviewScopes = { uncommitted: "Uncommitted", unstaged: "Unstaged", staged: "Staged" };
 const gitSections = { changes: "Changes", history: "History", issues: "Issues", "pull-requests": "Pull requests", runs: "Checks", repository: "Repository" };
 const sectionIcons = { changes: "files", history: "history", issues: "issue", "pull-requests": "pull", runs: "checks" };
-const readOnlyActions = new Set(["diff", "branches", "history", "commit-show", "stashes", "stash-show", "remotes", "hosting", "issues", "pull-requests", "runs", "issue", "pull-request", "comments"]);
+const avatarActions = new Set(["commit-avatar", "history-avatars"]);
+const readOnlyActions = new Set(["diff", "branches", "history", "commit-show", ...avatarActions, "stashes", "stash-show", "remotes", "hosting", "issues", "pull-requests", "runs", "issue", "pull-request", "comments"]);
 
 function relativeTime(value) {
   const elapsed = Math.max(0, Date.now() - Date.parse(value));
@@ -232,7 +270,7 @@ function markdownHTML(value) {
   return blocks.join("");
 }
 
-export function createGitPanel({ send, openURL = url => window.open(url, "_blank", "noopener,noreferrer"), onModal = () => {}, animate = (_node, _frames, _duration, done) => done?.() }) {
+export function createGitPanel({ animateMove = () => {}, send, openURL = url => window.open(url, "_blank", "noopener,noreferrer"), onModal = () => {}, animate = (_node, _frames, _duration, done) => done?.() }) {
   let repo = null;
   let side = null;
   let key = "";
@@ -254,6 +292,9 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
   const hosted = new Map();
   let history = null;
   let historyPath = "";
+  let historyWrapLines = true;
+  const historyAvatars = new Map();
+  let avatarLookup = null;
   let filePreview = null;
   let fileWrapLines = false;
   let readerFocused = false;
@@ -280,42 +321,42 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
   const fileSnapshots = new WeakMap();
   const dockInset = 10;
   let dockPosition = null;
-  let pickerCloseTimer;
+  let pickerHoverTimer;
 
   function positionFilePicker() {
     const { filePicker, listColumn, workbench } = view;
-    const workbenchWidth = workbench.clientWidth, dockLeft = filePicker.offsetLeft;
-    filePicker.style.setProperty("--git-bauble-room", `${workbenchWidth - 2 * dockInset}px`);
-    filePicker.style.setProperty("--git-bauble-right-room", `${workbenchWidth - dockLeft - dockInset}px`);
-    if (!view.pickerMode) return;
-
-    const gap = 6;
-    const workbenchHeight = workbench.clientHeight;
-    const dockTop = filePicker.offsetTop, dockBottom = dockTop + filePicker.offsetHeight;
-    const above = dockTop - gap - dockInset;
-    const below = workbenchHeight - dockBottom - gap - dockInset;
-    const opensBelow = below > above;
+    const { clientWidth, clientHeight } = workbench;
+    const dockLeft = filePicker.offsetLeft, dockTop = filePicker.offsetTop;
+    const tabHeight = filePicker.offsetHeight, panelWidth = listColumn.offsetWidth;
+    const above = dockTop - dockInset;
+    const below = clientHeight - dockTop - tabHeight - dockInset;
     const available = Math.max(above, below);
     // A clicked picker can use the whole reader when neither side has room.
     const overlay = available < 144 && view.pickerMode === "open";
-    const height = overlay ? workbenchHeight - 2 * dockInset : available;
-    const left = Math.max(dockInset, Math.min(dockLeft, workbenchWidth - listColumn.offsetWidth - dockInset));
-    const originX = dockLeft + filePicker.offsetWidth / 2 - left;
+    const opensBelow = overlay || below > above;
+    const tabTop = overlay ? dockInset : dockTop;
+    const height = overlay ? clientHeight - 2 * dockInset - tabHeight : available;
+    const left = Math.max(dockInset, Math.min(dockLeft, clientWidth - panelWidth - dockInset));
+    const clipLeft = Math.max(0, dockLeft - left);
+    const clipRight = Math.max(0, panelWidth - clipLeft - filePicker.offsetWidth);
 
-    listColumn.style.left = `${left}px`;
-    listColumn.style.top = overlay ? `${dockInset}px` : opensBelow ? `${dockBottom + gap}px` : "auto";
-    listColumn.style.bottom = overlay || opensBelow ? "auto" : `${workbenchHeight - dockTop + gap}px`;
-    listColumn.style.maxHeight = `${Math.max(0, height)}px`;
-    listColumn.style.setProperty("--git-picker-origin", `${originX}px ${overlay ? "center" : opensBelow ? "top" : "bottom"}`);
-    listColumn.style.setProperty("--git-picker-offset", overlay ? "0px" : opensBelow ? "-5px" : "5px");
+    workbench.classList.toggle("git-picker-below", opensBelow);
+    filePicker.style.setProperty("--git-tab-left", `${left - dockLeft}px`);
+    filePicker.style.setProperty("--git-tab-top", `${tabTop - dockTop}px`);
+    filePicker.style.setProperty("--git-tab-width", `${panelWidth}px`);
+    listColumn.style.setProperty("--git-picker-left", `${left}px`);
+    listColumn.style.setProperty("--git-picker-top", opensBelow ? `${tabTop + tabHeight}px` : "auto");
+    listColumn.style.setProperty("--git-picker-bottom", opensBelow ? "auto" : `${clientHeight - tabTop}px`);
+    listColumn.style.setProperty("--git-picker-max-height", `${Math.max(0, height)}px`);
+    listColumn.style.setProperty("--git-picker-clip", `inset(${opensBelow ? "0%" : "100%"} ${clipRight}px ${opensBelow ? "100%" : "0%"} ${clipLeft}px)`);
     listColumn.classList.toggle("is-compact", height < 184);
   }
 
   function bindChangeDock() {
-    const { filePicker, local, workbench } = view;
+    const { filePicker, listColumn, local, workbench } = view;
     const bauble = filePicker.firstElementChild;
     let maxLeft = dockInset, maxTop = dockInset;
-    let gesture, moved = false;
+    let gesture, moved = false, previewArmed = false;
 
     function placeDock(left, top) {
       filePicker.style.left = `${Math.max(dockInset, Math.min(left, maxLeft))}px`;
@@ -336,14 +377,20 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
 
     filePicker.addEventListener("pointerdown", event => {
       if (event.button !== 0 || gesture) return;
+      clearTimeout(pickerHoverTimer);
       moved = false;
       const rect = filePicker.getBoundingClientRect();
-      const grip = event.clientX - rect.left;
-      const shift = grip < 0 || grip > rect.width ? grip - rect.width / 2 : 0;
-      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, left: filePicker.offsetLeft + shift, top: filePicker.offsetTop };
+      const x = event.clientX - rect.left, y = event.clientY - rect.top;
+      const shiftX = x < 0 || x > rect.width ? x - rect.width / 2 : 0;
+      const shiftY = y < 0 || y > rect.height ? y - rect.height / 2 : 0;
+      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, left: filePicker.offsetLeft + shiftX, top: filePicker.offsetTop + shiftY };
       filePicker.setPointerCapture(event.pointerId);
     });
     filePicker.addEventListener("pointermove", event => {
+      if (!gesture && !event.buttons && event.pointerType === "mouse" && previewArmed) {
+        previewArmed = false;
+        if (!view.pickerMode) openFilePicker("preview");
+      }
       if (gesture?.id !== event.pointerId) return;
       const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
       if (!moved && Math.hypot(dx, dy) < 4) return;
@@ -362,11 +409,11 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
         dockPosition = { left: filePicker.offsetLeft, top: filePicker.offsetTop };
         positionFilePicker();
         animate(bauble, [
-          { scale: "1.06 .96" },
-          { scale: ".95 1.05", offset: .3 },
-          { scale: "1.02 .99", offset: .65 },
+          { scale: "1.05 .97" },
+          { scale: ".97 1.035", offset: .35 },
+          { scale: "1.012 .995", offset: .7 },
           { scale: "1" },
-        ], 310);
+        ], 225);
       }
     });
     filePicker.addEventListener("keydown", event => {
@@ -387,30 +434,42 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       positionFilePicker();
     });
 
-    function schedulePreviewClose(event) {
-      if (event.pointerType !== "mouse" || view.pickerMode !== "preview") return;
-      clearTimeout(pickerCloseTimer);
-      pickerCloseTimer = setTimeout(() => {
-        if (view?.pickerMode === "preview") closeFilePicker();
-      }, 220);
+    function leavePreview(event) {
+      if (event.pointerType !== "mouse") return;
+      clearTimeout(pickerHoverTimer);
+      if (view.pickerMode !== "preview" || filePicker.contains(event.relatedTarget) || listColumn.contains(event.relatedTarget)) return;
+      pickerHoverTimer = setTimeout(() => {
+        if (view.pickerMode === "preview" && !filePicker.matches(":hover") && !listColumn.matches(":hover")) {
+          closeFilePicker(local.contains(document.activeElement));
+        }
+      }, 45);
     }
 
     filePicker.addEventListener("pointerenter", event => {
       if (event.pointerType !== "mouse" || gesture) return;
-      clearTimeout(pickerCloseTimer);
-      if (!view.pickerMode) openFilePicker("preview");
+      clearTimeout(pickerHoverTimer);
+      // A moving tab can cross a stationary cursor while folding closed.
+      previewArmed = true;
     });
     filePicker.addEventListener("click", event => {
       if (event.detail > 0 && moved) return;
       if (view.pickerMode === "open") closeFilePicker(true);
       else openFilePicker();
     });
-    filePicker.addEventListener("pointerleave", schedulePreviewClose);
-    local.addEventListener("pointerenter", () => clearTimeout(pickerCloseTimer));
-    local.addEventListener("pointerleave", schedulePreviewClose);
-    const keepOpen = () => { if (view.pickerMode === "preview") view.pickerMode = "open"; };
-    local.addEventListener("pointerdown", keepOpen);
-    local.addEventListener("focusin", keepOpen);
+    filePicker.addEventListener("pointerleave", event => {
+      previewArmed = false;
+      leavePreview(event);
+    });
+    listColumn.addEventListener("pointerenter", () => clearTimeout(pickerHoverTimer));
+    listColumn.addEventListener("pointerleave", leavePreview);
+    const pinPreview = () => { if (view.pickerMode === "preview") view.pickerMode = "open"; };
+    local.addEventListener("pointerdown", event => {
+      if (event.target.closest("button:not(.git-file-open), input, textarea")) pinPreview();
+    });
+    local.addEventListener("focusin", event => {
+      if (event.target.matches(":focus-visible")) pinPreview();
+    });
+    local.addEventListener("keydown", pinPreview);
 
     const observer = new ResizeObserver(layoutDock);
     observer.observe(workbench);
@@ -418,7 +477,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
   }
 
   function closeFilePicker(restoreFocus = false) {
-    clearTimeout(pickerCloseTimer);
+    clearTimeout(pickerHoverTimer);
     if (!view?.pickerMode) return;
     view.pickerMode = "";
     view.filePicker.setAttribute("aria-expanded", "false");
@@ -428,7 +487,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
 
   function openFilePicker(mode = "open") {
     if (!view?.filePicker.offsetWidth) return;
-    clearTimeout(pickerCloseTimer);
+    clearTimeout(pickerHoverTimer);
     view.pickerMode = mode;
     positionFilePicker();
     view.local.inert = false;
@@ -437,7 +496,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
   }
 
   function dismissFilePicker(target) {
-    if (!view || view.local.contains(target) || view.filePicker.contains(target) || dialog?.backdrop.contains(target)) return;
+    if (!view || view.listColumn.contains(target) || view.filePicker.contains(target) || dialog?.backdrop.contains(target)) return;
     closeFilePicker();
   }
 
@@ -523,17 +582,18 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
   }
 
   function mount(nextHost) {
-    clearTimeout(pickerCloseTimer);
+    clearTimeout(pickerHoverTimer);
     view?.pickerObserver.disconnect();
     host = nextHost;
     host.innerHTML = `<section class="git-panel" data-git-ui aria-label="Git workspace">
       <header class="git-workspace-head">
-        <nav class="git-workspace-nav" role="tablist" aria-label="Git views">${Object.entries(gitSections).filter(([value]) => value !== "repository").map(([value, label]) => `<button type="button" role="tab" id="git-tab-${value}" data-git-section="${value}" aria-label="${label}" title="${label}" aria-controls="git-view-${["issues", "pull-requests", "runs"].includes(value) ? "hosted" : value}" aria-selected="${section === value}"${!["changes", "history", section].includes(value) ? " hidden" : ""} tabindex="${section === value ? 0 : -1}">${gitIcon(sectionIcons[value])}<span>${label}</span><i class="git-nav-count" hidden></i></button>`).join("")}</nav>
+        <nav class="git-workspace-nav" role="tablist" aria-label="Git views">${Object.entries(gitSections).filter(([value]) => value !== "repository").map(([value, label]) => `<button type="button" role="tab" id="git-tab-${value}" data-git-section="${value}" aria-label="${label}" title="${label}" aria-controls="git-view-${["issues", "pull-requests", "runs"].includes(value) ? "hosted" : value}" aria-selected="${section === value}" tabindex="${section === value ? 0 : -1}">${gitIcon(sectionIcons[value])}<span class="git-tab-label">${label}</span>${value === "pull-requests" ? '<span class="git-tab-short">PRs</span>' : ""}<i class="git-nav-count" hidden></i></button>`).join("")}</nav>
         <div class="git-repo-tools">
           <button type="button" class="git-branch" data-git-action="branches" aria-haspopup="dialog" aria-expanded="false">${gitIcon("branch")}<span></span>${gitIcon("down")}</button>
           <div class="git-header-actions"><button type="button" class="git-sync-primary" data-git-action="push">Push</button><button type="button" class="side-icon" data-git-action="tools" title="Repository actions" aria-label="Repository actions" aria-haspopup="menu" aria-expanded="false">${gitIcon("more")}</button></div>
         </div>
       </header>
+      <div class="git-unavailable" role="status" hidden></div>
       <div class="git-empty" role="status"><span></span><button type="button" class="git-reader-action" data-git-action="refresh" hidden>Retry</button></div>
       <div class="git-workbench">
       <button type="button" class="git-file-picker" aria-label="Changed files" aria-expanded="false" aria-controls="git-view-changes" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Home" title="Changed files · Drag or use arrow keys to move · Home to reset">
@@ -541,7 +601,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       </button><div class="git-list-column">
       <div class="git-local-view" id="git-view-changes" role="tabpanel" aria-labelledby="git-tab-changes" inert>
       <div class="git-repo">
-        <div class="git-file-toolbar"><label class="git-search-field">${gitIcon("search")}<input class="git-filter" type="search" placeholder="Filter files…" aria-label="Filter changed files" autocomplete="off" spellcheck="false"></label><button type="button" class="git-sort" data-git-action="sort" aria-label="Sort changed files: ${sortLabels[sort]}" aria-haspopup="menu" aria-expanded="false" title="${importanceHint}"><span>${sortLabels[sort]}</span>${gitIcon("down")}</button><button type="button" class="side-icon" data-git-action="refresh" title="Refresh Git status" aria-label="Refresh Git status">${gitIcon("refresh")}</button><button type="button" class="side-icon git-picker-close" title="Close changed files" aria-label="Close changed files">${gitIcon("close")}</button></div>
+        <div class="git-file-toolbar"><label class="git-search-field">${gitIcon("search")}<input class="git-filter" type="search" placeholder="Filter…" aria-label="Filter changed files" autocomplete="off" spellcheck="false"></label><button type="button" class="git-sort" data-git-action="sort" aria-label="Sort changed files: ${sortLabels[sort]}" aria-haspopup="menu" aria-expanded="false" title="${importanceHint}"><span>${sortLabels[sort]}</span>${gitIcon("down")}${gitIcon("sort")}</button><button type="button" class="side-icon" data-git-action="refresh" title="Refresh Git status" aria-label="Refresh Git status">${gitIcon("refresh")}</button><button type="button" class="side-icon git-picker-close" title="Close changed files" aria-label="Close changed files">${gitIcon("close")}</button></div>
         <div class="git-files-scroll" aria-label="Changed files">
         <p class="git-filter-empty" hidden>No files match your search.</p>
         <section class="git-file-group git-staged"><div class="git-group-head"><button type="button" class="git-group-toggle" data-group="staged" aria-expanded="true" aria-controls="git-staged-files">${gitIcon("down")}Staged <i></i></button><button type="button" data-git-action="unstage-all">Unstage all</button></div><div class="git-file-list" id="git-staged-files"></div></section>
@@ -552,12 +612,12 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       </div></div>
       <section class="git-history-view" id="git-view-history" role="tabpanel" aria-labelledby="git-tab-history" hidden>
         <div class="git-history-scope" hidden>${gitIcon("files")}<span></span><button type="button" title="Show all commits" aria-label="Show all commits">${gitIcon("close")}</button></div>
-        <div class="git-file-toolbar"><label class="git-search-field">${gitIcon("search")}<input class="git-history-filter" type="search" placeholder="Find a commit…" aria-label="Filter recent commits" autocomplete="off" spellcheck="false"></label><button type="button" class="side-icon" data-git-action="history-refresh" title="Refresh history" aria-label="Refresh history">${gitIcon("refresh")}</button></div>
+        <div class="git-file-toolbar"><label class="git-search-field">${gitIcon("search")}<input class="git-history-filter" type="search" placeholder="Find…" aria-label="Filter recent commits" autocomplete="off" spellcheck="false"></label><button type="button" class="side-icon" data-git-action="history-refresh" title="Refresh history" aria-label="Refresh history">${gitIcon("refresh")}</button></div>
         <div class="git-history-list" aria-label="Recent commits"></div><p class="git-history-note" role="status" aria-live="polite"></p>
       </section>
       <section class="git-hosted-view" id="git-view-hosted" role="tabpanel" hidden>
-        <div class="git-hosted-heading" hidden><b></b></div>
         <form class="git-hosted-search"><label class="git-search-field">${gitIcon("search")}<input type="search" maxlength="256" aria-label="Search GitHub" placeholder="Search…"><button type="submit" title="Search" aria-label="Search">${gitIcon("check")}</button></label><select class="git-hosted-state" aria-label="Filter by state"></select><button type="button" class="git-new-item side-icon" hidden></button></form>
+        <div class="git-hosted-empty" aria-live="polite" hidden></div>
         <div class="git-hosted-list" role="listbox" aria-label="Repository work"></div><div class="git-hosted-foot"><p class="git-hosted-status" role="status" aria-live="polite"></p><button type="button" class="git-load-more" hidden>Load more</button></div>
       </section>
       <section class="git-repository-view" id="git-view-repository" aria-label="Repository settings" hidden></section>
@@ -567,7 +627,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     const panel = host.querySelector(".git-panel");
     const query = (selector) => panel.querySelector(selector);
     view = {
-      panel, empty: query(".git-empty"), repo: query(".git-repo"),
+      panel, unavailable: query(".git-unavailable"), empty: query(".git-empty"), repo: query(".git-repo"),
       branch: query(".git-branch"), branchName: query(".git-branch span"),
       clean: query(".git-clean"), limit: query(".git-limit"), input: query(".git-commit-input"),
       form: query(".git-commit-form"),
@@ -589,6 +649,12 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     query(".git-history-scope button").addEventListener("click", () => openHistory(""));
     view.reader.addEventListener("scroll", event => {
       if (event.target.matches(".git-reader-scroll") && view.hunks.length) syncHunkPosition();
+    }, true);
+    panel.addEventListener("load", event => {
+      if (event.target.matches(".git-commit-avatar img")) event.target.classList.add("is-loaded");
+    }, true);
+    panel.addEventListener("error", event => {
+      if (event.target.matches(".git-commit-avatar img")) event.target.classList.remove("is-loaded");
     }, true);
     view.pickerObserver = bindChangeDock();
     query(".git-picker-close").addEventListener("click", () => closeFilePicker(true));
@@ -641,6 +707,17 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
         event.stopPropagation();
         return;
       }
+      const commitFile = event.target.closest("[data-history-file]");
+      if (commitFile && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        const rows = commitFile.parentElement.children;
+        const index = Number(commitFile.dataset.historyFile);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+        selectHistoryFile(next);
+        rows[next]?.focus();
+        return;
+      }
       const item = event.target.closest("[data-hosted-number]");
       if (item && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
         event.preventDefault();
@@ -652,6 +729,11 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
         return;
       }
       if (event.key === "Escape" && view.reader.contains(event.target)) {
+        if (closeHistoryDiff()) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (view.filePicker.getClientRects().length) {
           view.filePicker.focus();
           event.stopPropagation();
@@ -674,6 +756,11 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
         if (section === "changes") openFilePicker();
+        if (section === "history" && !view.history.getClientRects().length) {
+          if (history?.preview) history.preview.showDiff = false;
+          readerFocused = false;
+          renderReader();
+        }
         const target = section === "changes" ? search : section === "history" ? query(".git-history-filter") : query(".git-hosted-search input");
         if (!target.closest("[hidden]")) { target.focus(); target.select(); }
       }
@@ -710,7 +797,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     if (!view) return;
     let visible = 0;
     const byPath = new Map(files().map(file => [file.path, file]));
-    for (const row of view.panel.querySelectorAll(".git-file")) {
+    for (const row of view.panel.querySelectorAll(".git-file:not([inert])")) {
       row.hidden = !!filter && !row.dataset.path.toLowerCase().includes(filter);
       if (!row.hidden) visible++;
       // Marked when the review column is showing this exact version of the
@@ -742,6 +829,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     group.element.hidden = !count;
     text(group.count, count);
     const seen = new Set();
+    const placement = listPlacement(group.list, animateMove);
     let cursor = group.list.firstElementChild;
     for (const file of entries) {
       seen.add(file.path);
@@ -775,13 +863,14 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
         action.setAttribute("aria-label", action.title);
         action.disabled = !ready() || !!busy;
       }
-      if (row !== cursor) group.list.insertBefore(row, cursor);
+      if (row !== cursor) placement.insert(row, cursor);
       cursor = row.nextElementSibling;
     }
+    placement.finish();
     for (const [path, row] of group.rows) {
       if (seen.has(path)) continue;
       const hadFocus = row.contains(document.activeElement);
-      row.remove();
+      retireListItem(row);
       group.rows.delete(path);
       if (hadFocus) view.input.focus();
     }
@@ -804,18 +893,26 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     view.snapshot = snapshot;
     const active = !!repo?.git;
     view.repo.hidden = !active;
-    view.empty.hidden = active && !repo.err;
-    text(view.empty.querySelector("span"), repo?.err ? (repo.stale ? "Showing the last update · " : "") + repo.err : "This workspace is not a Git repository.");
+    view.panel.querySelector(".git-workspace-head").hidden = !active;
+    view.unavailable.hidden = active;
+    if (!active) {
+      paint(view.unavailable, repo?.err ? workspaceStateHTML("branch", "Git unavailable", repo.err) :
+        workspaceStateHTML("branch", "No Git repository", "Open a Git repository to see changes, history and GitHub activity."));
+    }
+    view.empty.hidden = !active || !repo.err;
+    text(view.empty.querySelector("span"), repo?.err ? (repo.stale ? "Showing the last update · " : "") + repo.err : "");
     view.empty.querySelector("button").hidden = !available() || !repo.err;
     view.empty.classList.toggle("is-error", !!repo?.err);
-    text(view.branchName, repo?.branch || "Detached HEAD");
-    view.branch.setAttribute("aria-label", `Switch or create a branch: ${repo?.branch || "Detached HEAD"}`);
+    const branchLabel = repo?.detached ? "Detached HEAD" : repo?.branch || "Git branches";
+    text(view.branchName, branchLabel);
+    const branchDetail = repo?.detached ? `${branchLabel} at ${repo.branch}` : branchLabel;
+    view.branch.setAttribute("aria-label", `Switch or create a branch: ${branchDetail}`);
     const relation = [];
     if (repo?.upstream && !repo.ahead && !repo.behind) relation.push(`Up to date with ${repo.upstream}`);
     if (repo?.ahead) relation.push(`${repo.ahead} ahead`);
     if (repo?.behind) relation.push(`${repo.behind} behind`);
     if (repo?.conflicts) relation.push(`${repo.conflicts} conflict${repo.conflicts === 1 ? "" : "s"}`);
-    view.branch.title = [repo?.root, "Switch or create a branch", ...relation].filter(Boolean).join(" · ");
+    view.branch.title = [repo?.root, repo?.detached && branchDetail, "Switch or create a branch", ...relation].filter(Boolean).join(" · ");
     renderGroup(view.staged, stagedFiles(), true);
     renderGroup(view.working, workingFiles(), false);
     filterFiles();
@@ -834,6 +931,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     if (busy) return "Wait for the current Git operation";
     if (action === "issue-branch" && repo.branch?.startsWith(`issue-${hosted.get("issues")?.selected}-`)) return "This is already the active issue branch";
     if (action === "pull" && !repo.upstream) return "Publish this branch or configure its upstream before pulling";
+    if ((action === "push" || action === "publish") && repo.detached) return "Switch to a local branch before publishing";
     if ((action === "push" || action === "publish") && !repo.head) return "Create a commit before publishing";
     if (action === "history-refresh" && history?.loading) return "History is loading";
     if (action === "stash-save" && !dirty()) return "No changes to stash";
@@ -902,6 +1000,8 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       connectionLoading = false;
       connectionError = "";
       selectedRemote = "";
+      historyAvatars.clear();
+      avatarLookup = null;
       hosted.clear();
       filePreview = null;
       readerFocused = false;
@@ -1018,7 +1118,6 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     review.scopeOpen = open;
     review.scope.setAttribute("aria-expanded", String(open));
     review.scopeMenu.hidden = !open;
-    if (open) animate(review.scopeMenu, [{ opacity: 0 }, { opacity: 1 }], 120);
   }
 
   function reviewClick(event) {
@@ -1176,6 +1275,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     row.stage.setAttribute("aria-busy", String(!!busy &&
       ["stage", "unstage"].includes(busy.action) && busy.message.path === file.path));
     if (row.state === state && row.open === open) return;
+    const wasOpen = row.open;
     row.state = state;
     row.open = open;
     review.visibilityDirty = true;
@@ -1190,7 +1290,11 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       else body = reviewDiffHTML(state.diff, file.path) +
         (state.truncated ? `<p class="git-review-note">Diff truncated. Read the rest with Git in a terminal.</p>` : "");
     }
-    paint(row.body, body);
+    if (wasOpen && !open) {
+      afterHidden(row.body, () => paint(row.body, ""));
+    } else {
+      paint(row.body, body);
+    }
   }
 
   // Asking for a diff redraws the panel's controls, which redraws this column,
@@ -1237,6 +1341,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     const scrolled = review.scroll.scrollTop;
     const active = document.activeElement?.closest?.(".git-review-toggle")?.dataset.reviewPath;
     const seen = new Set();
+    const placement = listPlacement(review.scroll, animateMove);
     let cursor = review.scroll.firstElementChild;
     for (const file of entries) {
       seen.add(file.path);
@@ -1255,9 +1360,10 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
         review.visibilityDirty = true;
       }
       renderReviewFile(row, file);
-      if (row.element !== cursor) { review.scroll.insertBefore(row.element, cursor); review.visibilityDirty = true; }
+      if (row.element !== cursor) { placement.insert(row.element, cursor); review.visibilityDirty = true; }
       cursor = row.element.nextElementSibling;
     }
+    placement.finish();
     for (const [path, row] of review.rows) {
       if (seen.has(path)) continue;
       row.element.remove();
@@ -1311,10 +1417,14 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       busy = entry;
       setFeedback("");
     }
-    entry.timer = setTimeout(() => {
-      if (pending.has(requestId) && entry.key === key) setFeedback("Git has not responded yet. Wait for the result before retrying.", true);
-    }, 120000);
-    renderControls();
+    if (avatarActions.has(action)) {
+      entry.timer = setTimeout(() => rejectRequest(requestId, "Avatar lookup timed out."), 25000);
+    } else {
+      entry.timer = setTimeout(() => {
+        if (pending.has(requestId) && entry.key === key) setFeedback("Git has not responded yet. Wait for the result before retrying.", true);
+      }, 120000);
+      renderControls();
+    }
     try {
       Promise.resolve(send(message)).catch((error) => rejectRequest(requestId, error));
     } catch (error) {
@@ -1331,6 +1441,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     if (busy === entry) busy = null;
     if (entry.key !== key) return;
     const result = { ok: false, error: `Could not send the Git request: ${error?.message || error}` };
+    if (avatarActions.has(entry.action)) { entry.completion?.(result); return; }
     setFeedback(result.error, true);
     entry.completion?.(result);
     renderControls();
@@ -1343,6 +1454,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     pending.delete(data.requestId);
     if (busy === entry) busy = null;
     if (entry.key !== key) return;
+    if (avatarActions.has(entry.action)) { entry.completion?.(data); return; }
     let acceptedRepo = false;
     if (data.repo && repositoryKey(data.repo) === key && !olderRevision(data.repo.revision, repo?.revision)) {
       const previous = repo;
@@ -1387,6 +1499,8 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     if (link) { visit(link.dataset.gitUrl); return; }
     const commitRow = event.target.closest("[data-history-commit]");
     if (commitRow) return openHistoryCommit(commitRow.dataset.historyCommit);
+    const commitFile = event.target.closest("[data-history-file]");
+    if (commitFile) return selectHistoryFile(Number(commitFile.dataset.historyFile), true);
     const item = event.target.closest("[data-hosted-number]");
     if (item) { openHostedItem(Number(item.dataset.hostedNumber)); return; }
     const toggle = event.target.closest("[data-group]");
@@ -1408,7 +1522,13 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       focusSelectedRow();
       return;
     }
-    if (action === "copy-context") return copyReaderContext(button);
+    if (action === "copy-context" || action === "copy-hash") return copyReaderContext(button);
+    if (action === "history-files") return closeHistoryDiff();
+    if (action === "history-wrap") {
+      historyWrapLines = !historyWrapLines;
+      renderHistoryReader();
+      return;
+    }
     if (action === "reader-wrap") {
       fileWrapLines = !fileWrapLines;
       renderReader();
@@ -1433,7 +1553,6 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     if (action === "pull" || action === "push") return confirmRemote(action);
     if (action === "diff") {
       const row = button.closest(".git-file");
-      closeFilePicker(true);
       return openDiff(row.dataset.path, row.dataset.staged === "true");
     }
     // A staging operation disables its button and can move the entire row.
@@ -1463,11 +1582,15 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
 
   function selectSection(name) {
     if (!gitSections[name]) return;
+    const changed = section !== name;
     closeFilePicker();
     section = name;
     readerFocused = false;
+    if (history?.preview) history.preview.showDiff = false;
     setFeedback("");
     renderWorkspace();
+    if (changed) animate(view.workbench, [{ opacity: .55 }, { opacity: 1 }], 180);
+    view.panel.querySelector(`.git-workspace-nav [data-git-section="${name}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (!["changes", "history"].includes(name) && ready()) {
       if (!connection && !connectionLoading) loadConnection();
       else if (connection?.supported && name !== "repository" && !hostedState().loaded && !hostedState().loading) loadHosted(true);
@@ -1516,6 +1639,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
         state.loaded = true;
         state.updated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       }
+      renderGitTabs();
       if (section === name) renderHosted();
     });
     if (!id) { state.loading = false; renderHosted(); }
@@ -1541,16 +1665,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     view.filePicker.setAttribute("aria-label", count ? `Changed files (${count})` : "Changed files");
     view.workbench.hidden = !active || !!repo.err && !(repo.stale && section === "changes");
     view.panel.querySelector(".git-sync-primary").dataset.gitAction = repo?.behind && !repo?.ahead ? "pull" : "push";
-    for (const tab of view.panel.querySelectorAll(".git-workspace-nav [data-git-section]")) {
-      tab.hidden = !["changes", "history", section].includes(tab.dataset.gitSection);
-      const selected = tab.dataset.gitSection === section;
-      tab.setAttribute("aria-selected", String(selected));
-      tab.tabIndex = selected || section === "repository" && tab.dataset.gitSection === "changes" ? 0 : -1;
-      const state = hosted.get(tab.dataset.gitSection), count = state?.loaded ? state.total : null;
-      const badge = tab.querySelector(".git-nav-count");
-      text(badge, count == null ? "" : count);
-      badge.hidden = count == null || count === 0;
-    }
+    renderGitTabs();
     if (!view.history.hidden) renderHistory();
     if (!view.hosted.hidden) renderHosted();
     if (!view.repository.hidden) renderRepository();
@@ -1566,12 +1681,26 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     if (active && ready() && !["changes", "history"].includes(section) && !connection && !connectionLoading && !connectionError) loadConnection();
   }
 
+  function renderGitTabs() {
+    if (!view) return;
+    for (const tab of view.panel.querySelectorAll(".git-workspace-nav [data-git-section]")) {
+      const name = tab.dataset.gitSection, selected = name === section;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected || section === "repository" && name === "changes" ? 0 : -1;
+      const state = hosted.get(name), count = state?.loaded ? state.total : 0;
+      const badge = tab.querySelector(".git-nav-count");
+      text(badge, count > 99 ? "99+" : count);
+      badge.hidden = !count;
+    }
+  }
+
   function renderHosted() {
     if (!view || !["issues", "pull-requests", "runs"].includes(section)) return;
     const element = view.hosted, state = hostedState();
     element.setAttribute("aria-labelledby", `git-tab-${section}`);
     element.setAttribute("aria-busy", String(state.loading || connectionLoading));
-    text(element.querySelector(".git-hosted-heading b"), gitSections[section]);
+    const connected = !!connection?.supported;
+    element.querySelector(".git-hosted-search").hidden = !connected;
     const create = element.querySelector(".git-new-item");
     create.hidden = !connection?.supported || section === "runs";
     paint(create, gitIcon("plus"));
@@ -1588,15 +1717,23 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     const options = section === "runs" ? { all: "All runs", failure: "Failed", success: "Passed", in_progress: "Running", queued: "Queued" } : { open: "Open", closed: "Closed", all: "All states" };
     paint(select, Object.entries(options).map(([value, label]) => `<option value="${value}">${label}</option>`).join(""));
     select.value = state.state;
-    const unavailable = !connection?.supported || !!connectionError;
-    for (const control of element.querySelectorAll(".git-hosted-search input,.git-hosted-search button,.git-hosted-search select")) control.disabled = unavailable;
-    let message = connectionLoading ? "Connecting…" : connectionError || (!connection ? "Connecting to GitHub…" : !connection.supported ? "Choose a GitHub remote in Repository actions." : state.loading ? "Loading…" : !state.loaded ? "Ready" : !state.items.length ? "No results for this filter." : `${state.items.length} of ${state.total}${state.incomplete ? " · Partial results" : ""}`);
-    // Keep the server's specific error visible when a request fails.
-    if (!connectionLoading && connection?.supported && state.error) message = state.error;
-    const status = element.querySelector(".git-hosted-status");
-    text(status, message);
-    status.classList.toggle("is-error", !!(state.error || connectionError));
+    const empty = element.querySelector(".git-hosted-empty");
     const list = element.querySelector(".git-hosted-list"), seen = new Set();
+    empty.hidden = !!state.items.length;
+    list.hidden = element.querySelector(".git-hosted-foot").hidden = !empty.hidden;
+    if (!empty.hidden) {
+      const icon = sectionIcons[section], name = gitSections[section].toLowerCase();
+      const error = connectionError || state.error;
+      if (error) paint(empty, workspaceStateHTML(icon, "Could not load this view", error, "workspace-refresh", "Try again"));
+      else if (connectionLoading || !connection) paint(empty, workspaceStateHTML(icon, "Connecting to GitHub…"));
+      else if (!connected) paint(empty, workspaceStateHTML(icon, "Connect a GitHub repository", `Choose a GitHub remote in Repository settings to see ${name}.`, "repository", "Repository settings"));
+      else if (state.loading || !state.loaded) paint(empty, workspaceStateHTML(icon, `Loading ${name}…`));
+      else paint(empty, workspaceStateHTML(icon, `No ${name} found`, "Try another search or state."));
+    }
+    const status = element.querySelector(".git-hosted-status");
+    text(status, state.error || (state.loading ? "Loading…" : `${state.items.length} of ${state.total}${state.incomplete ? " · Partial results" : ""}`));
+    status.classList.toggle("is-error", !!state.error);
+    const placement = listPlacement(list, animateMove);
     let cursor = list.firstElementChild;
     for (const item of state.items) {
       const rowKey = `${section}:${item.number}`;
@@ -1617,16 +1754,17 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       const meta = section === "runs" ? [item.branch, relativeTime(item.updated)] : [`#${item.number}`, item.author, relativeTime(item.updated)];
       row.setAttribute("aria-label", `${item.state.replaceAll("_", " ")}: ${item.title}. ${meta.filter(Boolean).join(", ")}`);
       paint(row, `<span class="git-item-symbol" data-state="${escapeHTML(item.state)}" title="${escapeHTML(item.state)}">${gitIcon(section === "runs" ? item.state === "success" ? "check" : "issue" : sectionIcons[section])}</span><span class="git-item-content"><b>${escapeHTML(item.title)}</b><small>${escapeHTML(meta.filter(Boolean).join(" · "))}</small>${item.labels?.length ? `<span class="git-labels">${item.labels.slice(0, 3).map(label => `<span>${escapeHTML(label)}</span>`).join("")}${item.labels.length > 3 ? `<span>+${item.labels.length - 3}</span>` : ""}</span>` : ""}</span>`);
-      if (row !== cursor) list.insertBefore(row, cursor);
+      if (row !== cursor) placement.insert(row, cursor);
       cursor = row.nextElementSibling;
     }
+    placement.finish();
     for (const [rowKey, row] of view.hostedRows) {
-      if (!seen.has(rowKey)) { row.remove(); view.hostedRows.delete(rowKey); }
+      if (!seen.has(rowKey)) { retireListItem(row); view.hostedRows.delete(rowKey); }
     }
     const more = element.querySelector(".git-load-more");
     more.hidden = !state.hasMore;
     more.disabled = state.loading;
-    text(more, state.loading ? "Loading…" : "Load more");
+    text(more, state.loading ? "Loading…" : state.error ? "Retry" : "Load more");
     if (state.loaded && state.items.length) {
       const selected = state.items.find(item => item.number === state.selected) || state.items[0];
       if (!state.details.has(selected.number)) openHostedItem(selected.number, false);
@@ -1636,11 +1774,12 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
 
   function renderRepository() {
     const state = connectionLoading ? "Reading remotes…" : connectionError || (!connection ? "Open this view to read remotes." : connection.supported ? `${connection.name} · ${connection.authenticated ? "Using existing GitHub credentials" : "Public access"}` : connection.remotes.length ? "GitHub activity needs a github.com remote." : "No remotes configured. Add a remote in your terminal to connect this repository.");
-    paint(view.repository, `<div class="git-repository-title"><h2>Repository</h2><button type="button" class="git-reader-action" data-git-section="changes">${gitIcon("back")} Back to changes</button></div><div class="git-repository-tools" aria-label="Local Git tools"><button type="button" data-git-action="history">${gitIcon("history")}Commit history</button><button type="button" data-git-action="stashes">${gitIcon("files")}Saved stashes</button><button type="button" data-git-action="branches">${gitIcon("branch")}Switch / create branch</button></div>
-      <dl class="git-repository-facts"><dt>Working tree</dt><dd>${escapeHTML(repo.root)}</dd><dt>Branch</dt><dd>${escapeHTML(repo.branch || "Detached HEAD")}</dd><dt>Commit</dt><dd>${escapeHTML(repo.head?.slice(0, 12) || "No commits yet")}</dd><dt>Upstream</dt><dd>${escapeHTML(repo.upstream || "Not published")}</dd><dt>Changes</dt><dd>${repo.total || 0} files · ${stagedCount()} staged${repo.conflicts ? ` · ${repo.conflicts} conflicts` : ""}</dd></dl>
+    const compareRef = repo.detached ? repo.head : repo.branch;
+    paint(view.repository, `<div class="git-repository-title"><h2>Repository</h2><button type="button" class="git-reader-action" data-git-section="changes" aria-label="Back to changes" title="Back to changes">${gitIcon("back")}<span>Back to changes</span></button></div><div class="git-repository-tools" aria-label="Local Git tools"><button type="button" data-git-action="history">${gitIcon("history")}Commit history</button><button type="button" data-git-action="stashes">${gitIcon("files")}Saved stashes</button><button type="button" data-git-action="branches">${gitIcon("branch")}Switch / create branch</button></div>
+      <dl class="git-repository-facts"><dt>Working tree</dt><dd>${escapeHTML(repo.root)}</dd><dt>Branch</dt><dd>${escapeHTML(repo.detached ? "Detached HEAD" : repo.branch || "Unknown")}</dd><dt>Commit</dt><dd>${escapeHTML(repo.head?.slice(0, 12) || "No commits yet")}</dd><dt>Upstream</dt><dd>${escapeHTML(repo.upstream || "Not published")}</dd><dt>Changes</dt><dd>${repo.total || 0} files · ${stagedCount()} staged${repo.conflicts ? ` · ${repo.conflicts} conflicts` : ""}</dd></dl>
       <div class="git-connection-heading"><b>Repository connection</b></div><p class="git-connection-status${connectionError ? " is-error" : ""}">${escapeHTML(state)}</p>
       ${connection?.remotes.length ? `<label class="git-remote-select">Remote for GitHub activity<select aria-label="Remote for GitHub activity">${connection.remotes.map(remote => `<option value="${escapeHTML(remote.name)}"${remote.name === connection.remote ? " selected" : ""}>${escapeHTML(remote.name)}</option>`).join("")}</select></label><div class="git-remotes-list">${connection.remotes.map(remote => `<div><b>${escapeHTML(remote.name)}</b>${remote.url ? `<button type="button" data-git-url="${escapeHTML(remote.url)}" title="Open repository in browser">${escapeHTML(remote.url)} ↗</button>` : '<span>Local or unsupported remote address</span>'}</div>`).join("")}</div>` : ""}
-      ${connection?.supported ? `<div class="git-repository-links"><button type="button" data-git-url="${escapeHTML(connection.url)}">Open repository ↗</button><button type="button" data-git-url="${escapeHTML(connection.url)}/releases">Releases ↗</button><button type="button" data-git-url="${escapeHTML(connection.url)}/compare/${encodeURIComponent(repo.branch || "")}">Compare branch ↗</button></div><p class="git-auth-hint">${connection.authenticated ? "Credentials stay on this computer." : 'For private repositories, use <code>gh auth login</code>, your Git credential manager, or set <code>GH_TOKEN</code> before starting Feather.'}</p>` : ""}`);
+      ${connection?.supported ? `<div class="git-repository-links"><button type="button" data-git-url="${escapeHTML(connection.url)}">Open repository ↗</button><button type="button" data-git-url="${escapeHTML(connection.url)}/releases">Releases ↗</button><button type="button" data-git-url="${escapeHTML(connection.url)}/compare/${encodeURIComponent(compareRef || "")}">Compare ${repo.detached ? "commit" : "branch"} ↗</button></div><p class="git-auth-hint">${connection.authenticated ? "Credentials stay on this computer." : 'For private repositories, use <code>gh auth login</code>, your Git credential manager, or set <code>GH_TOKEN</code> before starting Feather.'}</p>` : ""}`);
     const select = view.repository.querySelector("select");
     if (select) select.onchange = () => {
       selectedRemote = select.value;
@@ -1673,11 +1812,12 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       row.setAttribute("aria-selected", String(selected));
       row.tabIndex = selected ? 0 : -1;
     }
-    if (state.details.has(number)) { renderReader(); return; }
-    const entry = { value: item, loading: name !== "runs", error: "", comments: [], commentsPage: 0, commentsMore: false };
-    state.details.set(number, entry);
+    const cached = state.details.get(number);
+    const entry = cached || { value: item, loading: name !== "runs", error: "", comments: [], commentsPage: 0, commentsMore: false };
+    if (!cached) state.details.set(number, entry);
     renderReader();
-    if (name === "runs") return;
+    if (focus && !view.hosted.getClientRects().length) view.reader.querySelector(".git-reader-heading h2")?.focus({ preventScroll: true });
+    if (cached || name === "runs") return;
     const generation = hostingGeneration;
     request(name === "issues" ? "issue" : "pull-request", { remote: connection.remote, number }, data => {
       if (generation !== hostingGeneration || state.details.get(number) !== entry) return;
@@ -1720,8 +1860,9 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
 
   async function copyReaderContext(button) {
     const state = hostedState(), item = state.details.get(state.selected)?.value;
-    const value = section === "history" ? `${history?.selected?.hash} ${history?.selected?.subject}\n\n${history?.preview?.diff || ""}` : section === "changes" ? `${filePreview?.path}\n\n${filePreview?.diff || ""}` : item ? `${item.title} (#${item.number})\n${item.url}\n\n${item.body || ""}` : "";
-    try { await navigator.clipboard.writeText(value); setFeedback("Context copied. Paste it into your agent's prompt."); }
+    const hash = button.dataset.gitAction === "copy-hash" ? history?.selected?.hash : "";
+    const value = hash || (section === "history" ? `${history?.selected?.hash} ${history?.selected?.subject}\n\n${history?.preview?.diff || ""}` : section === "changes" ? `${filePreview?.path}\n\n${filePreview?.diff || ""}` : item ? `${item.title} (#${item.number})\n${item.url}\n\n${item.body || ""}` : "");
+    try { await navigator.clipboard.writeText(value); setFeedback(hash ? "Commit hash copied." : "Context copied. Paste it into your agent's prompt."); }
     catch { setFeedback("Could not copy to the clipboard.", true); }
   }
 
@@ -1734,6 +1875,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     }
     view.workbench.classList.toggle("is-reading", readerFocused);
     view.reader.hidden = section === "repository";
+    if (section === "history") { renderHistoryReader(); return; }
     let identity = section, title = "", subtitle = "", content = "", actions = "", kind = "";
     const button = (action, label, icon = "", disabled = false) => `<button type="button" class="git-reader-action${action === "issue-branch" || action === "stage" || action === "unstage" ? " is-primary" : ""}" data-git-action="${action}" title="${label}" aria-label="${label}"${disabled ? " disabled" : ""}>${icon ? gitIcon(icon) : ""}<span>${label}</span></button>`;
     if (section === "changes" && filePreview) {
@@ -1744,15 +1886,11 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       actions = `<button type="button" class="git-reader-action is-icon" data-git-action="reader-wrap" aria-label="Wrap lines" title="Wrap lines" aria-pressed="${fileWrapLines}">${gitIcon("wrap")}</button>` + button("file-history", "File history", "history") + button("copy-context", "Copy diff", "copy") + button(preview.staged ? "unstage" : "stage", preview.staged ? "Unstage" : "Stage file", preview.staged ? "minus" : "plus", !!actionReason(preview.staged ? "unstage" : "stage"));
       kind = `<span class="git-reader-file-symbol">${gitIcon("files")}</span><div class="git-reader-file" title="${escapeHTML(preview.path)}"><span class="git-reader-filename">${escapeHTML(title)}</span><div class="git-reader-file-meta"><span class="git-reader-file-dir">${escapeHTML(subtitle ? subtitle + "/" : "Repository root")}</span><span>${preview.staged ? "Staged" : "Unstaged"}</span>${file ? lineStatsHTML(file, preview.staged) : ""}</div></div>`;
       if (preview.diff != null) preview.html ??= reviewDiffHTML(preview.diff, preview.path, preview);
-      content = preview.error ? `<p class="git-reader-error">${escapeHTML(preview.error)}</p>` : preview.diff != null ? `<div class="git-review-body git-inline-diff${fileWrapLines ? " wrap-lines" : ""}">${preview.html}${preview.truncated ? '<p class="git-review-note">Preview truncated.</p>' : ""}</div>` : '<div class="git-reader-loading">Loading changes…</div>';
-    } else if (section === "history" && history?.selected) {
-      const commit = history.selected, preview = history.preview;
-      identity += commit.hash;
-      title = commit.subject;
-      subtitle = `${commit.author} · ${new Date(commit.date).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`;
-      kind = `${gitIcon("history")}<code title="${escapeHTML(commit.hash)}">${escapeHTML(commit.short)}</code>`;
-      actions = button("copy-context", "Copy commit", "copy");
-      content = (commit.refs ? `<p class="git-commit-refs">${escapeHTML(commit.refs)}</p>` : "") + (preview?.error ? `<p class="git-reader-error">${escapeHTML(preview.error)}</p><button type="button" class="git-reader-action" data-git-action="history-retry">Retry</button>` : preview?.loading ? '<p class="git-reader-loading">Loading commit…</p>' : `${commitDiffHTML(preview?.diff || "")}${preview?.truncated ? '<p class="git-review-note">Preview truncated.</p>' : ""}`);
+      if (file?.originalPath) {
+        const change = fileCode(file, preview.staged) === "C" ? "Copied from" : "Renamed from";
+        content = `<p class="git-reader-file-origin">${gitIcon("rename")}<span>${change} <code>${escapeHTML(file.originalPath)}</code></span></p>`;
+      }
+      content += preview.error ? `<p class="git-reader-error">${escapeHTML(preview.error)}</p>` : preview.diff != null ? `<div class="git-review-body git-inline-diff${fileWrapLines ? " wrap-lines" : ""}">${preview.html}${preview.truncated ? '<p class="git-review-note">Preview truncated.</p>' : ""}</div>` : '<div class="git-reader-loading">Loading changes…</div>';
     } else if (["issues", "pull-requests", "runs"].includes(section)) {
       const state = hostedState(), entry = state.details.get(state.selected), item = entry?.value;
       if (item) {
@@ -1765,32 +1903,31 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
           actions += button("issue-branch", onBranch ? "On issue branch" : "Create branch", "branch", !!busy || onBranch);
         }
         if (section !== "runs") actions += button("copy-context", "Copy context", "copy");
-        actions += `<button type="button" class="git-reader-action" data-git-url="${escapeHTML(item.url)}" title="${section === "runs" ? "Open workflow logs" : "Open on GitHub"}">${gitIcon("external")}<span>${section === "runs" ? "View logs" : "GitHub"}</span></button>`;
+        const externalLabel = section === "runs" ? "Open workflow logs" : "Open on GitHub";
+        actions += `<button type="button" class="git-reader-action" data-git-url="${escapeHTML(item.url)}" title="${externalLabel}" aria-label="${externalLabel}">${gitIcon("external")}<span>${section === "runs" ? "View logs" : "GitHub"}</span></button>`;
         const labels = item.labels?.length ? `<div class="git-labels git-reader-labels">${item.labels.map(label => `<span>${escapeHTML(label)}</span>`).join("")}</div>` : "";
         const branches = item.branch ? `<div class="git-reader-branches">${gitIcon("branch")}<code>${escapeHTML(item.branch)}</code>${item.base ? `<span>→</span><code>${escapeHTML(item.base)}</code><span class="git-reader-change-stats">${item.files} files <b>+${item.added}</b> <i>−${item.removed}</i></span>` : `<code>${escapeHTML(item.commit?.slice(0, 7) || "")}</code>`}</div>` : "";
         const comments = entry.comments.map(comment => `<article class="git-discussion-comment"><header><b>${escapeHTML(comment.author)}</b><time>${escapeHTML(relativeTime(comment.date))}</time></header><div class="git-prose">${markdownHTML(comment.body)}</div></article>`).join("");
-        content = labels + branches + (entry.error ? `<p class="git-reader-error">${escapeHTML(entry.error)}</p>` : entry.loading ? '<div class="git-reader-loading">Loading description…</div>' : section === "runs" ? `<div class="git-run-summary"><span class="git-run-status" data-state="${escapeHTML(item.state)}">${gitIcon(item.state === "success" ? "checks" : "issue")}</span><h3>${escapeHTML(item.state.replaceAll("_", " "))}</h3><p>Triggered by ${escapeHTML(item.event)} on <b>${escapeHTML(item.branch)}</b>.</p><p>Open the workflow logs to inspect individual jobs and output.</p></div>` : `<div class="git-prose">${markdownHTML(item.body || "No description provided.")}</div>`) + (item.comments ? `<section class="git-discussion"><h3>Discussion <span>${item.comments}</span></h3>${comments}${entry.commentsLoading ? '<p class="git-reader-loading">Loading discussion…</p>' : ""}${entry.commentsMore || entry.commentsError ? `<button type="button" class="git-reader-action" data-git-action="more-comments">${entry.commentsError ? "Retry discussion" : "More comments"}</button>` : ""}${entry.commentsError ? `<p class="git-reader-error">${escapeHTML(entry.commentsError)}</p>` : ""}</section>` : "");
+        content = labels + branches + (entry.error ? `<p class="git-reader-error">${escapeHTML(entry.error)}</p>` : entry.loading ? '<div class="git-reader-loading">Loading description…</div>' : section === "runs" ? `<div class="git-run-summary"><span class="git-run-status" data-state="${escapeHTML(item.state)}">${gitIcon(item.state === "success" ? "checks" : "issue")}</span><h3>${escapeHTML(item.state.replaceAll("_", " "))}</h3>${item.event ? `<p>Triggered by ${escapeHTML(item.event.replaceAll("_", " "))}</p>` : ""}</div>` : `<div class="git-prose">${markdownHTML(item.body || "No description provided.")}</div>`) + (item.comments ? `<section class="git-discussion"><h3>Discussion <span>${item.comments}</span></h3>${comments}${entry.commentsLoading ? '<p class="git-reader-loading">Loading discussion…</p>' : ""}${entry.commentsMore || entry.commentsError ? `<button type="button" class="git-reader-action" data-git-action="more-comments">${entry.commentsError ? "Retry discussion" : "More comments"}</button>` : ""}${entry.commentsError ? `<p class="git-reader-error">${escapeHTML(entry.commentsError)}</p>` : ""}</section>` : "");
       }
     }
-    if (!title && section === "history") {
-      paint(view.reader, `<div class="git-reader-empty">${gitIcon("history")}<h3>${history?.loading ? "Loading history…" : history?.error ? "History unavailable" : history?.commits.length ? "Select a commit" : historyPath ? "No commits for this file" : "No commits yet"}</h3></div>`);
-      return;
-    }
     if (!title) {
-      const clean = section === "changes" && !dirty();
-      const state = hosted.get(section), error = connectionError || state?.error, loading = connectionLoading || state?.loading;
-      const noResults = state?.loaded && !state.items.length;
-      const heading = clean ? "Your working tree is clean" : section === "changes" ? "Review your changes" : error ? "Could not load this view" : loading ? `Loading ${gitSections[section].toLowerCase()}…` : noResults ? `No ${gitSections[section].toLowerCase()} found` : !connection?.supported ? "Connect a GitHub repository" : "Select an item to get started";
-      const note = clean ? "Changes from you and your agents will appear here." : section === "changes" ? "Choose a file to review its diff and stage it." : error || (loading ? "Your work will appear here in a moment." : noResults ? "Try another search or state, or create a new item from the list toolbar." : !connection?.supported ? "Choose a remote in Repository settings to see issues, pull requests and checks." : "Read the details and take the next step without leaving your workspace.");
-      paint(view.reader, `<div class="git-reader-empty">${gitIcon(clean ? "checks" : sectionIcons[section] || "branch")}<h3>${escapeHTML(heading)}</h3><p>${escapeHTML(note)}</p>${error ? '<button type="button" class="git-reader-action" data-git-action="workspace-refresh">Try again</button>' : !connection?.supported && section !== "changes" && !loading ? '<button type="button" class="git-reader-action" data-git-action="repository">Repository settings</button>' : ""}</div>`);
+      const placeholder = section === "changes"
+        ? dirty() ? workspaceStateHTML("files", "Review your changes", "Choose a file to review its diff and stage it.")
+          : workspaceStateHTML("checks", "Your working tree is clean")
+        : workspaceStateHTML(sectionIcons[section] || "branch", "Select an item");
+      paint(view.reader, placeholder);
       return;
     }
     const scroll = view.reader.querySelector(".git-reader-scroll"), scrolled = scroll?.scrollTop || 0, left = scroll?.scrollLeft || 0;
-    const changed = paint(view.reader, `<div class="git-reader-toolbar"><button type="button" class="git-reader-back side-icon" data-git-action="reader-back" title="Back to list" aria-label="Back to list">${gitIcon("back")}</button><div class="git-reader-kind">${kind}</div><div class="git-reader-actions">${actions}</div></div><div class="git-reader-scroll" tabindex="0">${section === "changes" ? "" : `<header class="git-reader-heading"><h2>${escapeHTML(title)}</h2><p>${escapeHTML(subtitle)}</p></header>`}${content}</div>`);
+    const focusedHeading = view.reader.querySelector(".git-reader-heading h2") === document.activeElement;
+    const changed = paint(view.reader, `<div class="git-reader-toolbar"><button type="button" class="git-reader-back side-icon" data-git-action="reader-back" title="Back to list" aria-label="Back to list">${gitIcon("back")}</button><div class="git-reader-kind">${kind}</div><div class="git-reader-actions">${actions}</div></div><div class="git-reader-scroll" tabindex="0">${section === "changes" ? "" : `<header class="git-reader-heading"><h2 tabindex="-1">${escapeHTML(title)}</h2><p>${escapeHTML(subtitle)}</p></header>`}${content}</div>`);
     if (changed) {
       const next = view.reader.querySelector(".git-reader-scroll");
+      if (view.readerIdentity !== identity) animate(next, [{ opacity: .5 }, { opacity: 1 }], 180);
       next.scrollTop = view.readerIdentity === identity ? scrolled : 0;
       next.scrollLeft = view.readerIdentity === identity && !fileWrapLines ? left : 0;
+      if (focusedHeading && view.readerIdentity === identity) next.querySelector("h2")?.focus({ preventScroll: true });
       view.hunks = [...next.querySelectorAll("[data-hunk]")];
       view.jumpTop = null;
       if (view.hunks.length) syncHunkPosition();
@@ -1845,7 +1982,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     if (!anchor.isConnected || !anchor.getClientRects().length) { closeDialog(false); return; }
     const box = anchor.getBoundingClientRect(), width = backdrop.offsetWidth;
     const below = window.innerHeight - box.bottom - 14, above = box.top - 14;
-    const limit = dialog.type === "branches" ? 280 : dialog.type === "tools" ? 200 : 120;
+    const limit = dialog.type === "branches" || dialog.type === "tools" ? 280 : 120;
     const down = below >= Math.min(limit, element.scrollHeight) || below >= above;
     element.style.maxHeight = `${Math.max(0, Math.min(limit, down ? below : above))}px`;
     backdrop.style.left = `${Math.max(8, Math.min(box.right > window.innerWidth / 2 ? box.right - width : box.left, window.innerWidth - width - 8))}px`;
@@ -2032,7 +2169,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     const query = current.input.value.trim().toLowerCase();
     const shown = current.branches.filter((branch) => branch.name.toLowerCase().includes(query));
     paint(current.list, shown.map((branch) => {
-      const selected = !branch.remote && branch.name === repo.branch;
+      const selected = !repo.detached && !branch.remote && branch.name === repo.branch;
       return `<button type="button" class="git-branch-item${selected ? " is-current" : ""}" data-branch="${escapeHTML(branch.name)}" title="${escapeHTML(branch.name)}" aria-label="${escapeHTML(branch.name)}${selected ? ", current branch" : branch.remote ? ", remote branch" : ""}" data-git-mutation${selected || busy || !ready() ? " disabled" : ""}><span>${gitIcon(selected ? "check" : "")}<span class="git-branch-name">${escapeHTML(branch.name)}</span></span></button>`;
     }).join(""));
     text(current.note, current.failed ? "Could not load branches." : !current.loaded ? "Loading branches…" : shown.length ? `${shown.length} branch${shown.length === 1 ? "" : "es"}` : "No matching branches.");
@@ -2050,7 +2187,8 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
   }
 
   function focusSelectedRow() {
-    const row = section === "history" ? view.history.querySelector('[aria-pressed="true"]') : section === "changes" ? view.panel.querySelector('.git-file.is-selected .git-file-open') : view.hosted.querySelector('.git-hosted-item.is-selected');
+    const row = section === "history" ? view.history.querySelector('.git-history-item[aria-pressed="true"]') || view.history.querySelector(".git-history-filter") :
+      section === "changes" ? view.panel.querySelector('.git-file.is-selected:not([inert]) .git-file-open') : view.hosted.querySelector('.git-hosted-item.is-selected:not([inert])');
     row?.focus();
   }
 
@@ -2063,6 +2201,9 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
   function loadHistory() {
     if (!ready() || !history || history.loading) return;
     const current = history;
+    const cacheKey = `${selectedRemote}:${current.selected?.hash}`;
+    if (historyAvatars.get(cacheKey) === "") historyAvatars.delete(cacheKey);
+    current.avatarRemote = null;
     current.loading = true;
     current.error = "";
     renderHistory();
@@ -2074,8 +2215,8 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       if (data.ok) {
         current.commits = data.commits || [];
         current.truncated = data.truncated;
-        if (!current.commits.some(commit => commit.hash === current.selected?.hash)) {
-          current.selected = null;
+        current.selected = current.commits.find(commit => commit.hash === current.selected?.hash) || null;
+        if (!current.selected) {
           current.preview = null;
           readerFocused = false;
         }
@@ -2084,6 +2225,40 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
       if (data.ok && !current.selected && current.commits.length) openHistoryCommit(current.commits[0].hash, false);
       if (section === "history") renderReader();
     });
+  }
+
+  function renderHistoryAvatars() {
+    if (section !== "history" || !history || !view) return;
+    const remote = selectedRemote;
+    for (const image of view.panel.querySelectorAll(".git-commit-avatar img")) {
+      const url = historyAvatars.get(`${remote}:${image.dataset.avatarHash}`) || image.dataset.avatarFallback || null;
+      if (image.getAttribute("src") === url) continue;
+      image.classList.remove("is-loaded");
+      if (url) image.src = url;
+      else image.removeAttribute("src");
+    }
+    if (!ready() || history.loading || avatarLookup || connection?.supported === false) return;
+    const batch = history.avatarRemote !== remote;
+    const commit = batch ? history.commits[0] : history.selected;
+    if (!commit) return;
+    const cacheKey = `${remote}:${commit.hash}`;
+    if (!batch && (historyAvatars.has(cacheKey) || commit.avatarUrl)) return;
+    if (batch) history.avatarRemote = remote;
+    const lookup = {};
+    avatarLookup = lookup;
+    const id = request(batch ? "history-avatars" : "commit-avatar", {
+      text: commit.hash, remote, ...(batch && historyPath ? { path: historyPath } : {}),
+    }, data => {
+      if (avatarLookup !== lookup) return;
+      avatarLookup = null;
+      if (batch) {
+        for (const [hash, url] of Object.entries(data.avatarUrls || {})) historyAvatars.set(`${remote}:${hash}`, url);
+      } else {
+        historyAvatars.set(cacheKey, data.ok ? data.avatarUrl || "" : "");
+      }
+      renderHistoryAvatars();
+    });
+    if (!id) avatarLookup = null;
   }
 
   function renderHistory() {
@@ -2097,31 +2272,160 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
     const commits = history.commits.filter(commit => [commit.subject, commit.author, commit.hash, commit.refs].some(value => value?.toLowerCase().includes(query)));
     const list = view.history.querySelector(".git-history-list");
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.historyCommit : null;
-    const changed = paint(list, commits.map(commit => `<button type="button" class="git-history-item" data-history-commit="${escapeHTML(commit.hash)}" aria-pressed="${history.selected?.hash === commit.hash}" title="${escapeHTML(commit.subject)}"><b>${escapeHTML(commit.subject)}</b><small><code>${escapeHTML(commit.short)}</code><span>${escapeHTML(commit.author)}</span><time title="${escapeHTML(commit.date)}">${escapeHTML(relativeTime(commit.date))}</time></small>${commit.refs ? `<span class="git-commit-refs">${escapeHTML(commit.refs)}</span>` : ""}</button>`).join(""));
+    let empty = "";
+    if (!commits.length) {
+      if (history.loading) empty = workspaceStateHTML("history", "Loading history…");
+      else if (history.error) empty = workspaceStateHTML("history", "History unavailable", history.error, "history-refresh", "Try again");
+      else empty = workspaceStateHTML("history", query ? "No matching commits" : historyPath ? "No commits for this file" : "No commits yet");
+    }
+    const changed = paint(list, empty || commits.map(commit => `<button type="button" class="git-history-item" data-history-commit="${escapeHTML(commit.hash)}" aria-pressed="false" title="${escapeHTML(commit.subject || "Untitled commit")}">
+      <b>${escapeHTML(commit.subject || "Untitled commit")}</b>
+      <small><span class="git-history-author">${commitAvatarHTML(commit, true)}<span>${escapeHTML(commit.author || "Unknown author")}</span></span><code>${escapeHTML(commit.short)}</code><time datetime="${escapeHTML(commit.date)}" title="${escapeHTML(commit.date)}">${escapeHTML(relativeTime(commit.date))}</time></small>
+      ${commitRefsHTML(commit.refs, 1)}
+    </button>`).join(""));
+    const selected = list.querySelector('[aria-pressed="true"]');
+    const current = [...list.children].find(row => row.dataset.historyCommit === history.selected?.hash);
+    if (selected !== current) {
+      selected?.setAttribute("aria-pressed", "false");
+      current?.setAttribute("aria-pressed", "true");
+    }
     if (changed && focused) [...list.children].find(row => row.dataset.historyCommit === focused)?.focus();
+    renderHistoryAvatars();
     view.history.setAttribute("aria-busy", String(history.loading));
     view.history.querySelector('[data-git-action="history-refresh"]').disabled = history.loading || !ready();
     const note = view.history.querySelector(".git-history-note");
-    text(note, history.loading ? "Loading history…" : history.error || (!commits.length ? query ? "No matching commits." : historyPath ? "No commits for this file." : "No commits yet." : history.truncated ? "Showing the latest 100 commits." : ""));
+    text(note, !commits.length ? "" : history.loading ? "Loading history…" : history.error || (history.truncated ? "Showing the latest 100 commits." : ""));
     note.hidden = !note.textContent;
+  }
+
+  function renderHistoryReader() {
+    const commit = history?.selected, preview = history?.preview;
+    const file = preview?.files?.[preview.index];
+    view.workbench.classList.toggle("is-showing-diff", Boolean(file && preview.showDiff));
+    if (!commit) {
+      const message = history?.loading ? "Loading history…" : history?.error ? "History unavailable" : history?.commits.length ? "Select a commit" : historyPath ? "No commits for this file" : "No commits yet";
+      paint(view.reader, workspaceStateHTML("history", message));
+      return;
+    }
+
+    paint(view.reader, `<article class="git-commit-reader">
+      <header class="git-commit-header" tabindex="0"><div class="git-commit-summary"></div><p class="git-commit-description" hidden></p><p class="git-commit-notice" hidden>Preview truncated. More changes may be available in Git.</p></header>
+      <div class="git-commit-state" role="status" hidden></div>
+      <div class="git-commit-workspace" hidden>
+        <section class="git-commit-files" aria-label="Changed files"><div class="git-commit-files-heading">Changed files <span></span></div><div class="git-commit-file-list"></div></section>
+        <section class="git-commit-preview" aria-label="Selected file diff">
+          <div class="git-commit-diff-toolbar"><button type="button" class="git-reader-action git-commit-files-back" data-git-action="history-files" aria-label="Back to changed files">${gitIcon("back")}Files</button><div class="git-commit-diff-path"></div><span class="git-commit-diff-counts"></span><button type="button" class="git-reader-action is-icon" data-git-action="history-wrap" title="Wrap lines" aria-label="Wrap lines">${gitIcon("wrap")}</button></div>
+          <div class="git-commit-diff git-review-scroll git-review-body" tabindex="0" aria-label="File diff"></div>
+        </section>
+      </div>
+    </article>`);
+    const query = selector => view.reader.querySelector(selector);
+    const subject = escapeHTML(commit.subject || "Untitled commit");
+    const author = commit.author.trim() || "Unknown author";
+    const date = new Date(commit.date).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    paint(query(".git-commit-summary"), `<div class="git-commit-heading">
+      <button type="button" class="git-reader-back side-icon" data-git-action="reader-back" title="Back to commits" aria-label="Back to commits">${gitIcon("back")}</button>
+      <h2 class="git-commit-title" tabindex="-1" title="${subject}">${subject}</h2>
+    </div><div class="git-commit-meta">${commitAvatarHTML(commit)}<b>${escapeHTML(author)}</b><time datetime="${escapeHTML(commit.date)}">${escapeHTML(date)}</time></div>
+    <div class="git-commit-actions">
+        <button type="button" class="git-reader-action git-commit-sha" data-git-action="copy-hash" title="Copy ${escapeHTML(commit.hash)}" aria-label="Copy commit hash"><code>${escapeHTML(commit.short)}</code>${gitIcon("copy")}</button>
+        <button type="button" class="git-reader-action git-commit-copy" data-git-action="copy-context" title="Copy commit" aria-label="Copy commit">${gitIcon("copy")}<span>Copy commit</span></button>
+    </div>${commitRefsHTML(commit.refs)}`);
+    renderHistoryAvatars();
+    const description = query(".git-commit-description");
+    text(description, preview?.message);
+    description.hidden = !preview?.message;
+    query(".git-commit-notice").hidden = !preview?.truncated;
+
+    const state = query(".git-commit-state");
+    state.hidden = !!file;
+    query(".git-commit-workspace").hidden = !file;
+    if (!file) {
+      paint(state, preview?.error ? `<p class="git-reader-error">${escapeHTML(preview.error)}</p><button type="button" class="git-reader-action" data-git-action="history-retry">Retry</button>` :
+        preview?.loading ? '<p class="git-reader-loading">Loading commit…</p>' :
+        `${gitIcon("files")}<p>${preview?.truncated ? "File patches are outside this preview." : "No file changes in this commit."}</p>`);
+      return;
+    }
+
+    const { files, index } = preview;
+    const list = query(".git-commit-file-list");
+    text(query(".git-commit-files-heading span"), files.length);
+    paint(list, files.map(({ path, code }, at) => {
+      const name = path.split("/").pop(), dir = path.slice(0, -name.length);
+      return `<button type="button" class="git-commit-file-row" data-history-file="${at}" aria-pressed="false" tabindex="-1" title="${escapeHTML(path)}">
+        ${commitFileStatusHTML(code)}
+        <span class="git-commit-file-name"><b>${escapeHTML(name)}</b>${dir ? `<small><bdi dir="ltr">${escapeHTML(dir)}</bdi></small>` : ""}</span>
+        <span class="git-commit-file-open">${gitIcon("down")}</span>
+      </button>`;
+    }).join(""));
+    const selected = list.querySelector('[aria-pressed="true"]'), next = list.children[index];
+    if (selected !== next) {
+      if (selected) { selected.setAttribute("aria-pressed", "false"); selected.tabIndex = -1; }
+      next.setAttribute("aria-pressed", "true");
+      next.tabIndex = 0;
+    }
+    const path = escapeHTML(file.path);
+    paint(query(".git-commit-diff-path"), `${commitFileStatusHTML(file.code)}<span class="git-commit-diff-filename" title="${path}">${path}</span>`);
+    paint(query(".git-commit-diff-counts"), lineStatsHTML(null, false, file.stats));
+    query('[data-git-action="history-wrap"]').setAttribute("aria-pressed", String(historyWrapLines));
+    const diff = query(".git-commit-diff");
+    diff.classList.toggle("wrap-lines", historyWrapLines);
+    file.html ??= reviewDiffHTML(file.patch, file.path, {});
+    paint(diff, file.html);
+    const identity = `${commit.hash}:${index}`;
+    if (diff.dataset.file !== identity) {
+      diff.dataset.file = identity;
+      diff.scrollTop = diff.scrollLeft = 0;
+    }
+  }
+
+  function selectHistoryFile(index, open = false) {
+    const preview = history?.preview;
+    if (section !== "history" || !preview?.files?.[index]) return;
+    const opening = open && !view.reader.querySelector(".git-commit-preview").getClientRects().length;
+    if (!opening && index === preview.index) return;
+    if (opening) preview.showDiff = true;
+    preview.index = index;
+    renderHistoryReader();
+    if (opening) view.reader.querySelector(".git-commit-diff").focus();
+  }
+
+  function closeHistoryDiff() {
+    if (section !== "history" || !view.reader.querySelector(".git-commit-files-back")?.getClientRects().length) return false;
+    history.preview.showDiff = false;
+    renderHistoryReader();
+    view.reader.querySelector('.git-commit-file-row[aria-pressed="true"]')?.focus();
+    return true;
   }
 
   function openHistoryCommit(hash, focus = true, retry = false) {
     const current = history, commit = current?.commits.find(item => item.hash === hash);
     if (!commit || !ready()) return;
     if (focus) readerFocused = true;
-    if (!retry && current.selected?.hash === hash) { renderReader(); return; }
+    const changedCommit = current.selected?.hash !== hash;
+    const needsPreview = retry || changedCommit;
     current.selected = commit;
-    const preview = { loading: true, diff: "", error: "" };
-    current.preview = preview;
-    renderHistory();
+    if (needsPreview) {
+      current.preview = { loading: true, diff: "", error: "", index: 0 };
+      renderHistory();
+    } else if (focus && current.preview) {
+      current.preview.showDiff = false;
+    }
     renderReader();
+    if (changedCommit) view.reader.querySelector(".git-commit-header").scrollTop = 0;
+    if (focus && !view.history.getClientRects().length) view.reader.querySelector(".git-commit-title")?.focus({ preventScroll: true });
+    if (!needsPreview) return;
+    const preview = current.preview;
     request("commit-show", { text: hash }, data => {
       if (history !== current || current.preview !== preview) return;
       preview.loading = false;
       preview.error = data.ok ? "" : data.error || "Could not read this commit.";
       preview.diff = data.diff || "";
       preview.truncated = data.truncated;
+      if (data.ok) {
+        Object.assign(preview, parseCommitDiff(preview.diff));
+        preview.index = Math.max(0, preview.files.findIndex(file => file.path === historyPath));
+      }
       if (section === "history") renderReader();
     });
   }
@@ -2227,7 +2531,7 @@ export function createGitPanel({ send, openURL = url => window.open(url, "_blank
 
   function destroy() {
     clearTimeout(feedbackTimer);
-    clearTimeout(pickerCloseTimer);
+    clearTimeout(pickerHoverTimer);
     window.removeEventListener("pointerdown", outsideScope);
     view?.pickerObserver.disconnect();
     window.removeEventListener("resize", positionDropdown);

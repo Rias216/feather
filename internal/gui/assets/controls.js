@@ -1,3 +1,5 @@
+import { afterHidden } from "/motion.js";
+
 // Shared chrome for browser controls that would otherwise open OS/WebView UI.
 const svg = path => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -14,7 +16,7 @@ function rgb({ h, s, v }) {
   return "#" + parts.map(part => Math.round((part + m) * 255).toString(16).padStart(2, "0")).join("");
 }
 
-export function installChromeControls() {
+export function installChromeControls(animate) {
   const colors = new WeakMap(), preparedRanges = new WeakSet(), hints = new WeakSet(), hintLabels = new WeakSet();
   const nativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
   let color = null, hintTarget = null, hintTimer = 0;
@@ -102,7 +104,10 @@ export function installChromeControls() {
   function closeColor(restore = true) {
     if (!color) return;
     const previous = color; color = null;
-    previous.node.remove(); previous.trigger.setAttribute("aria-expanded", "false");
+    previous.node.inert = true;
+    previous.node.removeAttribute("id");
+    animate(previous.node, [{ opacity: getComputedStyle(previous.node).opacity }, { opacity: 0 }], 120, () => previous.node.remove());
+    previous.trigger.setAttribute("aria-expanded", "false");
     previous.trigger.removeAttribute("aria-controls");
     if (restore && previous.trigger.isConnected && !previous.trigger.disabled) previous.trigger.focus({ preventScroll: true });
   }
@@ -151,6 +156,7 @@ export function installChromeControls() {
     trigger.setAttribute("aria-expanded", "true"); trigger.setAttribute("aria-controls", node.id);
     if (node.showPopover) node.showPopover();
     renderColor(); position(node, trigger);
+    animate(node, [{ opacity: 0, translate: "0 -3px" }, { opacity: 1, translate: "0 0" }], 180);
     const square = node.querySelector(".feather-color-square");
     const pick = event => {
       const box = square.getBoundingClientRect();
@@ -263,13 +269,17 @@ export function installChromeControls() {
       message = document.createElement("span"); message.className = "feather-field-error";
       message.setAttribute("role", "alert"); field.insertAdjacentElement("afterend", message);
     }
+    message.hidden = false;
     message.textContent = field.validity.valueMissing ? "Fill in this field." : "Check this value.";
     field.focus();
   }, true);
   document.addEventListener("input", event => {
     const field = event.target;
     if (field.validity?.valid && field.parentElement.querySelector(".feather-field-error")) {
-      field.removeAttribute("aria-invalid"); field.parentElement.querySelector(".feather-field-error").remove();
+      field.removeAttribute("aria-invalid");
+      const message = field.parentElement.querySelector(".feather-field-error");
+      message.hidden = true;
+      afterHidden(message, () => message.remove());
     }
   });
 
