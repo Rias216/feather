@@ -4,43 +4,37 @@
 <h1 align="center">Feather</h1>
 <p align="center"><strong>A tiled workspace for coding agents, shells, and dev servers.</strong></p>
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
+  <a href="#feather-in-action">Feather in action</a> ·
+  <a href="#themes">Themes</a> ·
   <a href="#what-you-can-do">What you can do</a> ·
-  <a href="#keyboard-shortcuts">Keyboard shortcuts</a> ·
-  <a href="#configuration">Configuration</a>
+  <a href="#quick-start">Quick start</a>
 </p>
 
-Feather runs the coding CLIs you already use side by side in a desktop window or in your terminal. Keep an agent working while you run tests in another pane, send the same prompt to several agents, or switch between project sessions while their processes keep running. The desktop workspace puts Git review, a shared browser preview, and live Windows app previews beside the terminals.
+Run the coding CLIs you already use side by side. Keep an agent working while you run tests, review its diff, or check the result in a browser or Windows app. Switch between project sessions while their processes keep running.
 
-## Quick start
+## Feather in action
 
-Use Git to clone the project. The Windows build uses **Go 1.26.5 or later**, Windows PowerShell, and the .NET Framework C# compiler. Desktop mode uses the WebView2 Runtime. Install and sign in to any coding CLI you want to use, then make sure its command is on your `PATH`. You can start with a shell if you haven't set up an agent yet.
+[![Feather Overview showing two sessions with terminal previews, zoom controls, and a minimap](docs/overview.jpg)](docs/overview.jpg)
 
-```powershell
-git clone https://github.com/Rias216/feather.git
-Set-Location feather
-.\run.bat
-```
+**Overview** gives you a zoomable view of every open session. Select any tile to jump directly to it.
 
-`run.bat` builds Feather into `bin\feather.exe` and opens the desktop workspace. You can also double-click it in File Explorer. Open **New agent** to launch a CLI, a shell, or a preset.
-
-After building, use the executable from the project directory you want your panes to start in.
-
-```powershell
-$feather = (Resolve-Path .\bin\feather.exe).Path
-Set-Location 'C:\path\to\your-project'
-& $feather --gui claude codex
-```
-
-| Command | What it does |
+| Git | Browser |
 | --- | --- |
-| `& $feather --tui -l grid claude codex shell` | Two agents and a shell in a grid inside your current terminal |
-| `& $feather --gui run cockpit` | The built-in preset with Claude Code and two shells |
-| `& $feather --gui codex browser` | Codex with its sidebar browser open |
-| `& $feather -- npm run dev` | One terminal pane running your dev server |
-| `& $feather ls` | The configured agents and presets, with missing commands flagged |
+| [![Git review showing an inline diff and controls for staging individual hunks beside a terminal](docs/git-workspace.jpg)](docs/git-workspace.jpg) | [![Browser sidebar displaying a local test page with its annotation toolbar](docs/browser.jpg)](docs/browser.jpg) |
+| Read a diff and stage the hunks you want to commit. | Preview a local page and leave feedback directly on it. |
 
-Built-in agent entries include Claude Code, Codex, OpenCode, Gemini CLI, and Aider. Use `--layout` to choose `columns`, `rows`, `grid`, or `main-stack`. Use `--help` for the full command reference.
+| App Lab | Command palette |
+| --- | --- |
+| [![App Lab streaming a private Windows desktop with preview and resolution controls](docs/app-lab.jpg)](docs/app-lab.jpg) | [![Command palette listing coding agents, browser bookmarks, and session commands](docs/command-palette.jpg)](docs/command-palette.jpg) |
+| Watch and interact with a private Windows desktop from the sidebar. | Open agents, pages, layouts, and workspace actions from one search. |
+
+## Themes
+
+Open **Settings → Appearance** to switch between Carbon, Paper dark, Paper, Slate, or the palette from your configuration file. Set accent colors and choose a terminal background for the entire workspace, a session, or a single pane.
+
+| Slate | Paper |
+| --- | --- |
+| [![Appearance settings in the Slate theme with its blue-gray palette selected](docs/theme-slate.jpg)](docs/theme-slate.jpg) | [![Appearance settings in the Paper theme with its warm off-white palette selected](docs/theme-paper.jpg)](docs/theme-paper.jpg) |
 
 ## What you can do
 
@@ -51,13 +45,6 @@ Open two agents side by side and mark their panes. Press the leader key, then **
 ### Review and commit changes beside your terminals
 
 Open **Git** in the sidebar to see working-tree changes and browse file diffs. Stage a whole file or individual hunks, inspect commit history and stashes, and commit or push from the workspace. With a GitHub remote, the same panel shows issues, pull requests, and checks. For private repositories, Feather can use existing GitHub CLI or Git credentials.
-
-<details>
-<summary>See the Git workspace</summary>
-
-![Feather Git workspace with changed files, an inline diff, and staging controls](docs/git-workspace.jpg)
-
-</details>
 
 ### Give agents feedback directly on a web page
 
@@ -122,3 +109,38 @@ panes = ["codex", "dev"]
 ```
 
 Open it from the project directory with `& $feather --gui run web-dev`.
+
+## Quick start
+
+On Windows, build with **Go 1.26.5 or later**, Windows PowerShell, and the .NET Framework C# compiler. Desktop mode uses the WebView2 Runtime.
+
+```powershell
+git clone https://github.com/Rias216/feather.git
+Set-Location feather
+.\run.bat
+```
+
+`run.bat` builds `bin\feather.exe` and opens the desktop workspace. Choose **New agent** to launch a shell or any installed coding CLI on your `PATH`.
+
+<details>
+<summary>Launch a specific project or layout from the CLI</summary>
+
+From the Feather checkout, resolve the executable and switch to the project where the panes should start.
+
+```powershell
+$feather = (Resolve-Path .\bin\feather.exe).Path
+Set-Location 'C:\path\to\your-project'
+& $feather --gui claude codex
+```
+
+| Command | What it does |
+| --- | --- |
+| `& $feather --tui -l grid claude codex shell` | Opens two agents and a shell in a grid inside your current terminal |
+| `& $feather --gui run cockpit` | Opens the built-in preset with Claude Code and two shells |
+| `& $feather --gui codex browser` | Opens Codex and its sidebar browser |
+| `& $feather -- npm run dev` | Runs your dev server in one terminal pane |
+| `& $feather ls` | Lists configured agents and presets and flags missing commands |
+
+Built-in agent entries include Claude Code, Codex, OpenCode, Gemini CLI, and Aider. Use `--layout` to choose `columns`, `rows`, `grid`, or `main-stack`. Use `--help` for the full command reference.
+
+</details>
