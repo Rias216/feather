@@ -26,6 +26,8 @@ Open a local build or a reference page in the **Browser** sidebar. Use **Annotat
 
 Launch an executable on a private desktop and follow its live preview in Feather. Agents can inspect Windows UI Automation controls, operate them by name, and run flows that check expected results. A saved desktop keeps its files and app profiles for the next session. Run `feather app guide` from a Feather pane for examples and MCP setup.
 
+![Feather App Lab desktop with Sona Home and the built-in text editor open side by side](docs/screenshots/app-lab.webp)
+
 ## Set up the way you work
 
 - **Layouts and shortcuts** · Use columns, rows, a grid, or a main pane with a stack. Press and release **Ctrl+B**, then **p** for the command palette or **?** for the full keymap. Mark panes with **Ctrl+B**, then **m**, and open the shared prompt with **Ctrl+B**, then **Enter**.
